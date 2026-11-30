@@ -36,6 +36,14 @@ public final class ConnectionService extends Service {
     static final String PREFERENCE = "background_connection";
     /** 「自动把盒子导航数据转发到仪表」开关，默认开启。 */
     static final String PREF_CLUSTER_NAVI_AUTO = "cluster_navi_auto";
+    /**
+     * 相邻两条**不同 Action** 的仪表广播之间要留的间隔。
+     *
+     * <p>① 和 ③ 走 {@code AUTONAVI_STANDARD_BROADCAST_SEND}，② 走
+     * {@code NAVIGATION_UPDATES}，会进入不同的原车接收器；Android 不保证跨接收器
+     * 的分发顺序。间隔虽小，但足以让前一条先被处理完。
+     */
+    private static final long CLUSTER_BROADCAST_GAP_MS = 40L;
     private static final String TAG = "AutoPlayConnection";
     private static final String USB_PERMISSION = "cn.autoplay.replacement.USB_PERMISSION";
     private static final String MANAGE_USB = "android.permission.MANAGE_USB";
@@ -915,6 +923,11 @@ public final class ConnectionService extends Service {
         updateSecondaryScreen();
     }
 
+    /** 设置页切换「副屏显示原始数据」后调用，立即重刷文字层。 */
+    void refreshSecondaryScreenDebug() {
+        pushDashboardText();
+    }
+
     /** 设置页切换副屏大小档位后调用；手动拖动缩放过的宽度会被预设覆盖。 */
     void applySecondaryScreenScale() {
         updateSecondaryScreen();
@@ -1615,7 +1628,19 @@ public final class ConnectionService extends Service {
             return;
         }
         StringBuilder text = new StringBuilder();
+        String previousAction = null;
+        long delay = 0L;
         for (ClusterNavi.Message message : messages) {
+            // 不同 Action 会进入**不同的**原车接收器（① ③ → DualScreenService/TDualService，
+            // ② → TDualService），而 Android 不保证跨接收器的分发顺序。
+            // 若 ① 被排到 ③ 之后处理，原车会把刚提交的箭头重置成默认值，
+            // 现象就是「图标一直显示直行」。用一个很小的间隔把顺序钉住。
+            if (previousAction != null && !previousAction.equals(message.action)) {
+                delay += CLUSTER_BROADCAST_GAP_MS;
+            }
+            previousAction = message.action;
+            text.append(message).append('\n');
+
             android.content.Intent intent = new android.content.Intent(message.action);
             for (java.util.Map.Entry<String, Object> entry : message.extras.entrySet()) {
                 Object value = entry.getValue();
@@ -1625,15 +1650,22 @@ public final class ConnectionService extends Service {
                     intent.putExtra(entry.getKey(), String.valueOf(value));
                 }
             }
-            try {
-                sendBroadcast(intent);
-                text.append(message).append('\n');
-            } catch (RuntimeException exception) {
-                Log.e(TAG, "仪表导航广播失败：" + message.action, exception);
-                return;
+            if (delay == 0L) {
+                sendOneClusterBroadcast(intent, message.action);
+            } else {
+                handler.postDelayed(() -> sendOneClusterBroadcast(intent, message.action), delay);
             }
         }
         Log.i("AutoPlayClusterNavi", reason + " → " + text);
+    }
+
+    /** 发送一条仪表广播；同时写 logcat，便于单独看跨接收器的先后。 */
+    private void sendOneClusterBroadcast(android.content.Intent intent, String action) {
+        try {
+            sendBroadcast(intent);
+        } catch (RuntimeException exception) {
+            Log.e(TAG, "仪表导航广播失败：" + action, exception);
+        }
     }
 
     /**
@@ -1669,16 +1701,22 @@ public final class ConnectionService extends Service {
         String secondary = showNav ? navigationText.secondaryLine() : "";
         Maneuver maneuver = showNav ? navigationText.maneuver() : Maneuver.STRAIGHT;
         String lyric = mediaText.lyricLine();
-        overlay.setDashboardText(primary, secondary, maneuver, showNav, lyric);
-        logDashboardText(primary, secondary, maneuver, showNav, lyric);
+        // 调试行不受 showNav 影响：导航没内容时更要看到原始值才能判断
+        String debug = prefs().getBoolean(SecondaryScreenOverlay.PREF_DEBUG, false)
+                ? navigationText.rawLine()
+                        + " → 图标=" + ClusterNaviBridge.iconIdFor(navigationText)
+                : "";
+        overlay.setDashboardText(primary, secondary, maneuver, showNav, lyric, debug);
+        logDashboardText(primary, secondary, maneuver, showNav, lyric, debug);
     }
 
     /** 副屏文字只在内容变化时记一条日志，便于不截图也能确认上屏内容。 */
     private void logDashboardText(String primary, String secondary, Maneuver maneuver,
-            boolean showNav, String lyric) {
+            boolean showNav, String lyric, String debug) {
         String snapshot = (showNav ? primary + " | " + secondary + " | 图标 "
                 + maneuver.label() : "<无导航>") + " ｜ 歌词："
-                + (lyric.isEmpty() ? "<无>" : lyric);
+                + (lyric.isEmpty() ? "<无>" : lyric)
+                + (debug.isEmpty() ? "" : " ｜ 原始：" + debug);
         if (snapshot.equals(lastDashboardTextLog)) {
             return;
         }

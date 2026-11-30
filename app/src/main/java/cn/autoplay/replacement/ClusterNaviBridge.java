@@ -41,9 +41,6 @@ final class ClusterNaviBridge {
     private String lastRoad = "";
     private long lastSentAt;
 
-    /** 最近一次已知的转向图标；{@code -1}（本包未更新）时沿用它，避免擦掉已显示的图标。 */
-    private int lastKnownIcon = ClusterNaviIcons.ID_STRAIGHT;
-
     ClusterNaviBridge(ClusterNavi navi) {
         this.navi = navi;
     }
@@ -61,7 +58,6 @@ final class ClusterNaviBridge {
         lastRemainSeconds = -1;
         lastRoad = "";
         lastSentAt = 0L;
-        lastKnownIcon = ClusterNaviIcons.ID_STRAIGHT;
     }
 
     /**
@@ -78,7 +74,7 @@ final class ClusterNaviBridge {
         if (text == null || !text.hasContent()) {
             return Collections.emptyList();
         }
-        int iconId = iconIdFor(text.orderTypeNew());
+        int iconId = iconIdFor(text);
         // 转向距离未下发时不能编一个出来：盒子是增量包，某些包只带剩余里程/时间。
         // 没有已知的转向距离就只发 ①，等真实值到了再补 ②③。
         int turnDistance = text.turnDistance();
@@ -136,16 +132,58 @@ final class ClusterNaviBridge {
         lastRemainSeconds = -1;
         lastRoad = "";
         lastSentAt = 0L;
-        lastKnownIcon = ClusterNaviIcons.ID_STRAIGHT;
         return messages;
     }
 
-    /** {@code -1}（本包未更新）沿用上一次的图标，避免把已显示的图标擦掉。 */
-    private int iconIdFor(int orderTypeNew) {
+    /**
+     * 解析仪表应显示的图标。
+     *
+     * <p><b>两段式</b>：优先用 {@code NaviOrderTypeNew}（高德转向编号，能区分环岛第几出口）；
+     * 该字段没下发时退化到 {@link Maneuver}（它会依次尝试转向角、左右侧）。
+     *
+     * <p>早期实现只认 {@code NaviOrderTypeNew}，字段缺失时返回固定常量
+     * {@code ID_STRAIGHT}，于是仪表**永远显示直行**——即使左右转数据在包里。
+     * 这就是"图标一直显示直行"的根因。
+     */
+    static int iconIdFor(NavigationText text) {
+        if (text == null) return ClusterNaviIcons.ID_STRAIGHT;
+        int orderTypeNew = text.orderTypeNew();
         if (orderTypeNew > 0) {
-            lastKnownIcon = iconIdForOrderType(orderTypeNew);
+            return iconIdForOrderType(orderTypeNew);
         }
-        return lastKnownIcon;
+        return iconIdForManeuver(text.maneuver());
+    }
+
+    /** {@link Maneuver} → 仪表 GAODE ID。仪表没有"稍向左/右"，并入靠左/靠右。 */
+    static int iconIdForManeuver(Maneuver maneuver) {
+        if (maneuver == null) return ClusterNaviIcons.ID_STRAIGHT;
+        switch (maneuver) {
+            case LEFT:
+            case SHARP_LEFT:
+                return ClusterNaviIcons.ID_LEFT;
+            case RIGHT:
+            case SHARP_RIGHT:
+                return ClusterNaviIcons.ID_RIGHT;
+            case SLIGHT_LEFT:
+            case KEEP_LEFT:
+                return ClusterNaviIcons.ID_KEEP_LEFT;
+            case SLIGHT_RIGHT:
+            case KEEP_RIGHT:
+            case RAMP:
+                return ClusterNaviIcons.ID_KEEP_RIGHT;
+            case UTURN:
+                return ClusterNaviIcons.ID_UTURN_LEFT;
+            case ARRIVE:
+                return ClusterNaviIcons.ID_ARRIVE;
+            // 不知道第几出口时只能画第 1 出口，好过画直行
+            case ROUNDABOUT:
+                return ClusterNaviIcons.ID_ROUNDABOUT_EXIT_1;
+            case STRAIGHT:
+            case START:
+            case UNKNOWN:
+            default:
+                return ClusterNaviIcons.ID_STRAIGHT;
+        }
     }
 
     /**
@@ -153,7 +191,6 @@ final class ClusterNaviBridge {
      *
      * <p>两套编号不是同一个空间：盒子给的是手机导航的转向类型（1~72），
      * 仪表要的是原车映射表里的 {@code GAODE ID}（见 {@link ClusterNaviIcons}）。
-     * 映射依据 {@link Maneuver} 的分类，不引入新猜测。
      */
     static int iconIdForOrderType(int orderTypeNew) {
         // 环岛各出口 11~18 → 第 1~8 出口（235 起每档 +4）

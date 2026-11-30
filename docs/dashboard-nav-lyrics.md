@@ -290,6 +290,33 @@ void onNaviStatus(int status) {
 ⇒ **静止 80 秒没有导航数据是正常的，不是丢配置**。因此不能用"N 秒没有 `42/200`"
 去触发补发配置（会在每个红灯误触发）；上屏文字也应**保持最后一条数值**而不是清空。
 
+### 6.4 调试悬浮窗：看盒子原始字段
+
+排图标映射时必须能区分三种情况，光看副屏画出来的箭头分不清：
+
+| 现象 | 含义 |
+|---|---|
+| 盒子根本没发 `42/200` | 配置/前台应用问题（§2.4） |
+| 发了，但 `NaviOrderTypeNew=-1` | 这一包只带距离，转向沿用上一包 |
+| 发了，值是具体编号但箭头画错 | `Maneuver.fromOrderTypeNew()` 映射表要改 |
+
+打开 **设置 → 副屏（仪表投射）→ 副屏显示原始数据**（偏好键
+`secondary_screen_debug`，默认关闭）后，副屏悬浮窗的导航条下面会多一行：
+
+```
+转向=2 距离=51 角度=3 侧=1
+```
+
+- `转向` = `NaviOrderTypeNew`（高德转向编号，见 §8.1）
+- `距离` = `NaviRemainDistance`（米，下一转向的距离）
+- `角度` = `NaviTurnAngle`，`侧` = `NaviTurnSide`
+
+**`-1` 一律按原值显示，不做美化**：`-1` 是"本包未下发"，和"下发了 0"是两回事；
+把 `-1` 显示成 `0` 会让人误以为盒子报了 0。
+
+开启后即使当前没有导航内容，导航条也会显示（否则"盒子没发"和"发了但都是 -1"
+在界面上无法区分）。上屏内容同时写 `logcat -s AutoPlaySecondary`。
+
 ---
 
 ## 7. 显示格式化规则
@@ -479,6 +506,7 @@ rootView.setBackgroundColor(0xFF000000);
 | **距离/时间格式化（m/km、秒/分钟/小时）** | `NavigationText.distance()` / `duration()` |
 | **转向图标（可旋转箭头）** | `TurnIconView` + `NavigationText.iconRotation()` |
 | **副屏文字层：导航两行 + 歌词** | `SecondaryScreenOverlay.setDashboardText()` |
+| **副屏调试行：盒子原始转向/距离** | `NavigationText.rawLine()`，由 `SecondaryScreenOverlay.PREF_DEBUG` 控制 |
 | `cmd 8 / 506 / 507` 导航起止通知 | `onNavigationStarted()` / `onNavigationEnded()` |
 | `cmd 25` 下发 `DashboardInfo` / `naviScreenInfo` | `BoxSetting.dashboardInfo()` / `naviScreenInfo()` |
 | `naviScreenInfo` 未就绪补发 | `pendingNaviScreenInfo` + `flushNaviScreenInfo()` |

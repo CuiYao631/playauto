@@ -991,6 +991,29 @@ public final class MainActivity extends Activity {
                 .show();
     }
 
+    void showSecondaryScreenDebugHelp() {
+        new AlertDialog.Builder(this)
+                .setTitle("副屏显示原始数据")
+                .setMessage("在副屏悬浮窗的导航条下面多显示一行盒子原始字段："
+                        + "\n\n转向 = NaviOrderTypeNew（高德转向编号）"
+                        + "\n距离 = NaviRemainDistance（米）"
+                        + "\n角度 = NaviTurnAngle"
+                        + "\n侧 = NaviTurnSide"
+                        + "\n\n-1 表示这一包没有下发该字段——盒子只发变化字段，"
+                        + "所以「-1」和「下发了 0」是两回事，这里按原值显示不做美化。"
+                        + "\n\n开启后即使当前没有导航内容，导航条也会显示，"
+                        + "这样能区分「盒子没发数据」和「发了但值是 -1」。"
+                        + "\n\n仅用于调试图标映射，平时请关闭。")
+                .setPositiveButton("知道了", null)
+                .show();
+    }
+
+    /** 设置页切换「副屏显示原始数据」后立即刷新悬浮窗。 */
+    void refreshSecondaryScreenDebug() {
+        ConnectionService service = connectionService;
+        if (service != null) service.refreshSecondaryScreenDebug();
+    }
+
     // ---- 盒子指令日志窗口 ----
 
     void onBoxLogOverlayChanged(boolean enabled) {

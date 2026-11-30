@@ -30,6 +30,9 @@ import android.widget.TextView;
  * （见 {@link #setDashboardText}）：导航区在上（距离 + 路名 + 剩余时间/距离 + 转向箭头），
  * 歌词区在下。文字只用半透明黑底，不会盖住盒子自己绘制的 HUD。
  *
+ * <p>打开 {@link #PREF_DEBUG} 后，导航条下面会多一行盒子原始字段
+ * （转向编号 / 距离 / 角度 / 侧），用于核对图标映射；关闭时该行完全不占空间。
+ *
  * <p>注意：副屏窗口只负责显示，不转发触摸事件——触摸坐标属于副屏坐标系，
  * 用主屏的 {@code CMD_MULTI_TOUCH}(23) 发送会被盒子当成主屏点击。
  */
@@ -46,6 +49,8 @@ final class SecondaryScreenOverlay implements H264SurfaceRenderer.Listener, Auto
 
     static final String PREF_ENABLED = "secondary_screen_enabled";
     static final String PREF_SCALE = "secondary_screen_scale";
+    /** 在悬浮窗里叠加盒子原始字段（转向编号/距离/角度/侧），仅用于调试。 */
+    static final String PREF_DEBUG = "secondary_screen_debug";
     static final String PREF_WIDTH_PX = "secondary_screen_width_px";
     static final String PREF_X = "secondary_screen_x";
     static final String PREF_Y = "secondary_screen_y";
@@ -68,6 +73,8 @@ final class SecondaryScreenOverlay implements H264SurfaceRenderer.Listener, Auto
     private TurnIconView navIcon;
     private TextView navLine1;
     private TextView navLine2;
+    /** 盒子原始字段调试行；需打开 {@link #PREF_DEBUG} 才有内容。 */
+    private TextView navDebugLine;
     private TextView lyricView;
     private WindowManager.LayoutParams params;
     private boolean showing;
@@ -76,6 +83,8 @@ final class SecondaryScreenOverlay implements H264SurfaceRenderer.Listener, Auto
     // 最近的文字状态，show()/重建视图后用它恢复（协议线程随时可能更新）
     private String navPrimary = "";
     private String navSecondary = "";
+    /** 盒子原始字段摘要，仅在 {@link #PREF_DEBUG} 打开时由调用方填入。 */
+    private String navDebug = "";
     private Maneuver navManeuver = Maneuver.STRAIGHT;
     private boolean navVisible;
     private String lyricLine = "";
@@ -158,6 +167,7 @@ final class SecondaryScreenOverlay implements H264SurfaceRenderer.Listener, Auto
             navIcon = null;
             navLine1 = null;
             navLine2 = null;
+            navDebugLine = null;
             lyricView = null;
         }
     }
@@ -182,6 +192,7 @@ final class SecondaryScreenOverlay implements H264SurfaceRenderer.Listener, Auto
         navIcon = null;
         navLine1 = null;
         navLine2 = null;
+        navDebugLine = null;
         lyricView = null;
         if (currentRoot != null) {
             try {
@@ -222,14 +233,16 @@ final class SecondaryScreenOverlay implements H264SurfaceRenderer.Listener, Auto
      * @param maneuver  转向类型（决定箭头形状）
      * @param showNav   是否显示导航区
      * @param lyric     歌词区单行文本
+     * @param debug     盒子原始字段摘要；空串表示不显示（见 {@link #PREF_DEBUG}）
      */
     void setDashboardText(String primary, String secondary, Maneuver maneuver,
-            boolean showNav, String lyric) {
+            boolean showNav, String lyric, String debug) {
         navPrimary = primary == null ? "" : primary;
         navSecondary = secondary == null ? "" : secondary;
         navManeuver = maneuver == null ? Maneuver.STRAIGHT : maneuver;
         navVisible = showNav;
         lyricLine = lyric == null ? "" : lyric;
+        navDebug = debug == null ? "" : debug;
         if (!showing || root == null) {
             return;
         }
@@ -300,6 +313,10 @@ final class SecondaryScreenOverlay implements H264SurfaceRenderer.Listener, Auto
         navLine2 = Ui.text(context, "", 12, 0xCCFFFFFF, false);
         navColumn.addView(navLine1);
         navColumn.addView(navLine2);
+        // 调试行：用等宽字体，方便逐位核对盒子上报的编号
+        navDebugLine = Ui.text(context, "", 11, 0xFF7FD4FF, false);
+        navDebugLine.setTypeface(android.graphics.Typeface.MONOSPACE);
+        navColumn.addView(navDebugLine);
         navRow.addView(navColumn, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
         // 右上角有关闭按钮，给导航条留出右侧空间，避免长路名被压住
@@ -375,10 +392,16 @@ final class SecondaryScreenOverlay implements H264SurfaceRenderer.Listener, Auto
         navLine1.setVisibility(navPrimary.isEmpty() ? View.GONE : View.VISIBLE);
         navLine2.setText(navSecondary);
         navLine2.setVisibility(navSecondary.isEmpty() ? View.GONE : View.VISIBLE);
-        navRow.setVisibility(showNav ? View.VISIBLE : View.GONE);
+        if (navDebugLine != null) {
+            navDebugLine.setText(navDebug);
+            navDebugLine.setVisibility(navDebug.isEmpty() ? View.GONE : View.VISIBLE);
+        }
+        // 开着调试行时，即使盒子暂无导航内容也把导航条显示出来，
+        // 否则「没有数据」和「数据是 -1」两种情况在界面上无法区分
+        navRow.setVisibility(showNav || !navDebug.isEmpty() ? View.VISIBLE : View.GONE);
         lyricView.setText(lyricLine);
         lyricView.setVisibility(lyricLine.isEmpty() ? View.GONE : View.VISIBLE);
-        if (showNav || !lyricLine.isEmpty()) {
+        if (showNav || !lyricLine.isEmpty() || !navDebug.isEmpty()) {
             hideHint();
         }
     }

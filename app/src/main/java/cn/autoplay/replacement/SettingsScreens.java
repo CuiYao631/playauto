@@ -153,6 +153,9 @@ final class SettingsScreens {
                 host::onSecondaryScreenChanged, host::showSecondaryScreenHelp);
         segmentedRow("副屏大小", new String[]{"小", "中", "大"},
                 SecondaryScreenOverlay.PREF_SCALE, 1, host::onSecondaryScreenScaleChanged);
+        toggleRow("副屏显示原始数据", SecondaryScreenOverlay.PREF_DEBUG, false,
+                value -> host.refreshSecondaryScreenDebug(),
+                host::showSecondaryScreenDebugHelp);
         navigationRow("仪表导航调试", host::showNavigationLog);
 
         section("个性化");

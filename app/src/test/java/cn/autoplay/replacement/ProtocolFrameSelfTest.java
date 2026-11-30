@@ -370,6 +370,45 @@ public final class ProtocolFrameSelfTest {
         check("1 min".equals(ClusterNaviBridge.remainText(30)), "under a minute renders 1 min");
         check("22 min".equals(ClusterNaviBridge.remainText(1320)), "minutes rounded down");
 
+        // Maneuver → 仪表 ID：仪表没有"稍向左/右"，并入靠左/靠右
+        check(ClusterNaviBridge.iconIdForManeuver(Maneuver.STRAIGHT) == ClusterNaviIcons.ID_STRAIGHT,
+                "straight -> 17");
+        check(ClusterNaviBridge.iconIdForManeuver(Maneuver.LEFT) == ClusterNaviIcons.ID_LEFT,
+                "left -> 27");
+        check(ClusterNaviBridge.iconIdForManeuver(Maneuver.SHARP_LEFT) == ClusterNaviIcons.ID_LEFT,
+                "sharp left -> 27");
+        check(ClusterNaviBridge.iconIdForManeuver(Maneuver.RIGHT) == ClusterNaviIcons.ID_RIGHT,
+                "right -> 22");
+        check(ClusterNaviBridge.iconIdForManeuver(Maneuver.SHARP_RIGHT) == ClusterNaviIcons.ID_RIGHT,
+                "sharp right -> 22");
+        check(ClusterNaviBridge.iconIdForManeuver(Maneuver.SLIGHT_LEFT)
+                == ClusterNaviIcons.ID_KEEP_LEFT, "slight left -> keep left 28");
+        check(ClusterNaviBridge.iconIdForManeuver(Maneuver.SLIGHT_RIGHT)
+                == ClusterNaviIcons.ID_KEEP_RIGHT, "slight right -> keep right 21");
+        check(ClusterNaviBridge.iconIdForManeuver(Maneuver.RAMP)
+                == ClusterNaviIcons.ID_KEEP_RIGHT, "ramp -> keep right 21");
+        check(ClusterNaviBridge.iconIdForManeuver(Maneuver.UTURN)
+                == ClusterNaviIcons.ID_UTURN_LEFT, "u-turn -> 25");
+        check(ClusterNaviBridge.iconIdForManeuver(Maneuver.ARRIVE)
+                == ClusterNaviIcons.ID_ARRIVE, "arrive -> 6");
+        check(ClusterNaviBridge.iconIdForManeuver(Maneuver.ROUNDABOUT)
+                == ClusterNaviIcons.ID_ROUNDABOUT_EXIT_1, "roundabout -> exit 1");
+        check(ClusterNaviBridge.iconIdForManeuver(null) == ClusterNaviIcons.ID_STRAIGHT,
+                "null maneuver -> straight");
+
+        // 关键回归：NaviOrderTypeNew 缺失时不能退化成"永远直行"。
+        // NavigationText 是纯字段类，默认 orderTypeNew 为 -1，此时必须走 Maneuver 分支。
+        // Maneuver 的兜底也无法给出方向时才是直行 —— 但绝不能是"固定常量不随数据变化"。
+        NavigationText blank = new NavigationText();
+        check(blank.orderTypeNew() == -1, "fresh state has no orderTypeNew");
+        check(ClusterNaviBridge.iconIdFor(blank) == ClusterNaviIcons.ID_STRAIGHT,
+                "no data at all -> straight is correct");
+        check(ClusterNaviBridge.iconIdFor(blank)
+                == ClusterNaviBridge.iconIdForManeuver(blank.maneuver()),
+                "missing orderTypeNew must fall back to maneuver, not a frozen constant");
+        check(ClusterNaviBridge.iconIdFor(null) == ClusterNaviIcons.ID_STRAIGHT,
+                "null text -> straight");
+
         // 没有内容时不得发出任何广播
         ClusterNavi navi = new ClusterNavi();
         ClusterNaviBridge bridge = new ClusterNaviBridge(navi);
@@ -434,6 +473,14 @@ public final class ProtocolFrameSelfTest {
         check(empty.primaryLine().isEmpty(), "fresh navigation primary line empty");
         check(empty.text().contains("等待盒子上报导航数据"), "fresh navigation shows waiting text");
         check(empty.maneuver() == Maneuver.STRAIGHT, "fresh navigation defaults to straight");
+
+        // 悬浮窗调试行：未下发必须显示 -1，不能美化成 0 或空
+        String fresh = empty.rawLine();
+        check(fresh.contains("转向=-1"), "raw line keeps -1 turn code");
+        check(fresh.contains("距离=-1"), "raw line keeps -1 distance");
+        check(fresh.contains("角度=-1"), "raw line keeps -1 angle");
+        check(fresh.contains("侧=-1"), "raw line keeps -1 side");
+        check(!fresh.contains("转向=0"), "raw line does not fake a turn code");
 
         // NaviOrderTypeNew 映射：高德转向图标编号（样本来自真机 42/200 实抓）
         check(Maneuver.fromOrderTypeNew(1, -1) == Maneuver.STRAIGHT, "1 直行");

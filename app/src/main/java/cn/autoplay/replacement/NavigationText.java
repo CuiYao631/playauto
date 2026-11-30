@@ -277,6 +277,19 @@ final class NavigationText {
                 + " → " + maneuver().label();
     }
 
+    /**
+     * 盒子原始字段的紧凑摘要，供副屏悬浮窗调试显示。
+     *
+     * <p>刻意保留 {@code -1} 原值：{@code -1} 表示「本包未下发」，和「下发了 0」是
+     * 完全不同的情况，调试时必须能区分，所以不做美化。
+     */
+    String rawLine() {
+        return "转向=" + orderTypeNew
+                + " 距离=" + turnDistance
+                + " 角度=" + turnAngle
+                + " 侧=" + turnSide;
+    }
+
     /** 多行文本，用于「仪表导航」设置页与日志。 */
     String text() {
         StringBuilder text = new StringBuilder("导航");

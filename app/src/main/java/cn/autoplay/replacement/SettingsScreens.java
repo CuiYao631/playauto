@@ -160,6 +160,8 @@ final class SettingsScreens {
 
         section("个性化");
         carLogoRow();
+        segmentedRow("OEM按钮设置", new String[]{"软件", "主页"},
+                MainActivity.PREF_OEM_ICON_ACTION, MainActivity.OEM_ICON_ACTION_APP, null);
         segmentedRow("主题", new String[]{"跟随系统", "浅色", "深色"}, "theme_mode", 2, host::refreshTheme);
         section("车控");
         navigationRow("方控学习", host::showSteeringLearning);
@@ -217,9 +219,6 @@ final class SettingsScreens {
         toggleRow("盒子指令日志窗口", BoxLogOverlay.PREF_ENABLED, false,
                 host::onBoxLogOverlayChanged, host::showBoxLogOverlayHelp);
         navigationRow("清空盒子指令日志", host::clearBoxCommandLog);
-        toggleRow("大灯模拟悬浮窗", HeadlightTestOverlay.PREF_ENABLED, false,
-                host::onHeadlightTestOverlayChanged, host::showHeadlightTestOverlayHelp);
-        navigationRow("MCU 大灯探测", host::showMcuProbe);
 
         section("盒子配置（部分设置需重连手机）");
         boxBluetoothName = boxNameRow("蓝牙名称", true);
@@ -558,7 +557,10 @@ final class SettingsScreens {
     /**
      * 原车组件自检（规范 §4.5）。
      *
-     * <p>只报告安装/启用状态。<b>「已安装」不等于「服务在运行」</b>——接收器是动态注册的，
+     * <p>只报告 {@code tsetservices} 的安装/启用状态——实测没有
+     * {@code com.chinatsp.dual.service} 也能操控仪表，检测它只会误报。
+     *
+     * <p><b>「已安装」不等于「服务在运行」</b>：接收器是动态注册的，
      * 普通广播不会拉起这些服务。
      */
     private void checkClusterComponents() {
@@ -572,7 +574,8 @@ final class SettingsScreens {
             android.util.Log.i("AutoPlayClusterNavi",
                     packageName + " → " + VehicleComponents.describe(state));
         }
-        report.append("\n\n若任一组件未安装/禁用，先诊断原车服务，不要改本应用的协议字段。");
+        report.append("\n\n本项只影响仪表能否收到广播。未安装/禁用时先诊断原车服务，"
+                + "不要改本应用的协议字段。");
         setClusterNaviMessage(report.toString(), Ui.TEXT_SECONDARY);
     }
 
@@ -717,7 +720,6 @@ final class SettingsScreens {
         section("原车组件");
         CheckRow cluster = checkRow("仪表投射");
         CheckRow mcu = checkRow("大灯联动");
-        CheckRow voice = checkRow("原车语音禁用");
 
         handler.postDelayed(() -> {
             CheckResult micResult = host.checkMicrophone();
@@ -725,17 +727,15 @@ final class SettingsScreens {
             CheckResult decodeResult = checkDecoder();
             CheckResult clusterResult = host.checkClusterComponents();
             CheckResult mcuResult = host.checkMcu();
-            CheckResult voiceResult = host.checkVehicleVoice();
             mic.show(micResult);
             usb.show(usbResult);
             decode.show(decodeResult);
             cluster.show(clusterResult);
             mcu.show(mcuResult);
-            voice.show(voiceResult);
             // MCU 只在启用「大灯联动」时才算进总体结论：不联动时它不可用不影响任何功能
             boolean mcuRequired = prefs().getInt("night_mode", 2) == 3;
             boolean allOk = micResult.ok && usbResult.ok && decodeResult.ok
-                    && clusterResult.ok && voiceResult.ok
+                    && clusterResult.ok
                     && (!mcuRequired || mcuResult.ok);
             holder.showResult(allOk);
             summaryTitle.setText(allOk ? "检测完成" : "存在问题");

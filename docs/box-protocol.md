@@ -297,7 +297,7 @@ USB 层不做任何加解密，字节流原样收发。
 | 值 | 含义 | CarPlay |
 |---|---|---|
 | 1 / 2 | 开始 / 停止录音 | ✅ 已实现 |
-| 3 | `CarPlay_RequestHostUI` | ✅ 已实现 |
+| 3 | `CarPlay_RequestHostUI` | ✅ 已实现（行为可配置，见下） |
 | 7 | 使用手机麦克风 | ⛔ 不用（麦克风固定车载） |
 | 8 | — | ⛔ |
 | 9 / 10 | — | ⛔ |
@@ -313,6 +313,34 @@ USB 层不做任何加解密，字节流原样收发。
 
 > `7 / 8 / 15` 是盒子侧的麦克风来源协商。playAuto 固定使用车载麦克风，
 > 因此不响应这些上报；下行固定发 `8 / 7`。
+
+### 11.1 `8 / 3`（OEM 图标点击）的两种行为
+
+用户在 CarPlay 里点左上角的 OEM（车标）图标时，盒子下发 `cmd 8 / 3`。
+playAuto 收到后做什么由 **设置 → 个性化 → OEM按钮设置** 决定
+（偏好键 `oem_icon_action`）：
+
+| 取值 | 行为 | 实现 |
+|---|---|---|
+| `0`（默认） | **软件**：收起投屏视图，回到 PlayAuto 首页 | `showMain()` |
+| `1` | **主页**：启动车机桌面，把 playAuto 让到后面 | `ACTION_MAIN + CATEGORY_HOME` |
+
+用 `CATEGORY_HOME` 而不是 `moveTaskToBack`：车机上 playAuto 之上可能还压着别的
+Activity，只"退一层"不一定能露出桌面。解析不到独立桌面（或解析结果就是 playAuto
+自己）时退化为 `moveTaskToBack`。
+
+选择「软件」时，先回到 PlayAuto 首页，点击 Logo 返回投屏；选择「主页」时，
+保留黑色投屏界面并切到车机桌面。重新打开 PlayAuto 且手机仍连接时，直接等待
+CarPlay 画面，无需经过软件首页。若 10 秒未收到视频或解码报错，显示首页供用户重试；
+手机断开时按正常连接流程恢复。
+
+返回主页时系统可能切换横竖屏。后台或 OEM 首页停留期间不把临时屏幕尺寸下发给盒子，
+避免因此重发 `CMD_OPEN` 中断 CarPlay；重新进入投屏后按稳定的屏幕尺寸更新。
+前台旋转会合并短时间内的变化，用户主动修改视频参数仍立即应用。
+实际发送的尺寸和帧率记录在 `AutoPlayProtocol` 的 `已发送 CMD_OPEN` 日志中。
+
+> playAuto 在后台时，`ConnectionService` 会忽略 `8 / 3`（`clientVisible` 为 false）。
+> 也就是说选了「返回车机主页」后，再点 OEM 图标不会把 playAuto 拉起来。
 
 ---
 
@@ -555,46 +583,14 @@ sequenceDiagram
 逐条记录。窗口只在本次运行期间保留，`×` 关闭会同时关掉设置开关，`清空` 丢弃
 已记录内容。
 
-### 16.3 大灯模拟悬浮窗（测试夜间模式联动）
-
-「夜间模式 - 大灯联动」依赖车机的 `com.chinatsp.mcumanager.McuManager` 读取大灯状态。
-普通手机/模拟器上没有该服务，`HeadlightNightMode.start()` 会抛
-`ClassNotFoundException` 后放弃，**联动因此无法测试**。
-
-`HeadlightTestOverlay` 用悬浮窗提供「大灯开 / 大灯关」两个按钮，调用
-`HeadlightNightMode.simulate(int)` 伪造状态。它绕过 MCU 监听，但后续链路与真实大灯
-完全一致：
-
-```
-按钮 → simulate(1|0) → nightSetting → changed.run()
-     → ConnectionService.onHeadlightChanged()
-     → （夜间模式 = 大灯联动 时）session.setNightMode()
-     → cmd 8 / 16（夜间）或 cmd 8 / 17（白天）+ 写 /tmp/night_mode
-```
-
-开启方式：设置 → 更多设置 → 调试 → 「大灯模拟悬浮窗」（需要悬浮窗权限）。
-窗口会显示当前大灯状态、夜间模式是否为「大灯联动」、盒子是否已连接、MCU 是否可用。
-
-用 adb 验证整条链路：
-
-```bash
-adb logcat -s AutoPlayConnection AutoPlayProtocol
-# 点「大灯开」→ 模拟大灯=开，夜间模式=大灯联动，已注入=true
-#               下发夜间模式=1（cmd 8 / 16）
-# 点「大灯关」→ 模拟大灯=关，夜间模式=大灯联动，已注入=true
-#               下发夜间模式=0（cmd 8 / 17）
-```
-
-状态没变化时再按一次也会重新下发，便于排查「下发了但盒子没反应」。
-
-### 16.4 大灯状态采集：为什么只靠回调会失败
+### 16.3 大灯状态采集：为什么只靠回调会失败
 
 `app/src/mcuApi` 里的 `McuManager` / `McuDataChangedListener` / `Config.WidthLightStatus`
 是**从车机反推的 compileOnly 桩**，类名、方法名、枚举常量名全是推测的。早期实现直接
 `Callback extends McuDataChangedListener` 并只依赖注册回调，只要有任一处与真机不符，
 就会**注册成功但永远收不到通知**——表现为「夜间模式选了大灯联动，完全不动」。
 
-`HeadlightNightMode` 现在按以下顺序保证能拿到状态：
+`HeadlightNightMode` 使用以下机制尝试读取状态：
 
 | 机制 | 作用 |
 |---|---|
@@ -606,10 +602,8 @@ adb logcat -s AutoPlayConnection AutoPlayProtocol
 | 枚举名按**词元**匹配 | `LIGHT_OPEN` / `WIDTH_LIGHT_ON` / `OPEN` / `NIGHT` 都算开；`LIGHT_CLOSE` / `OFF` / `DISABLE` / `DAY` 都算关；`INVALID`/`UNKNOWN`/`NONE` 保留原值 |
 | 绑定失败每 15 s 重试 | 车机开机时 MCU 服务可能未就绪，首次失败不代表永久不可用 |
 
-诊断入口（都不需要 adb）：
+诊断入口（不需要 adb）：
 
-- **设置 → 更多设置 → 调试 → MCU 大灯探测**：反射导出真实的类、方法签名、枚举常量、
-  注册回调的参数类型，并实测读一次值。报告同时写入 `logcat -s AutoPlayHeadlights`。
 - **连接详情**：大灯联动不可用时会出现
   `大灯联动不可用：<原因>（夜间模式不会随大灯变化…）`；恢复后记录
   `大灯联动已就绪：已连上车机 MCU`。
@@ -623,40 +617,44 @@ adb logcat -s AutoPlayHeadlights
 # 大灯状态变化 → 开（夜间），原始值=com.chinatsp…：LIGHT_OPEN
 ```
 
-- 只有「绑定失败」→ 按报告里的候选方法名补进 `GET_STATUS_NAMES`；
+- 只有「绑定失败」→ 检查车机接口是否提供受支持的绑定方法；
 - 能绑定但从不出现「大灯状态变化」→ 拨动大灯开关，若 `lastRawStatus` 变了却没触发，
-  说明枚举名没被识别，把 `probe()` 里的「枚举常量」一行发出来即可补齐。
+  可能是枚举名没被识别，可检查环境检测中的原始灯光状态。
 
-### 16.5 环境检测里的原车组件探测
+### 16.4 环境检测里的原车组件探测
 
 「更多设置 → 运行环境检测」除了麦克风/USB/解码三项，还多了一组**原车组件**检测
-（`VehicleComponents`）。三个来源各自独立，不要把结论混在一起：
+（`VehicleComponents`）。两个来源各自独立，不要把结论混在一起：
 
 | 检测项 | 判据 | 行内文案 |
 |---|---|---|
-| 仪表投射 | `com.chinatsp.dual.service`、`com.chinatsp.tsetservices` 的安装/启用状态 | `可用` / `不可用：<缺失或禁用的包名>` |
+| 仪表投射 | `com.chinatsp.tsetservices` 的安装/启用状态 | `可用` / `不可用：<缺失或禁用的包名>` |
 | 大灯联动 | 反射 `com.chinatsp.mcumanager.McuManager` 是否存在 **+ 本次会话是否已绑定** | `可用（灯光：…）` / `不可用：<原因>` |
-| 原车语音禁用 | `com.car.cs75_voice`、`com.iflytek.cutefly.speechclient` 的安装/启用状态 | `不存在` / `存在语音助手：<仍启用的包名>` |
 
-三个判据的取舍值得说明：
+两个判据的取舍值得说明：
 
 - **仪表只看安装/启用**。原车接收器是动态注册的，「已安装并启用」**不等于**服务在运行。
   所以行内只写「可用」，把限制放在页头提示
   「「可用」只代表组件已安装启用，不代表服务正在运行」。界面显示 ✓ 不能推断仪表
   一定能收到广播。
+- **`com.chinatsp.dual.service` 不再检测**。2026-12-03 实测该包**未安装**时仪表导航
+  照常可用，说明它不是必要条件；继续检测它只会制造「明明能用却报不可用」的误判。
+  只保留 `com.chinatsp.tsetservices`（`TDualService`，缓存箭头/距离并在收到 ③ 后提交 MCU）。
 - **大灯联动必须「类存在 + 已绑定」**。只有类存在但没绑上时，`HeadlightNightMode`
   读不到灯光，大灯联动会**静默失效**（没有异常、盒子也收不到指令），所以必须判不可用。
   失败原因按优先级挑一个报：无 `McuManager` → 服务包未安装 → 绑定失败原因 → 尚未绑定。
-- **原车语音的文案是事实陈述，不是评价**。这个检测回答的是「还有没有语音助手在抢按键与
-  唤醒词」，所以 `不存在`（含被禁用、未安装）算通过，`存在语音助手` 算问题。
-  「被禁用」和「没装」在结论上等价，因此合并成同一个「不存在」。
+
+> **原车语音检测已移除。** 语音的启用/禁用属于用户偏好，不是环境是否健康的问题；
+> 而且「禁用」本来就是某些用户主动想要的状态，把它算进总体结论会把 ✓ 变成 ✗。
+> 语音开关本身仍在「高级功能 → 禁用原车语音」里（`VehicleVoiceControl`），
+> 只是不再出现在环境检测中。
 
 **大灯联动单独排除在总体结论之外**：只有夜间模式设为「大灯联动」(`night_mode == 3`)
 时它才计入 `allOk`。不联动时 MCU 不可用不影响任何功能，否则普通手机和未启用联动的
 车机每次都会显示「存在问题」。
 
 诊断日志：仪表 → `logcat -s AutoPlayClusterNavi`，MCU → `-s AutoPlayHeadlights`，
-语音 → `-s AutoPlayVoice`，每项检测都会把完整结论打一行。
+每项检测都会把完整结论打一行。
 
 ### 固件升级链路（已打通）
 

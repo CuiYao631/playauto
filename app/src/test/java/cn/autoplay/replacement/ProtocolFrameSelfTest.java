@@ -234,34 +234,35 @@ public final class ProtocolFrameSelfTest {
                 VehicleComponents.describe(VehicleComponents.Presence.DISABLED)),
                 "DISABLED text");
 
-        // 语音包名必须与禁用开关用的是同一份常量，不能各写一个字符串
-        check(VehicleComponents.VOICE_KEY_PACKAGE.equals(VehicleVoiceControl.KEY_PACKAGE),
-                "voice key package shares VehicleVoiceControl");
-        check(VehicleComponents.VOICE_ASSISTANT_PACKAGE.equals(
-                VehicleVoiceControl.ASSISTANT_PACKAGE),
-                "voice assistant package shares VehicleVoiceControl");
         VehicleComponents.Presence none = VehicleComponents.Presence.MISSING;
         VehicleComponents.Presence ok = VehicleComponents.Presence.PRESENT;
         VehicleComponents.Presence off = VehicleComponents.Presence.DISABLED;
 
-        // 仪表：全部启用才通过，文案只给结论
+        // 仪表：只检测 tsetservices —— 实测无 dual.service 也能操控仪表
         String[] clusterPackages = VehicleComponents.CLUSTER_PACKAGES;
-        check(clusterPackages.length == 2, "cluster catalog has two packages");
+        check(clusterPackages.length == 1, "cluster catalog has exactly one package");
+        check("com.chinatsp.tsetservices".equals(clusterPackages[0]),
+                "cluster catalog is tsetservices");
+        for (String packageName : clusterPackages) {
+            check(!"com.chinatsp.dual.service".equals(packageName),
+                    "dual.service must not be checked: it is not required");
+            check(!"com.chinatsp.mcuservice2".equals(packageName),
+                    "mcuservice2 belongs to the MCU check, not the cluster check");
+        }
         SettingsScreens.CheckResult allPresent = VehicleComponents.cluster(
                 clusterPackages,
-                new VehicleComponents.Presence[]{ok, ok});
-        check(allPresent.ok, "all cluster packages present => ok");
+                new VehicleComponents.Presence[]{ok});
+        check(allPresent.ok, "cluster package present => ok");
         check("可用".equals(allPresent.text), "cluster ok text is 可用");
         SettingsScreens.CheckResult partial = VehicleComponents.cluster(clusterPackages,
-                new VehicleComponents.Presence[]{ok, none});
-        check(!partial.ok, "one missing cluster package fails");
+                new VehicleComponents.Presence[]{none});
+        check(!partial.ok, "missing cluster package fails");
         check(partial.text.startsWith("不可用"), "cluster failure text starts with 不可用");
-        check(partial.text.contains(clusterPackages[1]), "cluster failure names the missing package");
-        check(!partial.text.contains(clusterPackages[0]),
-                "cluster failure omits the healthy package");
+        check(partial.text.contains(clusterPackages[0]),
+                "cluster failure names the missing package");
         check(!VehicleComponents.cluster(clusterPackages,
-                new VehicleComponents.Presence[]{ok, off}).ok,
-                "one disabled cluster package fails");
+                new VehicleComponents.Presence[]{off}).ok,
+                "disabled cluster package fails");
 
         // 大灯联动：必须"类存在 + 已绑定"才算可用
         SettingsScreens.CheckResult noClass =
@@ -286,23 +287,6 @@ public final class ProtocolFrameSelfTest {
         // 绑定成功已经证明服务在跑，包名查不到也不影响结论
         check(VehicleComponents.mcu(true, none, true, "", "大灯关").ok,
                 "bound MCU passes even if package lookup missed it");
-
-        // 原车语音：判据是"还有没有在抢按键"，禁用或未安装都算不存在
-        check(!VehicleComponents.voice(ok, ok).ok, "both voice apps enabled fails");
-        check(!VehicleComponents.voice(ok, off).ok, "key app still enabled fails");
-        SettingsScreens.CheckResult voicePresent = VehicleComponents.voice(ok, none);
-        check(!voicePresent.ok, "key app enabled fails");
-        check(voicePresent.text.startsWith("存在语音助手"),
-                "active voice text starts with 存在语音助手");
-        check(voicePresent.text.contains(VehicleComponents.VOICE_KEY_PACKAGE),
-                "active voice names the enabled package");
-        SettingsScreens.CheckResult gone = VehicleComponents.voice(none, none);
-        check(gone.ok, "nothing installed passes");
-        check("不存在".equals(gone.text), "missing voice text is 不存在");
-        check(VehicleComponents.voice(off, off).ok, "both disabled passes");
-        check(VehicleComponents.voice(off, none).ok, "disabled key only passes");
-        check("不存在".equals(VehicleComponents.voice(off, off).text),
-                "disabled voice also reports 不存在");
     }
 
     private static void testClusterNaviBridge() {
@@ -516,24 +500,6 @@ public final class ProtocolFrameSelfTest {
         check(Maneuver.fromOrderTypeNew(1000, -1) == Maneuver.ARRIVE, "1000 推测为到达");
         check(Maneuver.fromOrderTypeNew(12345, -1) == Maneuver.UNKNOWN, "表外取值");
         check(Maneuver.fromOrderTypeNew(-1, -1) == Maneuver.UNKNOWN, "no data is unknown");
-
-        // 大灯模拟：与真实大灯共用同一条回调链路，必须能在纯 JVM 下验证
-        final int[] fired = {0};
-        HeadlightNightMode headlight = new HeadlightNightMode(null, null, () -> fired[0]++);
-        check(headlight.currentSetting() == -1, "headlight starts unknown");
-        check(headlight.simulate(0), "simulate accepts 0");
-        check(headlight.currentSetting() == 0, "simulate sets close");
-        check(fired[0] == 1, "simulate fires callback once");
-        check(headlight.simulate(1), "simulate accepts 1");
-        check(headlight.currentSetting() == 1, "simulate sets open");
-        check(fired[0] == 2, "simulate fires callback again on change");
-        check(headlight.simulate(1), "simulate accepts repeat");
-        check(fired[0] == 3, "repeat still fires so resend works");
-        check(!headlight.simulate(2), "simulate rejects invalid value");
-        check(headlight.currentSetting() == 1, "invalid value keeps state");
-        check(!headlight.mcuAvailable(), "no MCU in test environment");
-        check(!headlight.callbackSeen(), "no callback without MCU");
-        check(HeadlightNightMode.settingForStatus(null, 1) == 1, "null status keeps state");
 
         MediaText media = new MediaText();
         check(!media.hasContent(), "fresh media state has no content");
@@ -1069,12 +1035,6 @@ public final class ProtocolFrameSelfTest {
         check(HeadlightNightMode.settingForStatus(Boolean.TRUE, -1) == 1, "true is on");
         check(HeadlightNightMode.settingForStatus(Boolean.FALSE, -1) == 0, "false is off");
 
-        // 探测报告必须在没有 McuManager 的环境下也能正常生成（不能抛异常）
-        String report = new HeadlightNightMode(null, null, null).buildProbeReport();
-        check(report.contains("AutoPlay MCU 探测"), "probe report has header");
-        check(report.contains("McuManager"), "probe report mentions McuManager");
-        check(report.contains("没有 McuManager") || report.contains("找不到"),
-                "probe report explains missing MCU instead of crashing");
     }
 
     private static void testOriginalVideoOptions() {

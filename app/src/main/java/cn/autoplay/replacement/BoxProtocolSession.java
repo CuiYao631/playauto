@@ -347,6 +347,8 @@ public final class BoxProtocolSession implements AutoCloseable {
     synchronized void setDisplayParameters(int width, int height, int frameRate) {
         BoxOpenRequest.createPayload(width, height, frameRate, activeBoxVersionCode);
         if (this.width == width && this.height == height && this.frameRate == frameRate) return;
+        Log.i(TAG, "更新投屏参数：" + this.width + "x" + this.height + " @ "
+                + this.frameRate + " → " + width + "x" + height + " @ " + frameRate);
         this.width = width;
         this.height = height;
         this.frameRate = frameRate;
@@ -786,6 +788,7 @@ public final class BoxProtocolSession implements AutoCloseable {
         byte[] payload = BoxOpenRequest.createPayload(width, height, frameRate, boxVersionCode);
         byte[] frame = ProtocolFrame.encode(CMD_OPEN, payload, encrypt, nonce);
         writeFrame(frame);
+        Log.i(TAG, "已发送 CMD_OPEN：" + width + "x" + height + " @ " + frameRate + " fps");
     }
 
     private void uploadSelectedCarLogo() {

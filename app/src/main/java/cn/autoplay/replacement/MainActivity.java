@@ -60,6 +60,11 @@ public final class MainActivity extends Activity {
     private static final int PAGE_STEERING = 3;
     private static final int PAGE_ADVANCED = 4;
     private static final int PAGE_NAVIGATION = 5;
+    /** CarPlay 里点 OEM（车标）图标时的动作：回到 PlayAuto 自己的首页。 */
+    static final int OEM_ICON_ACTION_APP = 0;
+    /** CarPlay 里点 OEM（车标）图标时的动作：收起 PlayAuto，露出车机原来的桌面。 */
+    static final int OEM_ICON_ACTION_HOME = 1;
+    static final String PREF_OEM_ICON_ACTION = "oem_icon_action";
     private static boolean advancedUnlocked;
     private int versionTapCount;
     private long lastVersionTapMs;
@@ -164,6 +169,22 @@ public final class MainActivity extends Activity {
     private boolean activityVisible;
     private boolean hostPageRequested;
     private boolean requestingMicrophone;
+    private final OemHomeReturn oemHomeReturn = new OemHomeReturn();
+    private static final String STATE_OEM_HOME_RETURN = "oem_home_return";
+    private static final long PROJECTION_FRAME_TIMEOUT_MS = 10_000L;
+    private boolean waitingForProjectionFrame;
+    private final VideoDisplayUpdate videoDisplayUpdate = new VideoDisplayUpdate(
+            new VideoDisplayUpdate.Scheduler() {
+                @Override public void postDelayed(Runnable task, long delayMs) {
+                    uiHandler.postDelayed(task, delayMs);
+                }
+
+                @Override public void remove(Runnable task) {
+                    uiHandler.removeCallbacks(task);
+                }
+            },
+            () -> activityVisible && !hostPageRequested,
+            this::updateVideoSettingsFromDisplay);
     /** 最近一次视频解码失败原因；非空时首页给出可操作的提示而不是「连接失败」。 */
     private String videoError;
     /** 已绑定长按的按键状态机：按住满 800ms 立即触发长按，无需等松手。 */
@@ -217,6 +238,15 @@ public final class MainActivity extends Activity {
     private UpgradeProgressPage firmwarePage;
     private final android.os.Handler uiHandler =
             new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable projectionFrameTimeout = () -> {
+        if (!waitingForProjectionFrame) return;
+        waitingForProjectionFrame = false;
+        hostPageRequested = true;
+        videoError = "恢复画面超时";
+        android.util.Log.w("AutoPlayVideo", "恢复投屏超时：10 秒内未收到视频帧");
+        setProjectionMode(false);
+        updateStage();
+    };
     private final Runnable firmwareRebootTimeout = () -> {
         if (firmwarePagePhase == FIRMWARE_WAIT_REBOOT) {
             finishFirmwarePage("未检测到盒子重启，请手动确认固件版本");
@@ -238,11 +268,37 @@ public final class MainActivity extends Activity {
             screens.updateNavigationLog();
         }
         @Override public void onHostUiRequested() {
+            boolean carHome = getPreferences(MODE_PRIVATE).getInt(PREF_OEM_ICON_ACTION,
+                    OEM_ICON_ACTION_APP) == OEM_ICON_ACTION_HOME;
+            oemHomeReturn.requested(carHome);
             hostPageRequested = true;
-            setProjectionMode(false);
-            videoRenderer.setVisibility(View.GONE);
-            showMain();
-            updateStage();
+            cancelProjectionFrameWait();
+            videoDisplayUpdate.cancel();
+            if (carHome && phonePlugged) {
+                if (settingsVisible) {
+                    screens.cancelSteeringLearning();
+                    settingsVisible = false;
+                    setContentView(rootPage);
+                }
+                setProjectionMode(true);
+                videoRenderer.setVisibility(View.INVISIBLE);
+                if (!goToCarHome()) {
+                    oemHomeReturn.cancel();
+                    setProjectionMode(false);
+                    showMain();
+                    updateStage();
+                    Toast.makeText(MainActivity.this, "无法返回车机主页", Toast.LENGTH_LONG).show();
+                }
+            } else {
+                setProjectionMode(false);
+                videoRenderer.setVisibility(View.GONE);
+                showMain();
+                updateStage();
+                if (carHome && !goToCarHome()) {
+                    oemHomeReturn.cancel();
+                    Toast.makeText(MainActivity.this, "无法返回车机主页", Toast.LENGTH_LONG).show();
+                }
+            }
         }
         @Override public void onConnectionState() {
             screens.updateBoxNames();
@@ -259,6 +315,8 @@ public final class MainActivity extends Activity {
             phoneStatus.setText(service.phoneStatus);
             syncFirmwareState(service);
             if (!phonePlugged) {
+                cancelProjectionFrameWait();
+                oemHomeReturn.cancel();
                 hostPageRequested = false;
                 videoStarted = false;
                 videoError = null;
@@ -276,6 +334,8 @@ public final class MainActivity extends Activity {
             if (videoStarted && sizeChanged) layoutVideo();
             if (!videoStarted) {
                 videoStarted = true;
+                cancelProjectionFrameWait();
+                videoError = null;
                 connectionStatus.setText("盒子：已收到 CarPlay 视频帧，正在解码");
                 if (!hostPageRequested) setProjectionMode(true);
             }
@@ -295,14 +355,18 @@ public final class MainActivity extends Activity {
             connectionService = ((ConnectionService.LocalBinder) binder).getService();
             int[] size = getRequestedVideoSize();
             connectionService.attach(connectionClient, size[0], size[1]);
+            resumeOemHomeIfReady();
             connectionService.setClientVisible(activityVisible);
+            videoDisplayUpdate.schedule();
         }
 
         @Override public void onServiceDisconnected(ComponentName name) {
             connectionService = null;
             protocolSession = null;
             phonePlugged = bluetoothLinked = wifiLinked = false;
+            cancelProjectionFrameWait();
             videoStarted = false;
+            oemHomeReturn.cancel();
             hostPageRequested = false;
             videoRenderer.setVisibility(View.GONE);
             setProjectionMode(false);
@@ -334,10 +398,19 @@ public final class MainActivity extends Activity {
         phoneStatus.setOnChange(this::updateStage);
         createVideoRenderer();
         buildScreen();
+        if (savedInstanceState != null && savedInstanceState.getBoolean(STATE_OEM_HOME_RETURN)) {
+            oemHomeReturn.requested(true);
+            hostPageRequested = true;
+            setProjectionMode(true);
+            videoRenderer.setVisibility(View.INVISIBLE);
+        }
         setContentView(rootPage);
         serviceBound = bindService(new Intent(this, ConnectionService.class),
                 serviceConnection, Context.BIND_AUTO_CREATE);
         if (!serviceBound) {
+            oemHomeReturn.cancel();
+            hostPageRequested = false;
+            setProjectionMode(false);
             connectionStatus.setText("盒子：无法绑定连接服务");
             android.util.Log.e("AutoPlay", "Cannot bind connection service");
         }
@@ -354,7 +427,10 @@ public final class MainActivity extends Activity {
         android.content.IntentFilter vendorFilter = new android.content.IntentFilter(VENDOR_KEY_ACTION);
         AndroidCompat.registerReceiver(this, vendorKeyReceiver, vendorFilter, true);
         vendorKeysRegistered = true;
+        resumeOemHomeIfReady();
         if (connectionService != null) connectionService.setClientVisible(true);
+        if (waitingForProjectionFrame) startProjectionFrameTimeout();
+        videoDisplayUpdate.schedule();
     }
 
 
@@ -362,6 +438,8 @@ public final class MainActivity extends Activity {
     @Override
     protected void onPause() {
         activityVisible = false;
+        uiHandler.removeCallbacks(projectionFrameTimeout);
+        videoDisplayUpdate.cancel();
         vendorKeys.reset();
         uiHandler.removeCallbacks(steeringLongPressTask);
         uiHandler.removeCallbacks(vendorLongPressTask);
@@ -385,6 +463,8 @@ public final class MainActivity extends Activity {
         }
         uiHandler.removeCallbacks(steeringLongPressTask);
         uiHandler.removeCallbacks(vendorLongPressTask);
+        videoDisplayUpdate.cancel();
+        cancelProjectionFrameWait();
         steeringPress.reset();
         vendorPress.reset();
         if (testTone != null) {
@@ -404,6 +484,12 @@ public final class MainActivity extends Activity {
             videoRenderer.close();
         }
         super.onDestroy();
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        outState.putBoolean(STATE_OEM_HOME_RETURN, oemHomeReturn.isPending());
+        super.onSaveInstanceState(outState);
     }
 
     @Override
@@ -489,6 +575,11 @@ public final class MainActivity extends Activity {
             public void onDecoderError(String error) {
                 runOnUiThread(() -> {
                     videoError = error;
+                    if (projectionMode && !hostPageRequested && phonePlugged) {
+                        cancelProjectionFrameWait();
+                        hostPageRequested = true;
+                        setProjectionMode(false);
+                    }
                     connectionStatus.setText("盒子：H.264 解码失败：" + error);
                     ConnectionService service = connectionService;
                     if (service != null) service.recordDiagnostic("视频解码失败：" + error);
@@ -570,9 +661,7 @@ public final class MainActivity extends Activity {
         stageLogo.setContentDescription("CarPlay，点击返回投屏");
         stageLogo.setOnClickListener(view -> {
             if (!hostPageRequested || !phonePlugged) return;
-            hostPageRequested = false;
-            videoStarted = false;
-            if (protocolSession != null) protocolSession.requestKeyFrame();
+            resumeProjection(true);
         });
         int logoSize = dp(landscape ? (compactLandscape ? 104 : 140) : 132);
         stageCenter.addView(stageLogo, new LinearLayout.LayoutParams(logoSize, logoSize));
@@ -696,7 +785,8 @@ public final class MainActivity extends Activity {
         int dotColor = Ui.IDLE;
         boolean connecting = false;
         if (hostPageRequested && phonePlugged) {
-            prompt = "手机已连接，点击 Logo 返回投屏";
+            prompt = videoError == null ? "手机已连接，点击 Logo 返回投屏"
+                    : "画面恢复失败，点击 Logo 重试";
             dotColor = Ui.ACCENT;
         } else if (box == Ui.STATE_ERROR) {
             prompt = "设备连接失败，请重新插拔设备";
@@ -758,52 +848,6 @@ public final class MainActivity extends Activity {
     String connectionDiagnostics() {
         ConnectionService service = connectionService;
         return service == null ? "连接服务未就绪，请返回首页稍候" : service.usbDiagnostics();
-    }
-
-    /**
-     * 「高级功能 → MCU 大灯探测」：反射导出车机 MCU 的真实接口结构。
-     *
-     * <p>大灯联动能不能用取决于车机上 {@code com.chinatsp.mcumanager} 的实际形态，
-     * 而项目里的 mcuApi 只是推断的桩。这里把真实的类、方法、枚举常量都打出来，
-     * 同时写 logcat，便于在车机上直接定位名字/签名不一致的问题。
-     */
-    void showMcuProbe() {
-        ConnectionService service = connectionService;
-        android.util.Log.i("AutoPlayHeadlights", "用户触发 MCU 大灯探测");
-        if (service == null) {
-            new AlertDialog.Builder(this)
-                    .setTitle("MCU 大灯探测")
-                    .setMessage("连接服务未就绪，请返回首页稍候再试。")
-                    .setPositiveButton("知道了", null)
-                    .show();
-            return;
-        }
-        // 反射 + 一次 MCU 读取，放在后台线程避免卡住界面
-        new Thread(() -> {
-            String report;
-            try {
-                report = service.mcuProbeReport();
-            } catch (RuntimeException | LinkageError exception) {
-                report = "探测失败：" + exception;
-                android.util.Log.w("AutoPlayHeadlights", report, exception);
-            }
-            String text = report;
-            runOnUiThread(() -> new AlertDialog.Builder(this)
-                    .setTitle("MCU 大灯探测")
-                    .setMessage(text + "\n（同样内容已写入 logcat：AutoPlayHeadlights）")
-                    .setPositiveButton("知道了", null)
-                    .setNegativeButton("复制", (dialog, which) -> {
-                        android.content.ClipboardManager clipboard =
-                                (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
-                        if (clipboard != null) {
-                            clipboard.setPrimaryClip(
-                                    android.content.ClipData.newPlainText("MCU 探测", text));
-                            android.widget.Toast.makeText(this, "已复制到剪贴板",
-                                    android.widget.Toast.LENGTH_SHORT).show();
-                        }
-                    })
-                    .show());
-        }, "autoplay-mcu-probe").start();
     }
 
     private static String connectionStateLabel(int state) {
@@ -903,12 +947,13 @@ public final class MainActivity extends Activity {
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
-        int[] size = getRequestedVideoSize();
-        if (connectionService != null) connectionService.updateVideoSettings(size[0], size[1]);
+        videoDisplayUpdate.schedule();
         if (projectionMode) {
             themeRefreshPending = true;
             rootPage.post(this::layoutVideo);
-            if (protocolSession != null) protocolSession.requestKeyFrame();
+            if (activityVisible && !hostPageRequested && protocolSession != null) {
+                protocolSession.requestKeyFrame();
+            }
         } else {
             refreshTheme();
         }
@@ -919,6 +964,70 @@ public final class MainActivity extends Activity {
         settingsVisible = false;
         setContentView(rootPage);
         fadeIn(rootPage);
+    }
+
+    private void resumeProjection(boolean requestKeyFrame) {
+        oemHomeReturn.cancel();
+        hostPageRequested = false;
+        videoStarted = false;
+        videoError = null;
+        setProjectionMode(true);
+        videoRenderer.setVisibility(View.VISIBLE);
+        waitingForProjectionFrame = true;
+        startProjectionFrameTimeout();
+        updateStage();
+        videoDisplayUpdate.schedule();
+        if (requestKeyFrame && protocolSession != null) {
+            protocolSession.requestKeyFrame();
+        }
+    }
+
+    private void resumeOemHomeIfReady() {
+        if (activityVisible && connectionService != null && oemHomeReturn.isPending()) {
+            oemHomeReturn.consume();
+            if (hostPageRequested && phonePlugged) resumeProjection(false);
+        }
+    }
+
+    private void startProjectionFrameTimeout() {
+        uiHandler.removeCallbacks(projectionFrameTimeout);
+        if (waitingForProjectionFrame && activityVisible) {
+            uiHandler.postDelayed(projectionFrameTimeout, PROJECTION_FRAME_TIMEOUT_MS);
+        }
+    }
+
+    private void cancelProjectionFrameWait() {
+        waitingForProjectionFrame = false;
+        uiHandler.removeCallbacks(projectionFrameTimeout);
+    }
+
+    /**
+     * 回到车机自己的桌面。
+     *
+     * <p>用 {@code ACTION_MAIN + CATEGORY_HOME} 而不是 {@code moveTaskToBack}：
+     * 车机上 PlayAuto 之上可能还压着别的 Activity，只"退一层"不一定能露出桌面。
+     *
+     * <p>若解析不到独立桌面（或解析结果就是自己，例如某些定制系统把 PlayAuto 设成了
+     * HOME），退化为最小化，至少不会把用户留在原地什么都不发生。
+     */
+    private boolean goToCarHome() {
+        android.content.Intent home = new android.content.Intent(android.content.Intent.ACTION_MAIN)
+                .addCategory(android.content.Intent.CATEGORY_HOME)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+        android.content.pm.ResolveInfo target = getPackageManager().resolveActivity(home, 0);
+        boolean independentHome = target != null && target.activityInfo != null
+                && !getPackageName().equals(target.activityInfo.packageName);
+        if (independentHome) {
+            try {
+                startActivity(home);
+                return true;
+            } catch (RuntimeException exception) {
+                android.util.Log.w("AutoPlayOem", "启动车机桌面失败，改为最小化", exception);
+            }
+        } else {
+            android.util.Log.w("AutoPlayOem", "没有独立车机桌面，改为最小化");
+        }
+        return moveTaskToBack(true);
     }
 
     void showSettings() {
@@ -1038,32 +1147,6 @@ public final class MainActivity extends Activity {
                         + "\n\n拖动标题栏可移动；「清空」丢弃已记录的日志；"
                         + "「×」关闭窗口并同时关闭本开关。保留最近 200 条，最新在最上面。"
                         + "\n\n日志只在本次应用运行期间保留，服务销毁后清空。"
-                        + "需要「显示在其他应用上层」权限。")
-                .setPositiveButton("知道了", null)
-                .show();
-    }
-
-    void onHeadlightTestOverlayChanged(boolean enabled) {
-        if (enabled && !AndroidCompat.canDrawOverlays(this)) {
-            Toast.makeText(this, "大灯模拟窗口需要「显示在其他应用上层」权限，请先授权",
-                    Toast.LENGTH_LONG).show();
-            openOverlayPermission();
-        }
-        ConnectionService service = connectionService;
-        if (service != null) service.refreshHeadlightTestOverlay();
-    }
-
-    void showHeadlightTestOverlayHelp() {
-        new AlertDialog.Builder(this)
-                .setTitle("大灯模拟悬浮窗")
-                .setMessage("「夜间模式 - 大灯联动」依赖车机的 McuManager 服务读取大灯状态，"
-                        + "普通手机上没有该服务，无法测试。"
-                        + "\n\n打开本开关后会出现一个悬浮窗，点「大灯开 / 大灯关」伪造大灯状态，"
-                        + "后续「回调 → 下发盒子 cmd 8/16（夜间）或 cmd 8/17（白天）→ "
-                        + "CarPlay 昼夜切换」与真实大灯完全一致。"
-                        + "\n\n使用前提：设置 → 夜间模式选「大灯联动」，且盒子已连接。"
-                        + "悬浮窗会显示当前条件是否满足。"
-                        + "\n\n拖动标题栏可移动；「×」关闭窗口并同时关闭本开关。"
                         + "需要「显示在其他应用上层」权限。")
                 .setPositiveButton("知道了", null)
                 .show();
@@ -1194,6 +1277,7 @@ public final class MainActivity extends Activity {
     }
 
     void onVideoSettingsChanged() {
+        videoDisplayUpdate.cancel();
         int[] size = getRequestedVideoSize();
         videoRenderer.setFrameRate(VideoPreferences.frameRate(getPreferences(MODE_PRIVATE)));
         if (connectionService != null) {
@@ -2259,7 +2343,12 @@ public final class MainActivity extends Activity {
         return new SettingsScreens.CheckResult(false, "请插入USB设备");
     }
 
-    /** 环境检测：原车仪表投射组件（只判安装/启用，不代表服务在运行）。 */
+    /**
+     * 环境检测：原车仪表投射组件（只判安装/启用，不代表服务在运行）。
+     *
+     * <p>只查 {@code tsetservices}：实测没有 {@code com.chinatsp.dual.service}
+     * 也能操控仪表导航，检测它只会误报不可用。
+     */
     SettingsScreens.CheckResult checkClusterComponents() {
         String[] packages = VehicleComponents.CLUSTER_PACKAGES;
         VehicleComponents.Presence[] states = new VehicleComponents.Presence[packages.length];
@@ -2287,15 +2376,6 @@ public final class MainActivity extends Activity {
         SettingsScreens.CheckResult result = VehicleComponents.mcu(classPresent,
                 servicePackage, bound, bindError, rawStatus);
         android.util.Log.i("AutoPlayHeadlights", "环境检测 MCU：" + result.text);
-        return result;
-    }
-
-    /** 环境检测：原车语音是否仍会抢按键与唤醒词。 */
-    SettingsScreens.CheckResult checkVehicleVoice() {
-        SettingsScreens.CheckResult result = VehicleComponents.voice(
-                VehicleComponents.presence(this, VehicleComponents.VOICE_KEY_PACKAGE),
-                VehicleComponents.presence(this, VehicleComponents.VOICE_ASSISTANT_PACKAGE));
-        android.util.Log.i("AutoPlayVoice", "环境检测语音：" + result.text);
         return result;
     }
 
@@ -2452,10 +2532,17 @@ public final class MainActivity extends Activity {
         if (resolution == 1) {
             return orientVideoSize(new int[]{1280, 720});
         }
+
         if (resolution == 2) {
             return orientVideoSize(new int[]{1920, 1080});
         }
         return physicalVideoSize();
+    }
+
+    private void updateVideoSettingsFromDisplay() {
+        if (connectionService == null) return;
+        int[] size = getRequestedVideoSize();
+        connectionService.updateVideoSettingsForDisplay(size[0], size[1]);
     }
 
     private int[] physicalVideoSize() {

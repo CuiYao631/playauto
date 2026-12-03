@@ -5,7 +5,7 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 
 /**
- * 原车组件探测：仪表投射、车机 MCU（大灯联动）、原车语音助理。
+ * 原车组件探测：仪表投射、车机 MCU（大灯联动）。
  *
  * <p>环境检测页与仪表调试页共用这里的包名清单，避免两处各写一份而漂移。
  *
@@ -17,13 +17,17 @@ import android.content.pm.PackageManager;
  */
 final class VehicleComponents {
     /**
-     * 仪表投射相关组件。
+     * 仪表投射实际依赖的组件。
      *
-     * <p>按用途归类，与 MCU 分开；包名本身来自原车反编译结果，未逐一验证
-     * 每个包具体承载哪个服务。
+     * <p><b>只有 {@code tsetservices}（{@code TDualService}）。</b>
+     * 反编译里 {@code com.chinatsp.dual.service} 是协议设计中的协调方，但 2026-12-03
+     * 实测该包**未安装**时仪表导航照常可用，说明它不是必要条件，因此不参与检测——
+     * 检测它只会制造「明明能用却报不可用」的误判。
+     *
+     * <p>{@code com.chinatsp.mcuservice2} 归在 {@link #MCU_SERVICE_PACKAGE}，
+     * 与 MCU／大灯联动一起检测。
      */
     static final String[] CLUSTER_PACKAGES = {
-            "com.chinatsp.dual.service",
             "com.chinatsp.tsetservices",
     };
 
@@ -32,12 +36,6 @@ final class VehicleComponents {
 
     /** 大灯联动实际调用的 MCU 管理接口类。 */
     static final String MCU_MANAGER_CLASS = "com.chinatsp.mcumanager.McuManager";
-
-    /** 原车语音按键广播接收器。 */
-    static final String VOICE_KEY_PACKAGE = VehicleVoiceControl.KEY_PACKAGE;
-
-    /** 原车语音助理（含唤醒引擎）。 */
-    static final String VOICE_ASSISTANT_PACKAGE = VehicleVoiceControl.ASSISTANT_PACKAGE;
 
     /** 组件存在性三态。 */
     enum Presence {
@@ -143,28 +141,5 @@ final class VehicleComponents {
         return new SettingsScreens.CheckResult(false, bindError.isEmpty()
                 ? "不可用：尚未连上车机 MCU"
                 : "不可用：" + bindError);
-    }
-
-    /**
-     * 原车语音检测。
-     *
-     * <p>这里的判据是<b>功能意图</b>而非「装没装」：目标状态是原车语音不再抢按键与唤醒词，
-     * 所以「被禁用」算通过，「仍启用」才算问题。
-     */
-    static SettingsScreens.CheckResult voice(Presence key, Presence assistant) {
-        StringBuilder active = new StringBuilder();
-        if (key == Presence.PRESENT) {
-            active.append(VOICE_KEY_PACKAGE);
-        }
-        if (assistant == Presence.PRESENT) {
-            if (active.length() > 0) {
-                active.append('、');
-            }
-            active.append(VOICE_ASSISTANT_PACKAGE);
-        }
-        if (active.length() == 0) {
-            return new SettingsScreens.CheckResult(true, "不存在");
-        }
-        return new SettingsScreens.CheckResult(false, "存在语音助手：" + active);
     }
 }

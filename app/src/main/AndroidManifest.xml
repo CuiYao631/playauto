@@ -30,7 +30,7 @@
         android:allowBackup="false"
         android:icon="@mipmap/playauto_launcher"
         android:roundIcon="@mipmap/playauto_launcher"
-        android:label="PlayAuto"
+        android:label="Apple CarPlay"
         android:theme="@style/AppThemeDark">
         <service
             android:name=".ConnectionService"

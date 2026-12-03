@@ -674,10 +674,21 @@ public final class MainActivity extends Activity {
         }
         int stageTextWidth = landscape
                 ? LinearLayout.LayoutParams.WRAP_CONTENT : LinearLayout.LayoutParams.MATCH_PARENT;
+        LinearLayout appTitleRow = new LinearLayout(this);
+        appTitleRow.setOrientation(LinearLayout.HORIZONTAL);
+        appTitleRow.setGravity(android.view.Gravity.CENTER_VERTICAL
+                | (landscape ? android.view.Gravity.START : android.view.Gravity.CENTER));
+        appTitleRow.setPadding(0, landscape ? 0 : dp(28), 0, 0);
         TextView appTitle = Ui.text(this, "CarPlay", landscape ? 34 : 26, Ui.TEXT, true);
-        appTitle.setGravity(landscape ? android.view.Gravity.START : android.view.Gravity.CENTER);
-        appTitle.setPadding(0, landscape ? 0 : dp(28), 0, 0);
-        stageText.addView(appTitle, new LinearLayout.LayoutParams(
+        Widgets.AppleIcon appleIcon = new Widgets.AppleIcon(this);
+        appleIcon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        int appleIconSize = Math.round(appTitle.getTextSize());
+        LinearLayout.LayoutParams appleIconParams =
+                new LinearLayout.LayoutParams(appleIconSize, appleIconSize);
+        appleIconParams.rightMargin = dp(6);
+        appTitleRow.addView(appleIcon, appleIconParams);
+        appTitleRow.addView(appTitle);
+        stageText.addView(appTitleRow, new LinearLayout.LayoutParams(
                 stageTextWidth, LinearLayout.LayoutParams.WRAP_CONTENT));
         stageCenter.addView(stageText);
 

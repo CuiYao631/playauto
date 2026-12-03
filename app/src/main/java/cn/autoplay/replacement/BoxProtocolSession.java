@@ -705,6 +705,9 @@ public final class BoxProtocolSession implements AutoCloseable {
                     // 新会话必须重新下发仪表配置，不能沿用上一轮的「已发送」标记
                     resetDashboardConfigState();
                     publishLinkState();
+                    // 手机主动或意外断开后立即进入盒子的等待手机状态；
+                    // 手动断开仍由 autoConnectSuppressedUntil 窗口压制回连。
+                    maybeAutoConnect();
                 } else if (packet.command == 13 || packet.command == 14) {
                     try {
                         String name = BoxName.decode(packet.payload);

@@ -34,8 +34,6 @@ import java.util.List;
 /** Owns the USB session and audio independently of the projection Activity. */
 public final class ConnectionService extends Service {
     static final String PREFERENCE = "background_connection";
-    /** 「自动把盒子导航数据转发到仪表」开关，默认开启。 */
-    static final String PREF_CLUSTER_NAVI_AUTO = "cluster_navi_auto";
     /**
      * 相邻两条**不同 Action** 的仪表广播之间要留的间隔。
      *
@@ -1476,8 +1474,8 @@ public final class ConnectionService extends Service {
      * <p>盒子断开（拔线、USB 抖动、会话异常结束）时必须调用：仪表那边没人告诉它
      * 导航结束了，会永远停在最后一个图标和距离上。
      *
-     * <p><b>不受「自动同步」开关控制</b>：留下一个假图标比多发一条广播更糟，
-     * 而且这条广播只在确实处于导航中（{@link ClusterNaviBridge#isActive()}）时才真正发出。
+     * <p>留下一个假图标比多发一条广播更糟，而且这条广播只在确实处于导航中
+     *（{@link ClusterNaviBridge#isActive()}）时才真正发出。
      */
     void finishClusterNavi() {
         sendClusterMessages(clusterNaviBridge.onNavigationEnded(), "结束导航（会话结束）");
@@ -1499,9 +1497,6 @@ public final class ConnectionService extends Service {
 
     /** 把当前导航状态同步给原车仪表（①②③④ 由 {@link ClusterNaviBridge} 决定）。 */
     private void publishToCluster(long now) {
-        if (!prefs().getBoolean(PREF_CLUSTER_NAVI_AUTO, true)) {
-            return;
-        }
         // 先判「确认结束」：否则下面的 update 会先补一条 ①，紧接着又被 ④ 收掉，
         // 形成 ①→④ 抖动。
         if (clusterNaviBridge.isActive() && !navigationText.shouldShow(now)) {

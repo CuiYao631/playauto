@@ -396,29 +396,6 @@ final class SettingsScreens {
      * 完整的 ①→②③→④ 序列，并按 §8 加状态机保护。
      */
     private void buildClusterNaviDebugSection() {
-        section("仪表自动同步");
-        Switch autoSwitch = new Switch(host);
-        autoSwitch.setChecked(prefs().getBoolean(ConnectionService.PREF_CLUSTER_NAVI_AUTO, true));
-        autoSwitch.setText("把盒子导航数据自动转发到仪表");
-        autoSwitch.setTextSize(14);
-        autoSwitch.setTextColor(Ui.TEXT);
-        autoSwitch.setOnCheckedChangeListener((button, checked) -> {
-            prefs().edit()
-                    .putBoolean(ConnectionService.PREF_CLUSTER_NAVI_AUTO, checked)
-                    .apply();
-            setClusterNaviMessage(checked
-                    ? "已开启：收到盒子导航数据后自动发 ①→②③，导航结束时自动发 ④。"
-                    : "已关闭：只响应下面的手动按钮。", Ui.TEXT_SECONDARY);
-        });
-        LinearLayout autoRow = Ui.card(host);
-        autoRow.addView(autoSwitch);
-        TextView autoHint = Ui.text(host,
-                "图标与距离来自盒子 CMD 42 / 200 的 NaviOrderTypeNew 与 NaviRemainDistance，"
-                        + "每秒最多下发一次，内容没变不重发。", 12, Ui.TEXT_SECONDARY, false);
-        autoHint.setPadding(dp(8), 0, dp(8), dp(8));
-        autoRow.addView(autoHint);
-        list.addView(autoRow);
-
         section("仪表手动测试");
         TextView warning = Ui.text(host, "仅在车辆停稳时测试。这是向原车仪表投送导航，"
                 + "与上面的副屏记录无关，也不需要连接盒子。\n"
@@ -437,11 +414,13 @@ final class SettingsScreens {
         statusCard.addView(clusterNaviStateLabel);
         list.addView(statusCard);
 
-        addRow(clusterNaviButton("原车组件自检", false, view -> checkClusterComponents()));
-        addRow(clusterNaviButton("① 开始导航（EXTRA_STATE=8）", true, view -> {
+        Button checkComponents = clusterNaviButton("原车组件自检", false,
+                view -> checkClusterComponents());
+        Button startNavigation = clusterNaviButton("① 开始导航", true, view -> {
             sendClusterMessages(host, clusterNavi().start(), "① 开始导航");
             refreshClusterNaviStatus();
-        }));
+        });
+        addClusterNaviButtonRow(checkComponents, startNavigation);
 
         // 图标选择：47 项较多，用弹窗列表而不是下拉框
         LinearLayout iconRow = baseRow(true);
@@ -464,29 +443,47 @@ final class SettingsScreens {
         distanceRow.addView(clusterNaviDistance);
         addRow(distanceRow);
 
-        addRow(clusterNaviButton("②③ 发送转向 + 摘要（触发提交）", true,
-                view -> sendClusterTurnAndFlush()));
-        addRow(clusterNaviButton("④ 结束导航（清除图标）", false,
+        Button sendTurn = clusterNaviButton("②③ 发送", true,
+                view -> sendClusterTurnAndFlush());
+        sendTurn.setContentDescription("②③ 发送转向和摘要，触发提交");
+        Button endNavigation = clusterNaviButton("④ 结束", false,
                 view -> {
                     sendClusterMessages(host, clusterNavi().stop(), "④ 结束导航");
                     refreshClusterNaviStatus();
-                }));
-        addRow(clusterNaviButton("退出导航（EXTRA_STATE=2，可选）", false, view -> {
+                });
+        endNavigation.setContentDescription("④ 结束导航，清除图标");
+        Button exitNavigation = clusterNaviButton("退出导航", false, view -> {
             // 规范 §4.2 可选项：直接让原车退出导航
             Map<String, Object> extras = new LinkedHashMap<>();
             extras.put("KEY_TYPE", ClusterNavi.KEY_TYPE_STATE);
             extras.put("EXTRA_STATE", 2);
             sendClusterMessages(host, Collections.singletonList(
                     new ClusterNavi.Message(ClusterNavi.ACT_STANDARD, extras)), "退出导航");
-        }));
+        });
+        exitNavigation.setContentDescription("退出导航，可选，EXTRA_STATE=2");
+        addClusterNaviButtonRow(sendTurn, endNavigation, exitNavigation);
 
         refreshClusterNaviStatus();
+    }
+
+    private void addClusterNaviButtonRow(Button... buttons) {
+        LinearLayout row = new LinearLayout(host);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setPadding(dp(8), dp(6), dp(8), dp(6));
+        for (int i = 0; i < buttons.length; i++) {
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1);
+            if (i > 0) params.leftMargin = dp(6);
+            row.addView(buttons[i], params);
+        }
+        addRow(row);
     }
 
     private Button clusterNaviButton(String label, boolean primary,
             View.OnClickListener listener) {
         Button button = Ui.button(host, label, primary);
         button.setMinimumHeight(dp(48));
+        button.setPadding(dp(8), dp(8), dp(8), dp(8));
         button.setOnClickListener(listener);
         return button;
     }

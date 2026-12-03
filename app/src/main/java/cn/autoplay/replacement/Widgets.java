@@ -18,6 +18,48 @@ final class Widgets {
     private Widgets() {
     }
 
+    static final class AppleIcon extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path body = new Path();
+        private final Path leaf = new Path();
+
+        AppleIcon(Context context) {
+            super(context);
+            paint.setColor(Ui.TEXT);
+            body.moveTo(747.4f, 535.7f);
+            body.rCubicTo(-0.4f, -68.2f, 30.5f, -119.6f, 92.9f, -157.5f);
+            body.rCubicTo(-34.9f, -50f, -87.7f, -77.5f, -157.3f, -82.8f);
+            body.rCubicTo(-65.9f, -5.2f, -138f, 38.4f, -164.4f, 38.4f);
+            body.rCubicTo(-27.9f, 0f, -91.7f, -36.6f, -141.9f, -36.6f);
+            body.cubicTo(273.1f, 298.8f, 163f, 379.8f, 163f, 544.6f);
+            body.rCubicTo(0f, 48.7f, 8.9f, 99f, 26.7f, 150.8f);
+            body.rCubicTo(23.8f, 68.2f, 109.6f, 235.3f, 199.1f, 232.6f);
+            body.rCubicTo(46.8f, -1.1f, 79.9f, -33.2f, 140.8f, -33.2f);
+            body.rCubicTo(59.1f, 0f, 89.7f, 33.2f, 141.9f, 33.2f);
+            body.rCubicTo(90.3f, -1.3f, 167.9f, -153.2f, 190.5f, -221.6f);
+            body.rCubicTo(-121.1f, -57.1f, -114.6f, -167.2f, -114.6f, -170.7f);
+            body.close();
+            leaf.moveTo(642.3f, 230.7f);
+            leaf.rCubicTo(50.7f, -60.2f, 46.1f, -115f, 44.6f, -134.7f);
+            leaf.rCubicTo(-44.8f, 2.6f, -96.6f, 30.5f, -126.1f, 64.8f);
+            leaf.rCubicTo(-32.5f, 36.8f, -51.6f, 82.3f, -47.5f, 133.6f);
+            leaf.rCubicTo(48.4f, 3.7f, 92.6f, -21.2f, 129f, -63.7f);
+            leaf.close();
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            float size = Math.min(getWidth(), getHeight());
+            canvas.save();
+            canvas.translate((getWidth() - size) / 2f, (getHeight() - size) / 2f);
+            canvas.scale(size / 1024f, size / 1024f);
+            canvas.drawPath(body, paint);
+            canvas.drawPath(leaf, paint);
+            canvas.restore();
+        }
+    }
+
     /** The CarPlay app tile: white while idle, green while looking for a phone. */
     static final class CarPlayLogo extends View {
         private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);

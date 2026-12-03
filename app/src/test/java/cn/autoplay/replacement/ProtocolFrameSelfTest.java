@@ -311,8 +311,8 @@ public final class ProtocolFrameSelfTest {
                 "1 straight");
         check(ClusterNaviBridge.iconIdForOrderType(8) == ClusterNaviIcons.ID_STRAIGHT,
                 "8 straight variant");
-        check(ClusterNaviBridge.iconIdForOrderType(2) == ClusterNaviIcons.ID_LEFT, "2 left");
-        check(ClusterNaviBridge.iconIdForOrderType(3) == ClusterNaviIcons.ID_RIGHT, "3 right");
+        check(ClusterNaviBridge.iconIdForOrderType(2) == ClusterNaviIcons.ID_RIGHT, "2 -> 22");
+        check(ClusterNaviBridge.iconIdForOrderType(3) == ClusterNaviIcons.ID_LEFT, "3 -> 27");
         check(ClusterNaviBridge.iconIdForOrderType(4) == ClusterNaviIcons.ID_KEEP_LEFT,
                 "4 slight left -> keep left");
         check(ClusterNaviBridge.iconIdForOrderType(5) == ClusterNaviIcons.ID_KEEP_RIGHT,
@@ -339,10 +339,14 @@ public final class ProtocolFrameSelfTest {
         }
 
         // 分级 / 匝道 / 表外取值
-        check(ClusterNaviBridge.iconIdForOrderType(35) == ClusterNaviIcons.ID_LEFT,
-                "31~39 collapse to left turn");
-        check(ClusterNaviBridge.iconIdForOrderType(45) == ClusterNaviIcons.ID_RIGHT,
-                "40~51 collapse to right turn");
+        for (int type = 31; type <= 39; type++) {
+            check(ClusterNaviBridge.iconIdForOrderType(type) == ClusterNaviIcons.ID_RIGHT,
+                    type + " left-turn grade -> 22");
+        }
+        for (int type = 40; type <= 51; type++) {
+            check(ClusterNaviBridge.iconIdForOrderType(type) == ClusterNaviIcons.ID_LEFT,
+                    type + " right-turn grade -> 27");
+        }
         check(ClusterNaviBridge.iconIdForOrderType(21) == ClusterNaviIcons.ID_KEEP_RIGHT,
                 "20~22 ramp exits to the right");
         check(ClusterNaviBridge.iconIdForOrderType(999) == ClusterNaviIcons.ID_STRAIGHT,
@@ -373,14 +377,14 @@ public final class ProtocolFrameSelfTest {
         // Maneuver → 仪表 ID：仪表没有"稍向左/右"，并入靠左/靠右
         check(ClusterNaviBridge.iconIdForManeuver(Maneuver.STRAIGHT) == ClusterNaviIcons.ID_STRAIGHT,
                 "straight -> 17");
-        check(ClusterNaviBridge.iconIdForManeuver(Maneuver.LEFT) == ClusterNaviIcons.ID_LEFT,
-                "left -> 27");
-        check(ClusterNaviBridge.iconIdForManeuver(Maneuver.SHARP_LEFT) == ClusterNaviIcons.ID_LEFT,
-                "sharp left -> 27");
-        check(ClusterNaviBridge.iconIdForManeuver(Maneuver.RIGHT) == ClusterNaviIcons.ID_RIGHT,
-                "right -> 22");
-        check(ClusterNaviBridge.iconIdForManeuver(Maneuver.SHARP_RIGHT) == ClusterNaviIcons.ID_RIGHT,
-                "sharp right -> 22");
+        check(ClusterNaviBridge.iconIdForManeuver(Maneuver.LEFT) == ClusterNaviIcons.ID_RIGHT,
+                "left -> 22");
+        check(ClusterNaviBridge.iconIdForManeuver(Maneuver.SHARP_LEFT) == ClusterNaviIcons.ID_RIGHT,
+                "sharp left -> 22");
+        check(ClusterNaviBridge.iconIdForManeuver(Maneuver.RIGHT) == ClusterNaviIcons.ID_LEFT,
+                "right -> 27");
+        check(ClusterNaviBridge.iconIdForManeuver(Maneuver.SHARP_RIGHT) == ClusterNaviIcons.ID_LEFT,
+                "sharp right -> 27");
         check(ClusterNaviBridge.iconIdForManeuver(Maneuver.SLIGHT_LEFT)
                 == ClusterNaviIcons.ID_KEEP_LEFT, "slight left -> keep left 28");
         check(ClusterNaviBridge.iconIdForManeuver(Maneuver.SLIGHT_RIGHT)

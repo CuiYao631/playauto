@@ -160,10 +160,10 @@ final class ClusterNaviBridge {
         switch (maneuver) {
             case LEFT:
             case SHARP_LEFT:
-                return ClusterNaviIcons.ID_LEFT;
+                return ClusterNaviIcons.ID_RIGHT;
             case RIGHT:
             case SHARP_RIGHT:
-                return ClusterNaviIcons.ID_RIGHT;
+                return ClusterNaviIcons.ID_LEFT;
             case SLIGHT_LEFT:
             case KEEP_LEFT:
                 return ClusterNaviIcons.ID_KEEP_LEFT;
@@ -191,6 +191,7 @@ final class ClusterNaviBridge {
      *
      * <p>两套编号不是同一个空间：盒子给的是手机导航的转向类型（1~72），
      * 仪表要的是原车映射表里的 {@code GAODE ID}（见 {@link ClusterNaviIcons}）。
+     * 根据自动同步时左右转反向的实车反馈，暂时对调基础左右转 ID，仍需实车复测。
      */
     static int iconIdForOrderType(int orderTypeNew) {
         // 环岛各出口 11~18 → 第 1~8 出口（235 起每档 +4）
@@ -198,15 +199,15 @@ final class ClusterNaviBridge {
             return ClusterNaviIcons.ID_ROUNDABOUT_EXIT_1 + (orderTypeNew - 11) * 4;
         }
         // 左转分级 / 右转分级沿用基础箭头：仪表没有细分图形
-        if (orderTypeNew >= 31 && orderTypeNew <= 39) return ClusterNaviIcons.ID_LEFT;
-        if (orderTypeNew >= 40 && orderTypeNew <= 51) return ClusterNaviIcons.ID_RIGHT;
+        if (orderTypeNew >= 31 && orderTypeNew <= 39) return ClusterNaviIcons.ID_RIGHT;
+        if (orderTypeNew >= 40 && orderTypeNew <= 51) return ClusterNaviIcons.ID_LEFT;
         // 匝道 / 出口：靠右驶出比"环岛出口"更贴近实际
         if (orderTypeNew >= 20 && orderTypeNew <= 22) return ClusterNaviIcons.ID_KEEP_RIGHT;
         switch (orderTypeNew) {
             case 1:
             case 8:  return ClusterNaviIcons.ID_STRAIGHT;
-            case 2:  return ClusterNaviIcons.ID_LEFT;
-            case 3:  return ClusterNaviIcons.ID_RIGHT;
+            case 2:  return ClusterNaviIcons.ID_RIGHT;
+            case 3:  return ClusterNaviIcons.ID_LEFT;
             case 4:  return ClusterNaviIcons.ID_KEEP_LEFT;
             case 5:  return ClusterNaviIcons.ID_KEEP_RIGHT;
             case 6:  return ClusterNaviIcons.ID_REAR_LEFT;

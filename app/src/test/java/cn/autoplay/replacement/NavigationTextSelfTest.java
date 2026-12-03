@@ -95,6 +95,22 @@ public final class NavigationTextSelfTest {
         check(sampled.maneuver() == Maneuver.LEFT, "实抓 2 → 左转");
         check("左转".equals(sampled.maneuver().label()), "转向标签可用于排查");
 
+        // 自动同步对调基础左右转；手动图标 ID 和其他方向不受影响。
+        NavigationText turn = new NavigationText();
+        ClusterNaviBridge bridge = new ClusterNaviBridge(new ClusterNavi());
+        turn.update(new JSONObject("{\"NaviRemainDistance\":100,\"NaviOrderTypeNew\":2}"), 1000);
+        checkClusterTurn(bridge, turn, 1000, 22);
+        turn.update(new JSONObject("{\"NaviOrderTypeNew\":3}"), 2000);
+        checkClusterTurn(bridge, turn, 2000, 27);
+        turn.update(new JSONObject("{\"NaviOrderTypeNew\":1}"), 3000);
+        checkClusterTurn(bridge, turn, 3000, 17);
+        NavigationText fallback = new NavigationText();
+        ClusterNaviBridge fallbackBridge = new ClusterNaviBridge(new ClusterNavi());
+        fallback.update(new JSONObject("{\"NaviRemainDistance\":100,\"NaviTurnSide\":2}"), 1000);
+        checkClusterTurn(fallbackBridge, fallback, 1000, 22);
+        fallback.update(new JSONObject("{\"NaviTurnSide\":1}"), 2000);
+        checkClusterTurn(fallbackBridge, fallback, 2000, 27);
+
         state.clear("Disconnected");
         check(state.text().equals("导航\nDisconnected"), "Disconnect clears all navigation data");
 
@@ -120,6 +136,15 @@ public final class NavigationTextSelfTest {
         check(media.lyricLine().isEmpty(), "Clear drops media state");
 
         System.out.println("NavigationTextSelfTest passed");
+    }
+
+    private static void checkClusterTurn(ClusterNaviBridge bridge, NavigationText state,
+            long now, int expectedId) {
+        java.util.List<ClusterNavi.Message> messages = bridge.onNavigationUpdate(state, now);
+        check(messages.size() == 3, "automatic navigation sends start, turn and summary");
+        check(ClusterNavi.ACT_UPDATE.equals(messages.get(1).action), "turn action");
+        check(Integer.valueOf(expectedId).equals(messages.get(1).extras.get("navigation_id")),
+                "automatic navigation turn ID: expected " + expectedId);
     }
 
     private static void check(boolean condition, String message) {

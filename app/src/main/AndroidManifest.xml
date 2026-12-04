@@ -70,5 +70,11 @@
             android:authorities="cn.autoplay.replacement.update"
             android:exported="false"
             android:grantUriPermissions="true" />
+        <!-- 导出诊断日志：只读，且仅限应用私有目录内的日志文件 -->
+        <provider
+            android:name=".LogShareProvider"
+            android:authorities="cn.autoplay.replacement.logs"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 </manifest>

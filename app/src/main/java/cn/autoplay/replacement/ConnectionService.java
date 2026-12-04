@@ -722,6 +722,11 @@ public final class ConnectionService extends Service {
             @Override public void onNavigationStarted() {
                 dispatch(epoch, () -> {
                     navigationText.markStarted(System.currentTimeMillis());
+                    // 导航真正开始时才开启对照记录（媒体/歌词阶段不记）
+                    navCaptureArmed = true;
+                    navCaptureJson = "（盒子通知导航开始：CMD 8 / 506）";
+                    recordNavCapture(navCaptureJson, java.util.Collections.emptyList());
+                    navCaptureJson = null;
                     pushDashboardText();
                 });
             }
@@ -731,6 +736,10 @@ public final class ConnectionService extends Service {
             @Override public void onNavigationEnded() {
                 dispatch(epoch, () -> {
                     navigationText.markEnded(System.currentTimeMillis());
+                    // 结束事件也入日志，方便和随后发出的 ④ 对照
+                    navCaptureJson = "（盒子通知导航结束：CMD 8 / 507）";
+                    recordNavCapture(navCaptureJson, java.util.Collections.emptyList());
+                    navCaptureJson = null;
                     pushDashboardText();
                     // 防抖：3 秒内没有新的导航数据才真正清空，避免 2/0 交替导致闪烁
                     handler.removeCallbacks(dashboardTextRefresh);
@@ -1433,6 +1442,27 @@ public final class ConnectionService extends Service {
      */
     private final ClusterNavi clusterNavi = new ClusterNavi();
     private final ClusterNaviBridge clusterNaviBridge = new ClusterNaviBridge(clusterNavi);
+
+    // ---- 导航对照日志（盒子原始 JSON ↔ 实际发往仪表的报文） ----
+
+    /** 对照日志保留条数；每个条目已包含盒子 JSON + 仪表报文，够排查一个完整路口。 */
+    private static final int MAX_NAV_CAPTURE_LOG = 200;
+    /** 最新一条在最前。只在主线程读写。 */
+    private final java.util.ArrayDeque<String> navCaptureLog = new java.util.ArrayDeque<>();
+    /**
+     * 是否正在记录对照日志。
+     *
+     * <p>按需求「开始导航时」才记录：导航未开始时盒子仍会推媒体/歌词，
+     * 全部记下来只会把真正有用的导航行淹没。
+     */
+    private boolean navCaptureArmed;
+    /** 对照条目序号，便于把盒子包与仪表报文配对。 */
+    private long navCaptureSeq;
+    /** 当前待记录的最新盒子导航 JSON（{@code null} 表示本包未带导航内容）。 */
+    private String navCaptureJson;
+    private final java.text.SimpleDateFormat navCaptureTime =
+            new java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.ROOT);
+
     /**
      * 导航结束防抖后的统一刷新：副屏文字 + 仪表收尾。
      *
@@ -1465,6 +1495,9 @@ public final class ConnectionService extends Service {
         finishClusterNavi();
         navigationText.clear(message);
         clusterNaviBridge.reset();
+        // 本轮导航对照记录结束；日志本身保留，供事后回顾
+        navCaptureArmed = false;
+        navCaptureJson = null;
         pushDashboardText();
     }
 
@@ -1481,8 +1514,73 @@ public final class ConnectionService extends Service {
         sendClusterMessages(clusterNaviBridge.onNavigationEnded(), "结束导航（会话结束）");
     }
 
+    // ---- 导航对照日志 ----
+
+    /**
+     * 记录一条「盒子原始 JSON ↔ 仪表报文」对照。
+     *
+     * <p>盒子每约 0.5 s 一条增量包，逐包记录只保留真正产生仪表广播的那些
+     * （{@link ClusterNaviBridge} 有 1 s 节流）+ 所有导航开始/结束事件，
+     * 避免一次导航刷掉上千行。
+     */
+    private void recordNavCapture(String boxJson, java.util.List<ClusterNavi.Message> messages) {
+        if (!navCaptureArmed) {
+            // 未开始导航时不记录：媒体/歌词包会淹没导航行。
+            return;
+        }
+        StringBuilder text = new StringBuilder();
+        text.append('[').append(++navCaptureSeq).append("] ")
+                .append(navCaptureTime.format(new java.util.Date()));
+        text.append("\n盒子：").append(boxJson == null ? "（本包未带导航字段）" : boxJson);
+        if (messages == null || messages.isEmpty()) {
+            text.append("\n仪表：（本拍无广播）");
+        } else {
+            text.append("\n仪表：").append(ClusterNaviBridge.iconIdFor(navigationText))
+                    .append(" ← ").append(maneuverSummary());
+            for (ClusterNavi.Message message : messages) {
+                text.append("\n    ").append(ClusterNavi.summary(message));
+            }
+        }
+        navCaptureLog.addFirst(text.toString());
+        while (navCaptureLog.size() > MAX_NAV_CAPTURE_LOG) navCaptureLog.removeLast();
+        // 日志页面开着时立刻刷新，关着就只在打开时读一次
+        if (client != null) client.onNavigationLogChanged();
+    }
+
+    /** 当前解析出的转向 + 图标，带进对照日志，便于和盒子原始字段比对。 */
+    private String maneuverSummary() {
+        return navigationText.debugLine();
+    }
+
+    /** 导航对照日志文本（最新在前）；开始导航后才有内容。 */
+    String navCaptureLogText() {
+        if (navCaptureLog.isEmpty()) {
+            return navCaptureArmed
+                    ? "正在记录：等待盒子下发导航数据（CMD 42 / 200）…"
+                    : "尚未开始导航。检测到导航开始（NaviStatus>0 / 盒子 506）后自动开始记录，"
+                            + "同时记录盒子原始 JSON 与实际发往仪表的报文，便于核对图标。";
+        }
+        StringBuilder text = new StringBuilder();
+        for (String entry : navCaptureLog) {
+            if (text.length() > 0) text.append("\n\n");
+            text.append(entry);
+        }
+        return text.toString();
+    }
+
+    void clearNavCaptureLog() {
+        navCaptureLog.clear();
+        if (client != null) client.onNavigationLogChanged();
+    }
+
     private void updateNavigationText(org.json.JSONObject data) {
         long now = System.currentTimeMillis();
+        // 导航中（含结束防抖窗口）才开启对照记录，避免媒体包刷屏
+        if (navigationText.shouldShow(now) || navigationText.endPending()) {
+            navCaptureArmed = true;
+        }
+        // 盒子原始 JSON 原样保留，供与仪表报文逐条对照
+        navCaptureJson = data.toString();
         navigationText.update(data, now);
         pushDashboardText();
         publishToCluster(now);
@@ -1500,11 +1598,15 @@ public final class ConnectionService extends Service {
         // 先判「确认结束」：否则下面的 update 会先补一条 ①，紧接着又被 ④ 收掉，
         // 形成 ①→④ 抖动。
         if (clusterNaviBridge.isActive() && !navigationText.shouldShow(now)) {
-            sendClusterMessages(clusterNaviBridge.onNavigationEnded(), "导航结束");
+            java.util.List<ClusterNavi.Message> messages = clusterNaviBridge.onNavigationEnded();
+            sendClusterMessages(messages, "导航结束");
+            recordNavCapture(navCaptureJson, messages);
+            navCaptureArmed = false;
             return;
         }
-        sendClusterMessages(clusterNaviBridge.onNavigationUpdate(navigationText, now),
-                "自动同步");
+        java.util.List<ClusterNavi.Message> messages = clusterNaviBridge.onNavigationUpdate(navigationText, now);
+        sendClusterMessages(messages, "自动同步");
+        recordNavCapture(navCaptureJson, messages);
     }
 
     /**

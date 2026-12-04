@@ -1204,6 +1204,20 @@ public final class MainActivity extends Activity {
                 : connectionService.navigationLogText();
     }
 
+    /** 导航对照日志：盒子原始 JSON ↔ 实际发往仪表的报文。 */
+    String navCaptureLogText() {
+        return connectionService == null ? "连接服务尚未就绪，等待连接…"
+                : connectionService.navCaptureLogText();
+    }
+
+    void clearNavCaptureLog() {
+        if (connectionService == null) {
+            Toast.makeText(this, "连接服务尚未就绪", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        connectionService.clearNavCaptureLog();
+    }
+
     /** 「仪表导航」页顶部的当前状态：导航文字 + 歌词 + 子类型诊断。 */
     String dashboardText() {
         ConnectionService service = connectionService;
@@ -1229,6 +1243,169 @@ public final class MainActivity extends Activity {
             return;
         }
         connectionService.clearNavigationLog();
+    }
+
+    // ---- 导出日志 ----
+
+    /**
+     * 导出目录：优先外部私有目录（{@code Android/data/<包名>/files/logs}）。
+     *
+     * <p>这个目录用 USB 连电脑就能直接拷走，是目前车机上最可靠的取文件方式；
+     * 外部存储不可用时（存储挂载异常）退回内部目录，仍可通过分享面板导出。
+     */
+    private File exportDirectory() {
+        File external = getExternalFilesDir(null);
+        if (external != null) {
+            File dir = new File(external, "logs");
+            if (dir.isDirectory() || dir.mkdirs()) return dir;
+        }
+        File dir = new File(getFilesDir(), "logs");
+        if (!dir.isDirectory()) dir.mkdirs();
+        return dir;
+    }
+
+    private static String exportStamp() {
+        return new java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US)
+                .format(new java.util.Date());
+    }
+
+    /** 报告头部：时间、版本、机型、盒子和手机状态。 */
+    private String exportHeader(String title) {
+        StringBuilder header = new StringBuilder();
+        header.append("PlayAuto ").append(title).append('\n')
+                .append("导出时间：").append(new java.text.SimpleDateFormat(
+                        "yyyy-MM-dd HH:mm:ss", java.util.Locale.US)
+                        .format(new java.util.Date())).append('\n')
+                .append("应用版本：").append(appVersion())
+                .append("（").append(appVersionCode()).append("）\n")
+                .append("系统：Android ").append(Build.VERSION.RELEASE)
+                .append("（API ").append(Build.VERSION.SDK_INT).append("）\n")
+                .append("机型：").append(Build.MANUFACTURER).append(' ').append(Build.MODEL);
+        ConnectionService service = connectionService;
+        if (service == null) {
+            header.append("\n连接服务：尚未就绪");
+        } else {
+            header.append("\n盒子：").append(connectionStateLabel(connectionStatus.getState()))
+                    .append("；手机：").append(connectionStateLabel(phoneStatus.getState()));
+        }
+        return header.toString();
+    }
+
+    /** 完整诊断日志：连接状态 + 盒子指令 + 导航原始 JSON + 导航对照。 */
+    void exportDiagnosticLog() {
+        ConnectionService service = connectionService;
+        DiagnosticReport.Section link;
+        DiagnosticReport.Section commands;
+        DiagnosticReport.Section raw;
+        DiagnosticReport.Section capture;
+        if (service == null) {
+            link = new DiagnosticReport.Section("连接状态", "连接服务尚未就绪，请返回首页等待连接后重试。");
+            commands = new DiagnosticReport.Section("盒子指令日志", "（无）");
+            raw = new DiagnosticReport.Section("导航原始 JSON", "（无）");
+            capture = new DiagnosticReport.Section("导航对照日志", "（无）");
+        } else {
+            link = new DiagnosticReport.Section("连接状态", service.usbDiagnostics());
+            commands = new DiagnosticReport.Section("盒子指令日志", service.boxCommandLogText());
+            raw = new DiagnosticReport.Section("导航原始 JSON", service.navigationLogText());
+            capture = new DiagnosticReport.Section("导航对照日志", service.navCaptureLogText());
+        }
+        String report = DiagnosticReport.build(exportHeader("诊断日志"),
+                link, commands, raw, capture);
+        writeAndShare(report, "playauto-diagnostic-", "PlayAuto 诊断日志");
+    }
+
+    /**
+     * 导航日志：盒子 JSON 与仪表报文的对照，用于判断仪表图标为什么不正确。
+     *
+     * <p>只导导航相关段落，不把盒子指令日志混进来，避免长到没人愿意看。
+     */
+    void exportNavigationLog() {
+        ConnectionService service = connectionService;
+        DiagnosticReport.Section state;
+        DiagnosticReport.Section raw;
+        DiagnosticReport.Section capture;
+        if (service == null) {
+            state = new DiagnosticReport.Section("当前导航状态", "连接服务尚未就绪。");
+            raw = new DiagnosticReport.Section("导航原始 JSON", "（无）");
+            capture = new DiagnosticReport.Section("导航对照日志", "（无）");
+        } else {
+            state = new DiagnosticReport.Section("当前导航状态",
+                    dashboardText() + "\n（箭头已解析为："
+                            + service.maneuverDebugText() + "）");
+            raw = new DiagnosticReport.Section("导航原始 JSON", service.navigationLogText());
+            capture = new DiagnosticReport.Section("导航对照日志", service.navCaptureLogText());
+        }
+        String report = DiagnosticReport.build(exportHeader("导航日志"), state, raw, capture);
+        writeAndShare(report, "playauto-nav-", "PlayAuto 导航日志");
+    }
+
+    /**
+     * 写文件并拉起分享面板。
+     *
+     * <p>分享面板里用户可以选「保存到文件」/微信/邮件；无论选什么，文件都已经落在
+     * {@link #exportDirectory()}，所以即使车机上没有可分享的应用，也能用 USB 拷走。
+     */
+    private void writeAndShare(String content, String namePrefix, String title) {
+        if (content == null) content = "";
+        File file = new File(exportDirectory(), namePrefix + exportStamp() + ".txt");
+        try {
+            FileOutputStream out = new FileOutputStream(file);
+            try {
+                out.write(content.getBytes(StandardCharsets.UTF_8));
+                out.flush();
+            } finally {
+                out.close();
+            }
+        } catch (IOException exception) {
+            Log.e("AutoPlay", "写导出文件失败", exception);
+            Toast.makeText(this, "导出失败：" + exception.getMessage(),
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        Log.i("AutoPlay", "日志已导出：" + file.getAbsolutePath());
+        shareExportedFile(file, content, title);
+    }
+
+    private void shareExportedFile(File file, String content, String title) {
+        Intent send = new Intent(Intent.ACTION_SEND);
+        send.setType("text/plain");
+        send.putExtra(Intent.EXTRA_SUBJECT, title);
+        // 文本也带上：个别车机没有能接收附件的应用时，至少还能直接粘贴
+        send.putExtra(Intent.EXTRA_TEXT, content);
+        Uri uri = LogShareProvider.uriFor(this, file);
+        if (uri != null) {
+            send.putExtra(Intent.EXTRA_STREAM, uri);
+            send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        }
+        Intent chooser = Intent.createChooser(send, "导出 " + title);
+        chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            startActivity(chooser);
+        } catch (Exception exception) {
+            // 没有可分享的应用：退回纯提示 + 复制全文
+            Log.w("AutoPlay", "无法拉起分享面板", exception);
+            showExportFallback(file, content, title);
+        }
+    }
+
+    /** 无分享目标时的兵底：显示路径，并提供「复制全文」。 */
+    private void showExportFallback(File file, String content, String title) {
+        new AlertDialog.Builder(this)
+                .setTitle(title + " 已导出")
+                .setMessage("文件已保存到：\n" + file.getAbsolutePath()
+                        + "\n\n用 USB 连接电脑即可在该目录取走；"
+                        + "也可以点「复制全文」后自行粘贴。")
+                .setPositiveButton("复制全文", (dialog, which) -> copyToClipboard(content))
+                .setNegativeButton("关闭", null)
+                .show();
+    }
+
+    private void copyToClipboard(String content) {
+        android.content.ClipboardManager clipboard =
+                (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+        if (clipboard == null) return;
+        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("PlayAuto 日志", content));
+        Toast.makeText(this, "已复制到剪贴板", Toast.LENGTH_SHORT).show();
     }
 
     void showEnvironmentCheck() {

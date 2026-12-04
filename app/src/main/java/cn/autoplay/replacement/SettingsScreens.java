@@ -62,6 +62,7 @@ final class SettingsScreens {
     private TextView steeringLog;
     private LinearLayout steeringLogCard;
     private TextView navigationLog;
+    private TextView navCaptureLog;
     private TextView dashboardStatus;
     private TextView boxBluetoothName;
     private TextView boxWifiName;
@@ -219,6 +220,8 @@ final class SettingsScreens {
         toggleRow("盒子指令日志窗口", BoxLogOverlay.PREF_ENABLED, false,
                 host::onBoxLogOverlayChanged, host::showBoxLogOverlayHelp);
         navigationRow("清空盒子指令日志", host::clearBoxCommandLog);
+        navigationRow("导出诊断日志", host::exportDiagnosticLog);
+        navigationRow("导出导航日志", host::exportNavigationLog);
 
         section("盒子配置（部分设置需重连手机）");
         boxBluetoothName = boxNameRow("蓝牙名称", true);
@@ -357,14 +360,14 @@ final class SettingsScreens {
     }
 
     View navigationPage() {
-        LinearLayout page = newPage("仪表导航", "清空日志",
-                host::clearNavigationLog, host::showSettings);
+        LinearLayout page = newPage("仪表导航", "导出", host::exportNavigationLog, host::showSettings);
         TextView help = Ui.text(host, "上半部分接收并记录盒子上报的导航 JSON（来自盒子，只做记录）；"
-                + "下半部分「仪表手动测试」用于把导航投到原车仪表，两者互相独立。"
+                + "中间「导航对照日志」在导航开始时自动记录盒子原始 JSON 与实际发往仪表的报文；"
+                + "下半部分「仪表手动测试」用于把导航投到原车仪表，三者互相独立。"
                 + "请连接手机并开始导航；是否上报取决于盒子固件和导航应用。"
                 + "连接初始化时发送原版 DashboardInfo=7 配置，日志记录收到的导航 JSON 和导航开始/结束消息；"
                 + "配置发送失败请查看错误日志，发送成功不代表盒子已确认。更新后请拔插盒子并重新连接手机。"
-                + "保留最近 50 条，最新在前，服务销毁后清空。"
+                + "导航 JSON 保留最近 50 条、对照日志保留最近 200 条，均最新在前，服务销毁后清空。"
                 + "数据可能包含道路名、目的地等位置隐私，请谨慎分享。",
                 13, Ui.TEXT_SECONDARY, false);
         help.setPadding(dp(8), dp(16), dp(8), dp(12));
@@ -384,6 +387,38 @@ final class SettingsScreens {
         list.addView(logScroll, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(240)));
         updateNavigationLog();
+
+        section("导航对照日志（盒子 JSON ↔ 仪表报文）");
+        TextView captureHelp = Ui.text(host,
+                "检测到导航开始后自动记录：每一拍同时显示盒子原始导航 JSON、解析出的转向，"
+                        + "以及实际发往仪表的 ①②③④ 报文。对照自车仪表上的箭头与这里「② 图标=…」"
+                        + "是否一致，即可判断是盒子数据问题还是映射问题。保留最近 200 条，最新在前。\n\n"
+                        + "点右上角「导出」把两份日志写成 txt：可经系统分享面板发出，"
+                        + "文件同时保存在应用私有目录 logs/ 下（USB 连电脑即可拷走）。",
+                13, Ui.TEXT_SECONDARY, false);
+        captureHelp.setPadding(dp(8), dp(4), dp(8), dp(12));
+        list.addView(captureHelp);
+        navCaptureLog = Ui.text(host, "", 13, Ui.TEXT, false);
+        navCaptureLog.setTypeface(android.graphics.Typeface.MONOSPACE);
+        navCaptureLog.setTextIsSelectable(true);
+        navCaptureLog.setPadding(dp(12), dp(12), dp(12), dp(12));
+        ScrollView captureScroll = new ScrollView(host);
+        captureScroll.addView(navCaptureLog);
+        list.addView(captureScroll, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(320)));
+
+        Button clearLogs = Ui.button(host, "清空两份日志", false);
+        clearLogs.setOnClickListener(view -> {
+            // 两份一起清，否则用户会疑惑「清空了怎么还有内容」
+            host.clearNavigationLog();
+            host.clearNavCaptureLog();
+            updateNavigationLog();
+        });
+        LinearLayout.LayoutParams clearParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        clearParams.topMargin = dp(12);
+        list.addView(clearLogs, clearParams);
+
         buildClusterNaviDebugSection();
         return page;
     }
@@ -684,6 +719,7 @@ final class SettingsScreens {
 
     void updateNavigationLog() {
         if (navigationLog != null) navigationLog.setText(host.navigationLogText());
+        if (navCaptureLog != null) navCaptureLog.setText(host.navCaptureLogText());
         if (dashboardStatus != null) dashboardStatus.setText(host.dashboardText());
     }
 
@@ -756,6 +792,7 @@ final class SettingsScreens {
         steeringLog = null;
         steeringLogCard = null;
         navigationLog = null;
+        navCaptureLog = null;
         // 仪表调试的视图引用随页面重建失效，状态机本身（clusterNavi）要保留
         clusterNaviStatus = null;
         clusterNaviIconValue = null;

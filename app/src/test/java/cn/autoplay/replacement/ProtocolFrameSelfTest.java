@@ -35,6 +35,8 @@ public final class ProtocolFrameSelfTest {
         testBoxCommandNaming();
         testDashboardTextFormatting();
         testClusterNaviProtocol();
+        testNavCaptureSummary();
+        testDiagnosticReport();
         testClusterNaviIcons();
         testClusterNaviBridge();
         testVehicleComponents();
@@ -289,8 +291,31 @@ public final class ProtocolFrameSelfTest {
                 "bound MCU passes even if package lookup missed it");
     }
 
+    /**
+     * 导出文件必须包含头部与全部段落。
+     *
+     * <p>导出日志是给别人看的，缺段落比报错更隐蔽（用户以为拿到了全部信息）。
+     */
+    private static void testDiagnosticReport() {
+        String report = DiagnosticReport.build("HEAD\n",
+                new DiagnosticReport.Section("连接状态", "USB OK"),
+                new DiagnosticReport.Section("导航原始 JSON", "{\"NaviStatus\":1}"),
+                new DiagnosticReport.Section("导航对照日志", "  \n "));
+        check(report.startsWith("HEAD"), "report keeps header first");
+        check(report.contains("连接状态"), "report contains connection section");
+        check(report.contains("USB OK"), "report contains connection body");
+        check(report.contains("导航原始 JSON"), "report contains raw json section");
+        check(report.contains("{\"NaviStatus\":1}"), "report keeps raw json verbatim");
+        check(report.contains("导航对照日志"), "report contains capture section");
+        check(report.contains("（无内容）"), "blank section gets a placeholder");
+        // 段落之间用等长分隔线，方便人眼在长文件里定位
+        check(report.indexOf("====") > 0, "sections are separated");
+
+        check(DiagnosticReport.build(null).isEmpty(), "no header and no section => empty");
+        check(DiagnosticReport.build("H").contains("H"), "header only is kept");
+    }
+
     private static void testClusterNaviBridge() {
-        // 高德转向编号 → 仪表 GAODE ID：两套编号不是同一空间，必须逐条对照
         check(ClusterNaviBridge.iconIdForOrderType(1) == ClusterNaviIcons.ID_STRAIGHT,
                 "1 straight");
         check(ClusterNaviBridge.iconIdForOrderType(8) == ClusterNaviIcons.ID_STRAIGHT,
@@ -433,6 +458,40 @@ public final class ProtocolFrameSelfTest {
                 ended.get(1).extras.get("EXTRA_STATE")), "stop ends with EXTRA_STATE=9");
         check(!ordered.isActive(), "stop returns to IDLE");
         check(ordered.stop().isEmpty(), "second stop is idempotent");
+    }
+
+    /**
+     * 导航对照日志依赖 {@link ClusterNavi#summary} 的格式。
+     *
+     * <p>这条日志的价值就在于「② 图标=… 距离=…」能直接和盒子 JSON 里的
+     * {@code NaviIcon}/{@code NaviIconDis} 对上，所以字段名一改就等于白记，
+     * 必须锁死。
+     */
+    private static void testNavCaptureSummary() {
+        check("（空报文）".equals(ClusterNavi.summary(null)), "null message summarized safely");
+
+        ClusterNavi navi = new ClusterNavi();
+        List<ClusterNavi.Message> start = navi.start(true);
+        String startLine = ClusterNavi.summary(start.get(0));
+        check(startLine.startsWith("①"), "start line marked with ①");
+        check(startLine.contains("EXTRA_STATE=8"), "start line shows EXTRA_STATE=8");
+
+        String turnLine = ClusterNavi.summary(navi.turn(ClusterNaviIcons.ID_LEFT, 300).get(0));
+        check(turnLine.startsWith("②"), "turn line marked with ②");
+        check(turnLine.contains("图标=" + ClusterNaviIcons.ID_LEFT), "turn line shows icon id");
+        check(turnLine.contains("距离=300"), "turn line shows distance");
+
+        String flushLine = ClusterNavi.summary(
+                navi.flush(5000, 600, "10 min", 0, "当前路", "").get(0));
+        check(flushLine.startsWith("③"), "flush line marked with ③");
+        check(flushLine.contains("剩余=5000m"), "flush line shows remaining distance");
+        check(flushLine.contains("路=当前路"), "flush line shows road name");
+
+        List<ClusterNavi.Message> stopped = navi.stop();
+        check(ClusterNavi.summary(stopped.get(0)).startsWith("④"),
+                "stopped action marked with ④");
+        check(ClusterNavi.summary(stopped.get(1)).contains("EXTRA_STATE=9"),
+                "end line shows EXTRA_STATE=9");
     }
 
     /**

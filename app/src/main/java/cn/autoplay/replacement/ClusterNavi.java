@@ -225,6 +225,41 @@ final class ClusterNavi {
         return text.toString();
     }
 
+    /**
+     * 单条报文的紧凑摘要，用于「导航对照日志」与盒子原始 JSON 并列显示。
+     *
+     * <p>刻意不复用 {@link Message#toString()}：那里是原始 {@code extras} 映射，
+     * 人眼很难和盒子字段对上；这里只保留判断图标是否正确所需的信息。
+     */
+    static String summary(Message message) {
+        if (message == null) return "（空报文）";
+        if (ACT_STOPPED.equals(message.action)) {
+            return "④ NAVIGATION_STOPPED（清转向缓存）";
+        }
+        Map<String, Object> extras = message.extras;
+        Object keyType = extras.get("KEY_TYPE");
+        if (keyType instanceof Integer) {
+            int type = ((Integer) keyType).intValue();
+            if (type == KEY_TYPE_STATE) {
+                Object state = extras.get("EXTRA_STATE");
+                int value = state instanceof Integer ? ((Integer) state).intValue() : -1;
+                if (value == EXTRA_STATE_START) return "① 开始导航（EXTRA_STATE=8）";
+                if (value == EXTRA_STATE_END) return "④ 结束导航（EXTRA_STATE=9）";
+                return "状态 EXTRA_STATE=" + value;
+            }
+            if (type == KEY_TYPE_SUMMARY) {
+                return "③ 摘要 剩余=" + extras.get("ROUTE_REMAIN_DIS") + "m/"
+                        + extras.get("ROUTE_REMAIN_TIME") + "s 路="
+                        + extras.get("CUR_ROAD_NAME");
+            }
+        }
+        if (extras.containsKey("navigation_id")) {
+            return "② 图标=" + extras.get("navigation_id")
+                    + " 距离=" + extras.get("navigation_dis");
+        }
+        return message.toString();
+    }
+
     /** 依次追加，便于把 {@link #turn} 与 {@link #flush} 合并成一次点击（②③ 成对发送）。 */
     @SafeVarargs
     static List<Message> combine(List<Message>... groups) {

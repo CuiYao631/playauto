@@ -1866,8 +1866,23 @@ public final class MainActivity extends Activity {
             "https://raw.githubusercontent.com/CuiYao631/playauto/main/update.json";
 
     void showUpdateCheck() {
+        UpdateChecker.Variant variant;
+        try {
+            variant = UpdateChecker.Variant.fromPackage(getPackageManager().getApplicationInfo(
+                    getPackageName(), PackageManager.GET_META_DATA));
+        } catch (PackageManager.NameNotFoundException exception) {
+            variant = null;
+        }
+        if (variant == null) {
+            Toast.makeText(this, "无法识别当前安装版本", Toast.LENGTH_LONG).show();
+            return;
+        }
+        checkAppUpdate(variant);
+    }
+
+    private void checkAppUpdate(UpdateChecker.Variant variant) {
         Toast.makeText(this, "正在检查更新...", Toast.LENGTH_SHORT).show();
-        UpdateChecker.checkLatestRelease(UPDATE_RELEASE_API_URL, appVersion(), appVersionCode(),
+        UpdateChecker.checkLatestRelease(UPDATE_RELEASE_API_URL, appVersion(), appVersionCode(), variant,
                 new UpdateChecker.Callback() {
                     @Override
                     public void onUpdateAvailable(UpdateChecker.UpdateInfo info) {
@@ -1882,13 +1897,13 @@ public final class MainActivity extends Activity {
                     @Override
                     public void onError(String message) {
                         Log.w("MainActivity", "Release 接口不可用，改用版本清单：" + message);
-                        checkUpdateManifest();
+                        checkUpdateManifest(variant);
                     }
                 });
     }
 
-    private void checkUpdateManifest() {
-        UpdateChecker.check(UPDATE_CHECK_URL, appVersion(), appVersionCode(),
+    private void checkUpdateManifest(UpdateChecker.Variant variant) {
+        UpdateChecker.check(UPDATE_CHECK_URL, appVersion(), appVersionCode(), variant,
                 new UpdateChecker.Callback() {
                     @Override
                     public void onUpdateAvailable(UpdateChecker.UpdateInfo info) {
@@ -1913,7 +1928,7 @@ public final class MainActivity extends Activity {
         new AlertDialog.Builder(this)
                 .setTitle("软件更新")
                 .setMessage(message)
-                .setPositiveButton("立即更新", (dialog, which) -> downloadAndInstall(info.url))
+                .setPositiveButton("立即更新", (dialog, which) -> downloadAndInstall(info.url, info.variant))
                 .setNegativeButton("稍后", null)
                 .show();
     }
@@ -2358,7 +2373,7 @@ public final class MainActivity extends Activity {
         finishAppUpdatePage(null);
     }
 
-    private void downloadAndInstall(String downloadUrl) {
+    private void downloadAndInstall(String downloadUrl, UpdateChecker.Variant expectedVariant) {
         appUpdatePhase = APP_UPDATE_DOWNLOADING;
         showAppUpdatePage();
         setAppUpdateProgress(0);
@@ -2404,6 +2419,14 @@ public final class MainActivity extends Activity {
 
                     if (downloaded <= 0) {
                         failure = "下载内容为空，请稍后重试";
+                        return null;
+                    }
+                    android.content.pm.PackageInfo archive = getPackageManager().getPackageArchiveInfo(
+                            apkFile.getAbsolutePath(), PackageManager.GET_META_DATA);
+                    if (archive == null || !getPackageName().equals(archive.packageName)
+                            || UpdateChecker.Variant.fromPackage(archive.applicationInfo) != expectedVariant) {
+                        apkFile.delete();
+                        failure = "下载的安装包与当前版本类型不匹配";
                         return null;
                     }
                     return apkFile;

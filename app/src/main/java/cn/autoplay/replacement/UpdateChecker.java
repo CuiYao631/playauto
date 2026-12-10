@@ -1,5 +1,6 @@
 package cn.autoplay.replacement;
 
+import android.content.pm.ApplicationInfo;
 import android.os.AsyncTask;
 import android.util.Log;
 
@@ -15,20 +16,47 @@ public class UpdateChecker {
 
     private static final String TAG = "UpdateChecker";
 
-    /** Release 上传的安装包文件名，与构建脚本产物保持一致。 */
-    static final String APK_ASSET_NAME = "AutoPlayReplacement-debug.apk";
+    private static final String VARIANT_METADATA = "cn.autoplay.replacement.update_variant";
+    private static final String LEGACY_STANDARD_ASSET = "AutoPlayReplacement-debug.apk";
+
+    enum Variant {
+        STANDARD("standard", "AppleCarplay-Release.apk", "url"),
+        S111("s111", "AppleCarplay-S111.apk", "urlS111");
+
+        final String marker;
+        final String assetName;
+        final String manifestKey;
+
+        Variant(String marker, String assetName, String manifestKey) {
+            this.marker = marker;
+            this.assetName = assetName;
+            this.manifestKey = manifestKey;
+        }
+
+        static Variant fromPackage(ApplicationInfo app) {
+            if (app == null) return null;
+            String marker = app.metaData == null ? null : app.metaData.getString(VARIANT_METADATA);
+            if (marker == null) return STANDARD;
+            for (Variant variant : values()) {
+                if (variant.marker.equals(marker)) return variant;
+            }
+            return null;
+        }
+    }
 
     public static class UpdateInfo {
         public final String version;
         public final int versionCode;
         public final String url;
         public final String notes;
+        final Variant variant;
 
-        UpdateInfo(String version, int versionCode, String url, String notes) {
+        UpdateInfo(String version, int versionCode, String url, String notes, Variant variant) {
             this.version = version;
             this.versionCode = versionCode;
             this.url = url;
             this.notes = notes;
+            this.variant = variant;
         }
     }
 
@@ -38,7 +66,8 @@ public class UpdateChecker {
         void onError(String message);
     }
 
-    public static void check(String checkUrl, String currentVersion, int currentVersionCode, Callback callback) {
+    static void check(String checkUrl, String currentVersion, int currentVersionCode,
+            Variant variant, Callback callback) {
         new AsyncTask<Void, Void, Object>() {
             @Override
             protected Object doInBackground(Void... params) {
@@ -46,17 +75,17 @@ public class UpdateChecker {
                     JSONObject json = new JSONObject(readText(checkUrl, "application/json"));
                     String remoteVersion = json.optString("version", "");
                     int remoteVersionCode = json.optInt("versionCode", 0);
-                    String downloadUrl = json.optString("url", "");
                     String notes = json.optString("notes", "");
 
-                    if (remoteVersion.isEmpty() || downloadUrl.isEmpty()) {
+                    if (remoteVersion.isEmpty()) {
                         return "更新信息不完整";
                     }
-
-                    return isNewer(remoteVersion, remoteVersionCode,
-                            currentVersion, currentVersionCode)
-                            ? new UpdateInfo(remoteVersion, remoteVersionCode, downloadUrl, notes)
-                            : null;
+                    if (!isNewer(remoteVersion, remoteVersionCode, currentVersion, currentVersionCode)) {
+                        return null;
+                    }
+                    String downloadUrl = manifestApkUrl(json, variant);
+                    return downloadUrl.isEmpty() ? "暂无当前安装版本对应的更新包"
+                            : new UpdateInfo(remoteVersion, remoteVersionCode, downloadUrl, notes, variant);
                 } catch (Exception e) {
                     Log.e(TAG, "check error", e);
                     return "检查失败: " + e.getMessage();
@@ -76,8 +105,8 @@ public class UpdateChecker {
      * <p>版本号取自 tag（去掉 {@code v} 前缀），正文取 Release 的 {@code body}，
      * 下载地址取 Release 上传的 APK 资产，因此「更新内容」与 Release 页面完全一致。
      */
-    public static void checkLatestRelease(String apiUrl, String currentVersion, int currentVersionCode,
-                                          Callback callback) {
+    static void checkLatestRelease(String apiUrl, String currentVersion, int currentVersionCode,
+            Variant variant, Callback callback) {
         new AsyncTask<Void, Void, Object>() {
             @Override
             protected Object doInBackground(Void... params) {
@@ -86,16 +115,14 @@ public class UpdateChecker {
                             readText(apiUrl, "application/vnd.github+json"));
                     String remoteVersion = normalizeTag(release.optString("tag_name", ""));
                     String notes = release.optString("body", "");
-                    String downloadUrl = findApkUrl(release);
-
-                    if (remoteVersion.isEmpty() || downloadUrl.isEmpty()) {
+                    if (remoteVersion.isEmpty()) {
                         return "Release 信息不完整";
                     }
-
                     // Release 里没有 versionCode，时间戳版本号比较不依赖它
-                    return isNewer(remoteVersion, 0, currentVersion, currentVersionCode)
-                            ? new UpdateInfo(remoteVersion, 0, downloadUrl, notes)
-                            : null;
+                    if (!isNewer(remoteVersion, 0, currentVersion, currentVersionCode)) return null;
+                    String downloadUrl = findApkUrl(release, variant);
+                    return downloadUrl.isEmpty() ? "Release 缺少当前安装版本对应的更新包"
+                            : new UpdateInfo(remoteVersion, 0, downloadUrl, notes, variant);
                 } catch (Exception e) {
                     Log.e(TAG, "check release error", e);
                     return "检查失败: " + e.getMessage();
@@ -162,8 +189,12 @@ public class UpdateChecker {
         return value;
     }
 
-    /** 从 Release 资产中挑选 APK 下载地址，优先使用固定命名的安装包。 */
-    static String findApkUrl(JSONObject release) {
+    static String manifestApkUrl(JSONObject manifest, Variant variant) {
+        return manifest.optString(variant.manifestKey, "").trim();
+    }
+
+    /** 从 Release 资产中挑选对应版本的 APK。 */
+    static String findApkUrl(JSONObject release, Variant variant) {
         JSONArray assets = release.optJSONArray("assets");
         if (assets == null) return "";
         String[] names = new String[assets.length()];
@@ -174,15 +205,15 @@ public class UpdateChecker {
             names[index] = asset.optString("name", "");
             urls[index] = asset.optString("browser_download_url", "");
         }
-        return pickApkUrl(names, urls);
+        return pickApkUrl(names, urls, variant);
     }
 
     /**
-     * 挑选 APK 下载地址：优先 {@link #APK_ASSET_NAME}，其次任意 {@code .apk} 资产。
+     * 挑选 APK 下载地址。旧文件名只作为标准版的兼容入口。
      *
      * <p>不依赖 {@code JSONObject} 才能被纯 JVM 自测覆盖（android.jar 里的 org.json 是桩实现）。
      */
-    static String pickApkUrl(String[] names, String[] urls) {
+    static String pickApkUrl(String[] names, String[] urls, Variant variant) {
         if (names == null || urls == null) return "";
         String fallback = "";
         int count = Math.min(names.length, urls.length);
@@ -190,8 +221,8 @@ public class UpdateChecker {
             String name = names[index];
             String url = urls[index];
             if (name == null || name.isEmpty() || url == null || url.isEmpty()) continue;
-            if (name.equals(APK_ASSET_NAME)) return url;
-            if (fallback.isEmpty() && name.endsWith(".apk")) fallback = url;
+            if (name.equals(variant.assetName)) return url;
+            if (variant == Variant.STANDARD && name.equals(LEGACY_STANDARD_ASSET)) fallback = url;
         }
         return fallback;
     }

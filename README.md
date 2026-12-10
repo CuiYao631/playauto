@@ -94,16 +94,19 @@ gradle assembleDebug        # APK: app/build/outputs/apk/debug/
 
 ## 发布更新
 
-在线更新读取仓库根目录的 `update.json`：
+在线更新优先检查 GitHub Release，并按已安装的版本选择对应的附件。Release 接口不可用时读取仓库根目录的 `update.json`，其中 `url` 用于标准版，`urlS111` 用于 S111 版：
 
 ```json
 {
   "version": "2026.11.13.1700",
   "versionCode": 2,
-  "url": "https://github.com/<owner>/<repo>/releases/latest/download/AutoPlayReplacement-debug.apk",
+  "url": "https://github.com/<owner>/<repo>/releases/download/v2026.11.13.1700/AppleCarplay-Release.apk",
+  "urlS111": "https://github.com/<owner>/<repo>/releases/download/v2026.11.13.1700/AppleCarplay-S111.apk",
   "notes": "更新说明"
 }
 ```
+
+旧 S111 版需要先手动覆盖安装带版本标识的新 S111 APK，之后可在线更新对应版本。
 
 发布时必须让 `version` **大于** 已安装版本的 `versionName`。客户端判断规则：
 

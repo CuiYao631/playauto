@@ -860,11 +860,7 @@ final class SettingsScreens {
             decode.show(decodeResult);
             cluster.show(clusterResult);
             mcu.show(mcuResult);
-            // MCU 只在启用「大灯联动」时才算进总体结论：不联动时它不可用不影响任何功能
-            boolean mcuRequired = prefs().getInt("night_mode", 2) == 3;
-            boolean allOk = micResult.ok && usbResult.ok && decodeResult.ok
-                    && clusterResult.ok
-                    && (!mcuRequired || mcuResult.ok);
+            boolean allOk = micResult.ok && usbResult.ok && decodeResult.ok;
             holder.showResult(allOk);
             summaryTitle.setText(allOk ? "检测完成" : "存在问题");
             summaryTitle.setTextColor(allOk ? Ui.SUCCESS : Ui.WARNING);

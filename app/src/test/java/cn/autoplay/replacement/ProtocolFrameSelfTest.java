@@ -712,18 +712,31 @@ public final class ProtocolFrameSelfTest {
         check(UpdateChecker.normalizeTag(null).isEmpty(), "null tag becomes empty");
 
         // Release 资产挑选（android.jar 的 org.json 是桩实现，故测试纯函数版本）
+        UpdateChecker.Variant standard = UpdateChecker.Variant.STANDARD;
+        UpdateChecker.Variant s111 = UpdateChecker.Variant.S111;
+        String[] assets = {"AutoPlayReplacement-debug.apk", "AppleCarplay-S111.apk", "AppleCarplay-Release.apk"};
+        String[] links = {"legacy", "s111", "standard"};
+        check(UpdateChecker.pickApkUrl(assets, links, standard).equals("standard"),
+                "standard selects its own new APK over the legacy name");
+        check(UpdateChecker.pickApkUrl(assets, links, s111).equals("s111"),
+                "S111 selects its own APK");
         check(UpdateChecker.pickApkUrl(
                 new String[]{"notes.txt", "AutoPlayReplacement-debug.apk"},
-                new String[]{"u1", "u2"}).equals("u2"), "exact apk asset preferred");
+                new String[]{"u1", "u2"}, standard).equals("u2"), "standard accepts the old asset name");
         check(UpdateChecker.pickApkUrl(
-                new String[]{"other.apk"}, new String[]{"u3"}).equals("u3"),
-                "fallback to any apk asset");
-        check(UpdateChecker.pickApkUrl(new String[]{}, new String[]{}).isEmpty(),
+                new String[]{"AutoPlayReplacement-debug.apk", "AppleCarplay-Release.apk"},
+                new String[]{"legacy", "standard"}, s111).isEmpty(),
+                "S111 cannot fall back to a standard APK");
+        check(UpdateChecker.pickApkUrl(
+                new String[]{"AppleCarplay-S111.apk", "other.apk"},
+                new String[]{"s111", "other"}, standard).isEmpty(),
+                "standard cannot fall back to a different APK");
+        check(UpdateChecker.pickApkUrl(new String[]{}, new String[]{}, standard).isEmpty(),
                 "no assets yields empty url");
-        check(UpdateChecker.pickApkUrl(null, null).isEmpty(),
+        check(UpdateChecker.pickApkUrl(null, null, standard).isEmpty(),
                 "missing assets yields empty url");
         check(UpdateChecker.pickApkUrl(
-                new String[]{"a.txt"}, new String[]{""}).isEmpty(),
+                new String[]{"AppleCarplay-S111.apk"}, new String[]{""}, s111).isEmpty(),
                 "asset without url skipped");
     }
 

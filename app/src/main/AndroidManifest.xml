@@ -34,6 +34,7 @@
         android:networkSecurityConfig="@xml/navigation_network_security"
         android:label="Apple CarPlay"
         android:theme="@style/AppThemeDark">
+        <meta-data android:name="cn.autoplay.replacement.update_variant" android:value="standard" />
         <service
             android:name=".ConnectionService"
             android:exported="false"

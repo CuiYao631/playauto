@@ -2,7 +2,7 @@ name: Build APK
 
 on:
   push:
-    branches: [main]
+    branches: ["**"]
     # 工作流会回写 update.json；忽略它，避免机器人提交再次触发构建形成死循环
     paths-ignore:
       - update.json
@@ -37,22 +37,41 @@ jobs:
         with:
           packages: "platforms;android-35 build-tools;35.0.0"
 
-      - name: Build APK
-        run: ./build-apk.sh
+      - name: Build standard and S111 APKs
+        run: |
+          ./build-apk.sh
+          mkdir -p build/release
+          cp build/manual/AutoPlayReplacement-debug.apk build/release/AppleCarplay-Release.apk
+          cp build/s111/PlayAuto-S111.apk build/release/AppleCarplay-S111.apk
 
-      - name: Upload APK artifact
+      - name: Upload standard APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: AutoPlayReplacement-debug
-          path: build/manual/AutoPlayReplacement-debug.apk
+          name: AppleCarplay-Release
+          path: build/release/AppleCarplay-Release.apk
+          if-no-files-found: error
 
-      - name: Resolve APK version
+      - name: Upload S111 APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AppleCarplay-S111
+          path: build/release/AppleCarplay-S111.apk
+          if-no-files-found: error
+
+      - name: Verify both APKs share a version
         id: version
         run: |
           set -eu
           AAPT="$ANDROID_HOME/build-tools/35.0.0/aapt"
-          APK="build/manual/AutoPlayReplacement-debug.apk"
+          APK="build/release/AppleCarplay-Release.apk"
           BADGING=$("$AAPT" dump badging "$APK")
+          S111_BADGING=$("$AAPT" dump badging "build/release/AppleCarplay-S111.apk")
+          STANDARD_PACKAGE=$(printf '%s\n' "$BADGING" | sed -n '/^package:/p')
+          S111_PACKAGE=$(printf '%s\n' "$S111_BADGING" | sed -n '/^package:/p')
+          if [ -z "$STANDARD_PACKAGE" ] || [ "$STANDARD_PACKAGE" != "$S111_PACKAGE" ]; then
+              echo "标准版和 S111 版的包名或版本信息不一致" >&2
+              exit 1
+          fi
           VERSION_NAME=$(printf '%s\n' "$BADGING" \
               | sed -n "s/.*versionName='\([^']*\)'.*/\1/p" | head -n1)
           VERSION_CODE=$(printf '%s\n' "$BADGING" \
@@ -67,6 +86,7 @@ jobs:
           echo "已解析版本：$VERSION_NAME (versionCode $VERSION_CODE)"
 
       - name: Generate release notes
+        if: github.ref == 'refs/heads/main'
         id: notes
         env:
           # push 事件直接给出本次提交的完整信息（标题 + 正文）
@@ -97,6 +117,7 @@ jobs:
           cat "$NOTES"
 
       - name: Create tag and release
+        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ steps.version.outputs.version }}
@@ -114,22 +135,26 @@ jobs:
 
           # 描述内容就是提交信息本身，应用内更新弹窗会原样展示
           gh release create "$TAG" \
-              "build/manual/AutoPlayReplacement-debug.apk#AutoPlayReplacement-debug.apk" \
+              "build/release/AppleCarplay-Release.apk" \
+              "build/release/AppleCarplay-S111.apk" \
               --title "PlayAuto $VERSION" \
               --notes-file "$RUNNER_TEMP/notes.txt"
 
       - name: Sync update.json
+        if: github.ref == 'refs/heads/main'
         env:
           VERSION: ${{ steps.version.outputs.version }}
           VERSION_CODE: ${{ steps.version.outputs.code }}
+          TAG: ${{ steps.version.outputs.tag }}
         run: |
           set -eu
-          URL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/AutoPlayReplacement-debug.apk"
+          BASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/$TAG"
           jq --arg version "$VERSION" \
              --argjson code "$VERSION_CODE" \
-             --arg url "$URL" \
+             --arg url "$BASE_URL/AppleCarplay-Release.apk" \
+             --arg s111_url "$BASE_URL/AppleCarplay-S111.apk" \
              --rawfile notes "$RUNNER_TEMP/notes.txt" \
-             '.version = $version | .versionCode = $code | .url = $url | .notes = $notes' \
+             '.version = $version | .versionCode = $code | .url = $url | .urlS111 = $s111_url | .notes = $notes' \
              update.json > update.json.tmp
           mv update.json.tmp update.json
 

@@ -113,7 +113,8 @@ package_apk() {
 
 S111_STAGE="$OUT_DIR/s111"
 mkdir -p "$S111_STAGE/res/mipmap-mdpi" "$S111_DIR"
-sed 's|@mipmap/playauto_launcher|@mipmap/playauto_s111|g' \
+sed -e 's|@mipmap/playauto_launcher|@mipmap/playauto_s111|g' \
+    -e 's|\(android:name="cn.autoplay.replacement.update_variant" android:value="\)standard"|\1s111"|' \
     "$APP_DIR/AndroidManifest.xml" > "$S111_STAGE/AndroidManifest.xml"
 cp "$PROJECT_DIR/tools/s111/playauto_s111.png" "$S111_STAGE/res/mipmap-mdpi/"
 

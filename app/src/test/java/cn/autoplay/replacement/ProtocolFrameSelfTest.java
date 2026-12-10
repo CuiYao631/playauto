@@ -358,13 +358,20 @@ public final class ProtocolFrameSelfTest {
         }
         check(ClusterNaviBridge.iconIdForOrderType(21) == ClusterNaviIcons.ID_KEEP_RIGHT,
                 "20~22 ramp exits to the right");
-        check(ClusterNaviBridge.iconIdForOrderType(999) == ClusterNaviIcons.ID_STRAIGHT,
-                "999 unmapped falls back to straight");
-        check(ClusterNaviBridge.iconIdForOrderType(60) == ClusterNaviIcons.ID_STRAIGHT,
-                "complex junction without side falls back to straight");
-        // 每个映射结果都必须在表里且可显示（除 0 号清除码外都不该落空）
+        check(ClusterNaviBridge.iconIdForOrderType(999) == -1,
+                "999 carries no direction, caller must degrade");
+        check(ClusterNaviBridge.iconIdForOrderType(60) == -1,
+                "complex junction 52~72 carries no direction");
+        check(ClusterNaviBridge.iconIdForOrderType(-1) == -1,
+                "missing field maps to nothing");
+        // 每个映射结果都必须在表里且可显示；-1 表示无方向，留给下一级降级
         for (int orderType = 0; orderType <= 999; orderType++) {
             int id = ClusterNaviBridge.iconIdForOrderType(orderType);
+            if (id < 0) {
+                check(orderType == 0 || (orderType >= 23 && orderType <= 30) || orderType >= 52,
+                        "only direction-less codes may return -1: " + orderType);
+                continue;
+            }
             ClusterNaviIcons.Icon icon = ClusterNaviIcons.find(id);
             check(icon != null, "mapping must stay inside the catalog: " + orderType + " -> " + id);
             check(ClusterNaviIcons.selectable(icon),
@@ -414,18 +421,53 @@ public final class ProtocolFrameSelfTest {
         // Maneuver 的兜底也无法给出方向时才是直行 —— 但绝不能是"固定常量不随数据变化"。
         NavigationText blank = new NavigationText();
         check(blank.orderTypeNew() == -1, "fresh state has no orderTypeNew");
-        check(ClusterNaviBridge.iconIdFor(blank) == ClusterNaviIcons.ID_STRAIGHT,
+        check(ClusterNaviBridge.iconIdFor(blank, BoxModel.UNKNOWN) == ClusterNaviIcons.ID_STRAIGHT,
                 "no data at all -> straight is correct");
-        check(ClusterNaviBridge.iconIdFor(blank)
+        check(ClusterNaviBridge.iconIdFor(blank, BoxModel.UNKNOWN)
                 == ClusterNaviBridge.iconIdForManeuver(blank.maneuver()),
                 "missing orderTypeNew must fall back to maneuver, not a frozen constant");
-        check(ClusterNaviBridge.iconIdFor(null) == ClusterNaviIcons.ID_STRAIGHT,
+        check(ClusterNaviBridge.iconIdFor(null, BoxModel.UNKNOWN) == ClusterNaviIcons.ID_STRAIGHT,
                 "null text -> straight");
+
+        // 降级优先级：OrderTypeNew 为主 → ManeuverType → 转向角/左右侧。
+        // 用纯函数断言（NavigationText.update 依赖 org.json，纯 JVM 下是桩）。
+        check(ClusterNaviBridge.iconIdFor(2, 48) == ClusterNaviIcons.ID_RIGHT,
+                "orderTypeNew wins over maneuverType");
+        check(ClusterNaviBridge.iconIdFor(-1, 48) == ClusterNaviIcons.ID_LEFT,
+                "missing orderTypeNew degrades to maneuverType 48 -> sharp right");
+        check(ClusterNaviBridge.iconIdFor(60, -1) == -1,
+                "complex junction 52~72 carries no direction");
+        check(ClusterNaviBridge.iconIdFor(60, 3) == ClusterNaviIcons.ID_STRAIGHT,
+                "direction-less orderTypeNew still degrades to maneuverType");
+        check(ClusterNaviBridge.iconIdFor(-1, -1) == -1, "no turn codes at all");
+
+        check(NavigationText.maneuverFor(2, 48, -1, 1) == Maneuver.LEFT,
+                "orderTypeNew wins over maneuverType and turnSide");
+        check(NavigationText.maneuverFor(-1, 48, -1, 1) == Maneuver.SHARP_RIGHT,
+                "missing orderTypeNew degrades to maneuverType");
+        check(NavigationText.maneuverFor(19, -1, -1, 1) == Maneuver.UTURN,
+                "u-turn ignores turnSide");
+        check(NavigationText.maneuverFor(13, -1, -1, 2) == Maneuver.ROUNDABOUT,
+                "roundabout ignores turnSide");
+        check(NavigationText.maneuverFor(1, -1, -1, 2) == Maneuver.STRAIGHT,
+                "straight ignores turnSide");
+        check(NavigationText.maneuverFor(19, -1, -1, 2) == Maneuver.UTURN,
+                "u-turn stays u-turn whatever the side is");
+        check(NavigationText.maneuverFor(-1, -1, -1, 1) == Maneuver.RIGHT,
+                "bare turnSide 1 still yields right");
+        check(NavigationText.maneuverFor(-1, -1, -1, 2) == Maneuver.LEFT,
+                "bare turnSide 2 still yields left");
+        check(NavigationText.maneuverFor(-1, -1, 90, 1) == Maneuver.RIGHT,
+                "turn angle beats turn side");
+        check(NavigationText.maneuverFor(60, -1, 90, -1) == Maneuver.RIGHT,
+                "direction-less orderTypeNew falls through to turn angle");
+        check(NavigationText.maneuverFor(-1, 3, 90, 1) == Maneuver.STRAIGHT,
+                "maneuverType 3 beats turn angle and side");
 
         // 没有内容时不得发出任何广播
         ClusterNavi navi = new ClusterNavi();
         ClusterNaviBridge bridge = new ClusterNaviBridge(navi);
-        check(bridge.onNavigationUpdate(new NavigationText(), 1000L).isEmpty(),
+        check(bridge.onNavigationUpdate(new NavigationText(), BoxModel.UNKNOWN, 1000L).isEmpty(),
                 "no content => no broadcast");
         check(!bridge.isActive(), "bridge stays idle without data");
         check(bridge.onNavigationEnded().isEmpty(), "ending when idle is a no-op");
@@ -524,41 +566,65 @@ public final class ProtocolFrameSelfTest {
         // 悬浮窗调试行：未下发必须显示 -1，不能美化成 0 或空
         String fresh = empty.rawLine();
         check(fresh.contains("转向=-1"), "raw line keeps -1 turn code");
+        check(fresh.contains("机动=-1"), "raw line keeps -1 maneuver type");
         check(fresh.contains("距离=-1"), "raw line keeps -1 distance");
         check(fresh.contains("角度=-1"), "raw line keeps -1 angle");
         check(fresh.contains("侧=-1"), "raw line keeps -1 side");
         check(!fresh.contains("转向=0"), "raw line does not fake a turn code");
 
+        // 悬浮窗调试行的图标摘要：实车样本 OrderTypeNew=8 / ManeuverType=4 → 17 直行
+        check("17 直行".equals(ClusterNaviIcons.summary(17)), "summary 17 直行");
+        check("17 直行".equals(ClusterNaviIcons.summary(
+                ClusterNaviBridge.iconIdFor(8, 4))), "summary of 8/4 is 17 直行");
+        check(ClusterNaviIcons.summary(-1).contains("不在表内"), "summary of -1 is unknown");
+
         // NaviOrderTypeNew 映射：高德转向图标编号（样本来自真机 42/200 实抓）
-        check(Maneuver.fromOrderTypeNew(1, -1) == Maneuver.STRAIGHT, "1 直行");
-        check(Maneuver.fromOrderTypeNew(2, 1) == Maneuver.LEFT, "2 左转");
-        check(Maneuver.fromOrderTypeNew(3, 1) == Maneuver.RIGHT, "3 右转");
-        check(Maneuver.fromOrderTypeNew(4, 1) == Maneuver.SLIGHT_LEFT, "4 左前方");
-        check(Maneuver.fromOrderTypeNew(5, -1) == Maneuver.SLIGHT_RIGHT, "5 右前方");
-        check(Maneuver.fromOrderTypeNew(6, -1) == Maneuver.SHARP_LEFT, "6 左后");
-        check(Maneuver.fromOrderTypeNew(7, 2) == Maneuver.SHARP_RIGHT, "7 右后");
-        check(Maneuver.fromOrderTypeNew(8, -1) == Maneuver.STRAIGHT, "8 直行变体");
-        check(Maneuver.fromOrderTypeNew(9, -1) == Maneuver.KEEP_LEFT, "9 靠左");
-        check(Maneuver.fromOrderTypeNew(10, -1) == Maneuver.KEEP_RIGHT, "10 靠右");
-        check(Maneuver.fromOrderTypeNew(19, -1) == Maneuver.UTURN, "19 掉头");
+        check(Maneuver.fromOrderTypeNew(1) == Maneuver.STRAIGHT, "1 直行");
+        check(Maneuver.fromOrderTypeNew(2) == Maneuver.LEFT, "2 左转");
+        check(Maneuver.fromOrderTypeNew(3) == Maneuver.RIGHT, "3 右转");
+        check(Maneuver.fromOrderTypeNew(4) == Maneuver.SLIGHT_LEFT, "4 左前方");
+        check(Maneuver.fromOrderTypeNew(5) == Maneuver.SLIGHT_RIGHT, "5 右前方");
+        check(Maneuver.fromOrderTypeNew(6) == Maneuver.SHARP_LEFT, "6 左后");
+        check(Maneuver.fromOrderTypeNew(7) == Maneuver.SHARP_RIGHT, "7 右后");
+        check(Maneuver.fromOrderTypeNew(8) == Maneuver.STRAIGHT, "8 直行变体");
+        check(Maneuver.fromOrderTypeNew(9) == Maneuver.KEEP_LEFT, "9 靠左");
+        check(Maneuver.fromOrderTypeNew(10) == Maneuver.KEEP_RIGHT, "10 靠右");
+        check(Maneuver.fromOrderTypeNew(19) == Maneuver.UTURN, "19 掉头");
         for (int exit = 11; exit <= 18; exit++) {
-            check(Maneuver.fromOrderTypeNew(exit, -1) == Maneuver.ROUNDABOUT,
+            check(Maneuver.fromOrderTypeNew(exit) == Maneuver.ROUNDABOUT,
                     exit + " 环岛出口");
         }
         for (int ramp = 20; ramp <= 22; ramp++) {
-            check(Maneuver.fromOrderTypeNew(ramp, -1) == Maneuver.RAMP, ramp + " 匝道/出口");
+            check(Maneuver.fromOrderTypeNew(ramp) == Maneuver.RAMP, ramp + " 匝道/出口");
         }
         for (int grade = 31; grade <= 39; grade++) {
-            check(Maneuver.fromOrderTypeNew(grade, -1) == Maneuver.LEFT, grade + " 左转分级");
+            check(Maneuver.fromOrderTypeNew(grade) == Maneuver.LEFT, grade + " 左转分级");
         }
         for (int grade = 40; grade <= 51; grade++) {
-            check(Maneuver.fromOrderTypeNew(grade, -1) == Maneuver.RIGHT, grade + " 右转分级");
+            check(Maneuver.fromOrderTypeNew(grade) == Maneuver.RIGHT, grade + " 右转分级");
         }
-        check(Maneuver.fromOrderTypeNew(60, 1) == Maneuver.RIGHT, "复合路口按 side 兜底");
-        check(Maneuver.fromOrderTypeNew(999, -1) == Maneuver.UNKNOWN, "999 未命中");
-        check(Maneuver.fromOrderTypeNew(1000, -1) == Maneuver.ARRIVE, "1000 推测为到达");
-        check(Maneuver.fromOrderTypeNew(12345, -1) == Maneuver.UNKNOWN, "表外取值");
-        check(Maneuver.fromOrderTypeNew(-1, -1) == Maneuver.UNKNOWN, "no data is unknown");
+        // 复杂路口编号不带方向，绝不能靠 TurnSide 猜（该字段在掉头/环岛/直行场景无意义）
+        check(Maneuver.fromOrderTypeNew(60) == Maneuver.UNKNOWN, "复合路口不猜方向");
+        check(Maneuver.fromOrderTypeNew(999) == Maneuver.UNKNOWN, "999 未命中");
+        check(Maneuver.fromOrderTypeNew(1000) == Maneuver.ARRIVE, "1000 推测为到达");
+        check(Maneuver.fromOrderTypeNew(12345) == Maneuver.UNKNOWN, "表外取值");
+        check(Maneuver.fromOrderTypeNew(-1) == Maneuver.UNKNOWN, "no data is unknown");
+
+        // NaviManeuverType 是第二级降级，语义未实抓确认：只认方向明确的取值
+        check(Maneuver.fromManeuverType(1) == Maneuver.LEFT, "maneuver type 1 left");
+        check(Maneuver.fromManeuverType(2) == Maneuver.RIGHT, "maneuver type 2 right");
+        check(Maneuver.fromManeuverType(3) == Maneuver.STRAIGHT, "maneuver type 3 straight");
+        check(Maneuver.fromManeuverType(6) == Maneuver.ROUNDABOUT, "maneuver type 6 roundabout");
+        check(Maneuver.fromManeuverType(8) == Maneuver.RAMP, "maneuver type 8 off ramp");
+        check(Maneuver.fromManeuverType(13) == Maneuver.KEEP_LEFT, "maneuver type 13 keep left");
+        check(Maneuver.fromManeuverType(14) == Maneuver.KEEP_RIGHT, "maneuver type 14 keep right");
+        check(Maneuver.fromManeuverType(47) == Maneuver.SHARP_LEFT, "maneuver type 47 sharp left");
+        check(Maneuver.fromManeuverType(48) == Maneuver.SHARP_RIGHT,
+                "maneuver type 48 sharp right (matches captured sample)");
+        check(Maneuver.fromManeuverType(4) == Maneuver.UNKNOWN,
+                "maneuver type 4 looks like u-turn but real data disagrees");
+        check(Maneuver.fromManeuverType(-1) == Maneuver.UNKNOWN, "missing maneuver type unknown");
+        check(Maneuver.fromManeuverType(9999) == Maneuver.UNKNOWN, "unknown maneuver type");
 
         MediaText media = new MediaText();
         check(!media.hasContent(), "fresh media state has no content");

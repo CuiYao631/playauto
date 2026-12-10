@@ -224,6 +224,7 @@ public final class ConnectionService extends Service {
 
     void setClientVisible(boolean visible) {
         clientVisible = visible;
+        if (session != null) session.setPhoneDiscoveryVisible(visible);
         if (visible) {
             updateBackgroundPolicy();
             connectAttached();
@@ -235,7 +236,7 @@ public final class ConnectionService extends Service {
     void detach(Client oldClient) {
         if (client == oldClient) {
             client = null;
-            clientVisible = false;
+            setClientVisible(false);
         }
     }
 
@@ -614,7 +615,25 @@ public final class ConnectionService extends Service {
             }
 
             @Override public void onPhoneStatus(String status) {
-                dispatch(epoch, () -> setPhoneStatus("手机：" + status));
+                dispatch(epoch, () -> {
+                    String message = "手机：" + status;
+                    if (navCaptureArmed && !message.equals(phoneStatus)) {
+                        appendNavigationLog("连接状态", message);
+                    }
+                    setPhoneStatus(message);
+                });
+            }
+            @Override public void onPhoneDiscoveryChanged() {
+                dispatch(epoch, ConnectionService.this::notifyClient);
+            }
+            @Override public void onPhoneNameChanged() {
+                dispatch(epoch, ConnectionService.this::notifyClient);
+            }
+            @Override public void onPhoneConnectionStarted() {
+                dispatch(epoch, ConnectionService.this::startNavCapture);
+            }
+            @Override public void onPhoneDisconnected() {
+                dispatch(epoch, () -> stopNavCapture("手机已断开"));
             }
             @Override public void onVideoFrame(VideoFrame frame) {
                 if (!clientVisible) return;
@@ -660,6 +679,13 @@ public final class ConnectionService extends Service {
                     if (plugged && !phonePlugged) {
                         clearNavigationState("手机已连接，等待盒子上报导航数据");
                     }
+                    if ((!phonePlugged && plugged) || (!bluetoothLinked && bluetooth)
+                            || (!wifiLinked && wifi)) {
+                        startNavCapture();
+                    } else if (!plugged && !bluetooth && !wifi
+                            && (phonePlugged || bluetoothLinked || wifiLinked)) {
+                        stopNavCapture("手机链路已断开");
+                    }
                     phonePlugged = plugged;
                     bluetoothLinked = bluetooth;
                     wifiLinked = wifi;
@@ -675,7 +701,11 @@ public final class ConnectionService extends Service {
                 });
             }
             @Override public void onBoxVersion(String version) {
-                dispatch(epoch, () -> { boxVersion = version; notifyClient(); });
+                dispatch(epoch, () -> {
+                    boxVersion = version;
+                    if (navCaptureArmed) appendNavigationLog("盒子版本", version);
+                    notifyClient();
+                });
             }
             @Override public void onPairedDevices(
                     java.util.List<BoxProtocolSession.PairedDevice> devices) {
@@ -721,13 +751,14 @@ public final class ConnectionService extends Service {
             }
             @Override public void onNavigationStarted() {
                 dispatch(epoch, () -> {
-                    navigationText.markStarted(System.currentTimeMillis());
-                    // 导航真正开始时才开启对照记录（媒体/歌词阶段不记）
-                    navCaptureArmed = true;
+                    long now = System.currentTimeMillis();
+                    navigationText.markStarted(now);
+                    startNavCapture();
                     navCaptureJson = "（盒子通知导航开始：CMD 8 / 506）";
                     recordNavCapture(navCaptureJson, java.util.Collections.emptyList());
                     navCaptureJson = null;
                     pushDashboardText();
+                    publishToCluster(now);
                 });
             }
             @Override public void onMediaUpdate(org.json.JSONObject data) {
@@ -735,10 +766,15 @@ public final class ConnectionService extends Service {
             }
             @Override public void onNavigationEnded() {
                 dispatch(epoch, () -> {
-                    navigationText.markEnded(System.currentTimeMillis());
+                    long now = System.currentTimeMillis();
+                    navigationText.markEnded(now);
                     // 结束事件也入日志，方便和随后发出的 ④ 对照
                     navCaptureJson = "（盒子通知导航结束：CMD 8 / 507）";
-                    recordNavCapture(navCaptureJson, java.util.Collections.emptyList());
+                    if (navigationText.isArrivalInstruction()) {
+                        publishToCluster(now);
+                    } else {
+                        recordNavCapture(navCaptureJson, java.util.Collections.emptyList());
+                    }
                     navCaptureJson = null;
                     pushDashboardText();
                     // 防抖：3 秒内没有新的导航数据才真正清空，避免 2/0 交替导致闪烁
@@ -772,6 +808,7 @@ public final class ConnectionService extends Service {
                 dispatch(epoch, () -> recordDiagnostic(message));
             }
         });
+        session.setPhoneDiscoveryVisible(clientVisible);
         refreshSettings();
         session.start();
         Log.i(TAG, "协议线程已启动，准备汽车图标");
@@ -1449,19 +1486,14 @@ public final class ConnectionService extends Service {
     private static final int MAX_NAV_CAPTURE_LOG = 200;
     /** 最新一条在最前。只在主线程读写。 */
     private final java.util.ArrayDeque<String> navCaptureLog = new java.util.ArrayDeque<>();
-    /**
-     * 是否正在记录对照日志。
-     *
-     * <p>按需求「开始导航时」才记录：导航未开始时盒子仍会推媒体/歌词，
-     * 全部记下来只会把真正有用的导航行淹没。
-     */
+    /** 从首次检测到手机连接或回连请求起记录，直到手机链路结束。 */
     private boolean navCaptureArmed;
     /** 对照条目序号，便于把盒子包与仪表报文配对。 */
     private long navCaptureSeq;
     /** 当前待记录的最新盒子导航 JSON（{@code null} 表示本包未带导航内容）。 */
     private String navCaptureJson;
     private final java.text.SimpleDateFormat navCaptureTime =
-            new java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.ROOT);
+            new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", java.util.Locale.ROOT);
 
     /**
      * 导航结束防抖后的统一刷新：副屏文字 + 仪表收尾。
@@ -1495,8 +1527,6 @@ public final class ConnectionService extends Service {
         finishClusterNavi();
         navigationText.clear(message);
         clusterNaviBridge.reset();
-        // 本轮导航对照记录结束；日志本身保留，供事后回顾
-        navCaptureArmed = false;
         navCaptureJson = null;
         pushDashboardText();
     }
@@ -1511,23 +1541,44 @@ public final class ConnectionService extends Service {
      *（{@link ClusterNaviBridge#isActive()}）时才真正发出。
      */
     void finishClusterNavi() {
-        sendClusterMessages(clusterNaviBridge.onNavigationEnded(), "结束导航（会话结束）");
+        List<ClusterNavi.Message> messages = clusterNaviBridge.onNavigationEnded();
+        sendClusterMessages(messages, "结束导航（会话结束）");
+        if (!messages.isEmpty()) recordNavCapture(null, messages);
     }
 
     // ---- 导航对照日志 ----
 
-    /**
-     * 记录一条「盒子原始 JSON ↔ 仪表报文」对照。
-     *
-     * <p>盒子每约 0.5 s 一条增量包，逐包记录只保留真正产生仪表广播的那些
-     * （{@link ClusterNaviBridge} 有 1 s 节流）+ 所有导航开始/结束事件，
-     * 避免一次导航刷掉上千行。
-     */
+    private void startNavCapture() {
+        if (navCaptureArmed) return;
+        navCaptureArmed = true;
+        appendNavigationLog("连接", "开始连接手机"
+                + (boxVersion == null ? "" : "，盒子固件 " + boxVersion));
+        if (client != null) client.onNavigationLogChanged();
+    }
+
+    private void stopNavCapture(String reason) {
+        if (!navCaptureArmed) return;
+        finishClusterNavi();
+        appendNavigationLog("连接", reason);
+        navCaptureArmed = false;
+        if (client != null) client.onNavigationLogChanged();
+    }
+
+    private void appendNavigationLog(String label, String text) {
+        String entry = navCaptureTime.format(new java.util.Date()) + " [" + label + "]\n" + text;
+        NavigationLogFile file = new NavigationLogFile(getFilesDir());
+        NavigationLogFile.IO.execute(() -> {
+            try {
+                file.append(entry);
+            } catch (java.io.IOException exception) {
+                Log.e(TAG, "无法保存导航日志", exception);
+            }
+        });
+    }
+
+    /** 页面显示 JSON 与报文对照，文件另外记录盒子发来的原始内容。 */
     private void recordNavCapture(String boxJson, java.util.List<ClusterNavi.Message> messages) {
-        if (!navCaptureArmed) {
-            // 未开始导航时不记录：媒体/歌词包会淹没导航行。
-            return;
-        }
+        if (!navCaptureArmed || (boxJson == null && (messages == null || messages.isEmpty()))) return;
         StringBuilder text = new StringBuilder();
         text.append('[').append(++navCaptureSeq).append("] ")
                 .append(navCaptureTime.format(new java.util.Date()));
@@ -1535,13 +1586,16 @@ public final class ConnectionService extends Service {
         if (messages == null || messages.isEmpty()) {
             text.append("\n仪表：（本拍无广播）");
         } else {
-            text.append("\n仪表：").append(ClusterNaviBridge.iconIdFor(navigationText))
+            text.append("\n仪表：").append(ClusterNaviBridge.iconIdFor(navigationText, boxModel()))
                     .append(" ← ").append(maneuverSummary());
             for (ClusterNavi.Message message : messages) {
                 text.append("\n    ").append(ClusterNavi.summary(message));
             }
         }
         navCaptureLog.addFirst(text.toString());
+        if (messages != null && !messages.isEmpty()) {
+            appendNavigationLog("仪表报文", text.toString());
+        }
         while (navCaptureLog.size() > MAX_NAV_CAPTURE_LOG) navCaptureLog.removeLast();
         // 日志页面开着时立刻刷新，关着就只在打开时读一次
         if (client != null) client.onNavigationLogChanged();
@@ -1552,13 +1606,16 @@ public final class ConnectionService extends Service {
         return navigationText.debugLine();
     }
 
+    private BoxModel boxModel() {
+        return BoxModel.fromFirmwareVersion(boxVersion);
+    }
+
     /** 导航对照日志文本（最新在前）；开始导航后才有内容。 */
     String navCaptureLogText() {
         if (navCaptureLog.isEmpty()) {
             return navCaptureArmed
-                    ? "正在记录：等待盒子下发导航数据（CMD 42 / 200）…"
-                    : "尚未开始导航。检测到导航开始（NaviStatus>0 / 盒子 506）后自动开始记录，"
-                            + "同时记录盒子原始 JSON 与实际发往仪表的报文，便于核对图标。";
+                    ? "正在记录，等待盒子下发导航数据（CMD 42 / 200）…"
+                    : "等待手机连接。连接开始后自动记录导航数据和仪表报文。";
         }
         StringBuilder text = new StringBuilder();
         for (String entry : navCaptureLog) {
@@ -1575,15 +1632,13 @@ public final class ConnectionService extends Service {
 
     private void updateNavigationText(org.json.JSONObject data) {
         long now = System.currentTimeMillis();
-        // 导航中（含结束防抖窗口）才开启对照记录，避免媒体包刷屏
-        if (navigationText.shouldShow(now) || navigationText.endPending()) {
-            navCaptureArmed = true;
-        }
+        startNavCapture();
         // 盒子原始 JSON 原样保留，供与仪表报文逐条对照
         navCaptureJson = data.toString();
         navigationText.update(data, now);
         pushDashboardText();
         publishToCluster(now);
+        navCaptureJson = null;
         if (navigationText.endPending()) {
             // 盒子进入结束态后再次刷新一次，让防抖后的清空真正生效
             handler.removeCallbacks(dashboardTextRefresh);
@@ -1597,14 +1652,15 @@ public final class ConnectionService extends Service {
     private void publishToCluster(long now) {
         // 先判「确认结束」：否则下面的 update 会先补一条 ①，紧接着又被 ④ 收掉，
         // 形成 ①→④ 抖动。
-        if (clusterNaviBridge.isActive() && !navigationText.shouldShow(now)) {
+        navigationText.expireEnd(now);
+        if (!navigationText.shouldShow(now)) {
             java.util.List<ClusterNavi.Message> messages = clusterNaviBridge.onNavigationEnded();
             sendClusterMessages(messages, "导航结束");
             recordNavCapture(navCaptureJson, messages);
-            navCaptureArmed = false;
             return;
         }
-        java.util.List<ClusterNavi.Message> messages = clusterNaviBridge.onNavigationUpdate(navigationText, now);
+        java.util.List<ClusterNavi.Message> messages =
+                clusterNaviBridge.onNavigationUpdate(navigationText, boxModel(), now);
         sendClusterMessages(messages, "自动同步");
         recordNavCapture(navCaptureJson, messages);
     }
@@ -1695,10 +1751,13 @@ public final class ConnectionService extends Service {
         Maneuver maneuver = showNav ? navigationText.maneuver() : Maneuver.STRAIGHT;
         String lyric = mediaText.lyricLine();
         // 调试行不受 showNav 影响：导航没内容时更要看到原始值才能判断
-        String debug = prefs().getBoolean(SecondaryScreenOverlay.PREF_DEBUG, false)
-                ? navigationText.rawLine()
-                        + " → 图标=" + ClusterNaviBridge.iconIdFor(navigationText)
-                : "";
+        String debug = "";
+        if (prefs().getBoolean(SecondaryScreenOverlay.PREF_DEBUG, false)) {
+            int iconId = ClusterNaviBridge.iconIdFor(navigationText, boxModel());
+            debug = navigationText.rawLine()
+                    + "\n解析=" + navigationText.maneuver().label()
+                    + " → 图标=" + ClusterNaviIcons.summary(iconId);
+        }
         overlay.setDashboardText(primary, secondary, maneuver, showNav, lyric, debug);
         logDashboardText(primary, secondary, maneuver, showNav, lyric, debug);
     }
@@ -1709,7 +1768,7 @@ public final class ConnectionService extends Service {
         String snapshot = (showNav ? primary + " | " + secondary + " | 图标 "
                 + maneuver.label() : "<无导航>") + " ｜ 歌词："
                 + (lyric.isEmpty() ? "<无>" : lyric)
-                + (debug.isEmpty() ? "" : " ｜ 原始：" + debug);
+                + (debug.isEmpty() ? "" : " ｜ 原始：" + debug.replace('\n', ' '));
         if (snapshot.equals(lastDashboardTextLog)) {
             return;
         }
@@ -1733,6 +1792,7 @@ public final class ConnectionService extends Service {
     }
 
     private void recordNavigationData(String data) {
+        if (navCaptureArmed) appendNavigationLog("盒子", data);
         String time = new java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.ROOT)
                 .format(new java.util.Date());
         navigationLog.addFirst(time + "\n" + data);
@@ -1750,6 +1810,7 @@ public final class ConnectionService extends Service {
         handler.removeCallbacks(boxFrameFlush);
         handler.removeCallbacks(dashboardTextRefresh);
         mediaText.clear();
+        stopNavCapture("盒子连接已结束");
         clearNavigationState("盒子未连接，等待导航数据");
         generation++;
         BoxProtocolSession old = session;

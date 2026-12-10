@@ -25,10 +25,12 @@ package cn.autoplay.replacement;
  * <p>{@code NaviTurnAngle} 不要当角度用：实测只有 {@code 1~4}，是道路走向的微小
  * 变化（度），不是转向分类。
  *
- * <p>{@code NaviTurnSide} 的左右语义存疑，只在 {@code NaviOrderTypeNew} 缺失时兜底：
- * 早期样本（{@code OrderTypeNew=3} + {@code TurnSide=1}）指向 {@code 1=右}，
- * 2026-11-24 样本（{@code OrderTypeNew=2}=左转 + {@code TurnSide=1}）指向
- * {@code 1=左}，两者互相矛盾，故主映射完全不依赖该字段。
+ * <p><b>{@code NaviTurnSide} 不参与主映射</b>：它的左右语义存疑（早期样本
+ * {@code OrderTypeNew=3} + {@code TurnSide=1} 指向 {@code 1=右}，2026-11-24 样本
+ * {@code OrderTypeNew=2}=左转 + {@code TurnSide=1} 指向 {@code 1=左}，互相矛盾），
+ * 而且掉头、环岛、直行场景下该字段本就无意义。它只在
+ * {@code NaviOrderTypeNew} 与 {@code NaviManeuverType} 都无法定方向时，
+ * 用于给出一个朴素的左/右转（见 {@link NavigationText#maneuver()}）。
  */
 enum Maneuver {
     STRAIGHT(0f, "直行"),
@@ -68,10 +70,15 @@ enum Maneuver {
     /**
      * 由 {@code NaviOrderTypeNew}（高德转向图标编号）映射。
      *
+     * <p>该字段是图标判断的<b>唯一主索引</b>：命中即返回，不参考任何其他字段。
+     * 表格未覆盖的取值（{@code 52~72} 复杂路口、{@code 999}、表外数字）一律返回
+     * {@link #UNKNOWN}，由调用方降级到 {@code NaviManeuverType}——<b>不用
+     * {@code NaviTurnSide} 猜方向</b>，因为它在掉头/环岛/直行场景下无意义，
+     * 且左右语义本身自相矛盾（见类注释）。
+     *
      * @param orderTypeNew 实测 {@code -1} 表示本包未下发
-     * @param turnSide     实测 {@code -1} 表示未下发；仅用于表格未覆盖的取值兜底
      */
-    static Maneuver fromOrderTypeNew(int orderTypeNew, int turnSide) {
+    static Maneuver fromOrderTypeNew(int orderTypeNew) {
         if (orderTypeNew >= 31 && orderTypeNew <= 39) return LEFT;   // 左转分级
         if (orderTypeNew >= 40 && orderTypeNew <= 51) return RIGHT;  // 右转分级
         if (orderTypeNew >= 11 && orderTypeNew <= 18) return ROUNDABOUT; // 环岛各出口
@@ -104,20 +111,65 @@ enum Maneuver {
             default:
                 break;
         }
-        if (orderTypeNew >= 52 && orderTypeNew <= 72) {
-            // 复杂路口：编号不带方向，只能靠 TurnSide 猜（见类注释里的语义冲突）
-            if (turnSide == 1) return RIGHT;
-            if (turnSide == 2) return LEFT;
-            return UNKNOWN;
-        }
         if (orderTypeNew >= 1000 && orderTypeNew <= 1003) {
             // AutoKit 的 drawable 键值范围里有 1000~1003，推测为到达/出发一类；
             // 未实抓验证，先按「到达」画，避免落到默认箭头。
             return ARRIVE;
         }
-        // 表外取值：按方向兜底，比画成直行更接近实际
-        if (turnSide == 1) return RIGHT;
-        if (turnSide == 2) return LEFT;
+        // 52~72 复杂路口、999、表外取值：编号本身不带方向，交给 NaviManeuverType 降级
         return UNKNOWN;
+    }
+
+    /**
+     * 由 {@code NaviManeuverType} 映射（第二级降级，仅在 {@code NaviOrderTypeNew}
+     * 无效时使用）。
+     *
+     * <p>该字段的语义<b>未实抓确认</b>。2026-11-24 样本里 {@code 48} 与 Apple
+     * {@code CPManeuverType.SharpRightTurn} 吻合（实际右后），{@code 1} 与
+     * {@code LeftTurn} 吻合（实际左转），但 {@code 4} 对应 {@code UTurn}，完整掉头字段组合由
+     * {@link NavigationText#isConfirmedUTurn()} 识别。单独用该字段降级时只采用
+     * 「方向明确、且与实抓样本不冲突」的取值，其余一律 {@link #UNKNOWN}，
+     * 让调用方继续降级到转向角/左右侧。
+     *
+     * @param maneuverType 实测 {@code -1} 表示本包未下发
+     */
+    static Maneuver fromManeuverType(int maneuverType) {
+        switch (maneuverType) {
+            case 1:
+                return LEFT;          // LeftTurn
+            case 2:
+                return RIGHT;         // RightTurn
+            case 3:
+                return STRAIGHT;      // StraightAhead
+            case 5:
+                return STRAIGHT;      // FollowRoad
+            case 6:
+            case 7:
+                return ROUNDABOUT;    // Enter/ExitRoundabout
+            case 8:
+                return RAMP;          // OffRamp
+            case 9:
+                return RAMP;          // OnRamp
+            case 10:
+            case 12:
+                return ARRIVE;        // ArriveEndOfNavigation / ArriveAtDestination
+            case 11:
+                return START;         // StartRoute
+            case 13:
+                return KEEP_LEFT;     // KeepLeft
+            case 14:
+                return KEEP_RIGHT;    // KeepRight
+            case 47:
+                return SHARP_LEFT;    // SharpLeftTurn
+            case 48:
+                return SHARP_RIGHT;   // SharpRightTurn（实抓样本吻合）
+            case 49:
+                return SLIGHT_LEFT;   // SlightLeftTurn
+            case 50:
+                return SLIGHT_RIGHT;  // SlightRightTurn
+            default:
+                // 掉头的已确认组合由 NavigationText 处理，此处不单独用机动编号判断。
+                return UNKNOWN;
+        }
     }
 }

@@ -21,16 +21,20 @@ import org.json.JSONObject;
 final class NavigationText {
     /** 收到 {@code NaviStatus=0} 后，多久没有新的有效数据才真正清空。 */
     static final long CLEAR_DEBOUNCE_MS = 3000L;
+    private static final int ROUNDABOUT_ENTRY_PREVIEW_METERS = 1000;
 
     private String road = "";
     private String destination = "";
     private int turnDistance = -1;
     private int destinationDistance = -1;
     private int destinationSeconds = -1;
+    private int arrivalStepDistance = -1;
     private int turnAngle = -1;
     private int turnSide = -1;
     private int maneuverType = -1;
+    private int orderType = -1;
     private int orderTypeNew = -1;
+    private int roundaboutExit = -1;
     private int naviStatus = -1;
     private String status = "等待盒子上报导航数据";
 
@@ -42,7 +46,8 @@ final class NavigationText {
     void clear(String message) {
         road = destination = "";
         turnDistance = destinationDistance = destinationSeconds = -1;
-        turnAngle = turnSide = maneuverType = orderTypeNew = -1;
+        turnAngle = turnSide = maneuverType = orderType = orderTypeNew = roundaboutExit = -1;
+        arrivalStepDistance = -1;
         naviStatus = -1;
         endPending = false;
         lastActiveAt = 0L;
@@ -51,12 +56,13 @@ final class NavigationText {
 
     /** 收到 {@code CMD_CARPLAY_CMD 8 / 506}（盒子通知导航开始）时调用。 */
     void markStarted(long now) {
-        endPending = false;
+        if (endPending) clear("等待道路及距离信息");
         lastActiveAt = now;
     }
 
     /** 收到 {@code 507}（盒子通知导航结束）时调用；同样走防抖。 */
     void markEnded(long now) {
+        if (approachingDestinationDistance() > 0) lastActiveAt = now;
         endPending = true;
         if (lastActiveAt == 0L) lastActiveAt = now;
         status = "导航已结束";
@@ -65,6 +71,13 @@ final class NavigationText {
     /** 当前是否还有待清空的结束标记（用于安排防抖刷新）。 */
     boolean endPending() {
         return endPending;
+    }
+
+    /** 清除已确认结束的路线，避免下一轮状态包复用旧的转向和距离。 */
+    void expireEnd(long now) {
+        if (endPending && now - lastActiveAt > CLEAR_DEBOUNCE_MS) {
+            clear("导航已结束");
+        }
     }
 
     /** 路口距离（米）；{@code -1} 表示未下发。 */
@@ -92,6 +105,15 @@ final class NavigationText {
         return orderTypeNew;
     }
 
+    int roundaboutExit() {
+        return roundaboutExit;
+    }
+
+    /** {@code NaviManeuverType}；{@code -1} 表示未下发。语义未实抓确认。 */
+    int maneuverType() {
+        return maneuverType;
+    }
+
     void update(JSONObject data) {
         update(data, System.currentTimeMillis());
     }
@@ -106,6 +128,7 @@ final class NavigationText {
      */
     void update(JSONObject data, long now) {
         if (data == null) return;
+        expireEnd(now);
 
         boolean changed = false;
         String nextRoad = string(data, "NaviRoadName", road);
@@ -118,7 +141,8 @@ final class NavigationText {
             destination = nextDestination;
             changed = true;
         }
-        int next = number(data, "NaviRemainDistance", turnDistance);
+        int reportedDistance = number(data, "NaviRemainDistance", -1);
+        int next = reportedDistance >= 0 ? reportedDistance : turnDistance;
         if (next != turnDistance) {
             turnDistance = next;
             changed = true;
@@ -143,15 +167,38 @@ final class NavigationText {
             turnSide = next;
             changed = true;
         }
-        next = number(data, "NaviManeuverType", maneuverType);
+        int reportedManeuver = number(data, "NaviManeuverType", -1);
+        int reportedOrder = number(data, "NaviOrderTypeNew", -1);
+        boolean straightWithoutOrder = reportedOrder < 0
+                && (reportedManeuver == 3 || reportedManeuver == 5);
+        next = reportedManeuver >= 0 ? reportedManeuver : maneuverType;
+        boolean maneuverChanged = next != maneuverType;
         if (next != maneuverType) {
             maneuverType = next;
             changed = true;
         }
-        next = number(data, "NaviOrderTypeNew", orderTypeNew);
+        // 本包明确要求直行时，不能让上一动作的新版编号继续覆盖。
+        next = reportedOrder >= 0 || straightWithoutOrder ? reportedOrder : orderTypeNew;
         if (next != orderTypeNew) {
             orderTypeNew = next;
+            maneuverChanged = true;
             changed = true;
+        }
+        int nextOrderType = number(data, "NaviOrderType", orderType);
+        // 普通的距离增量沿用出口；转向切换后等盒子重新提供出口。
+        int previousExit = straightWithoutOrder || maneuverChanged || nextOrderType != orderType
+                ? -1 : roundaboutExit;
+        int nextExit = nextOrderType == 16 ? number(data, "NaviRoundaboutExit", previousExit) : -1;
+        orderType = nextOrderType;
+        if (nextExit != roundaboutExit) {
+            roundaboutExit = nextExit;
+            changed = true;
+        }
+
+        if (!isFinalDestinationStep()) {
+            arrivalStepDistance = -1;
+        } else if (reportedDistance >= 0) {
+            arrivalStepDistance = reportedDistance;
         }
 
         int nextStatus = number(data, "NaviStatus", naviStatus);
@@ -193,7 +240,7 @@ final class NavigationText {
     /** 除 {@code NaviStatus} 之外的导航内容字段（出现任意一个即视为导航进行中）。 */
     private static final String[] CONTENT_KEYS = {
             "NaviRoadName", "NaviRemainDistance", "NaviTurnAngle", "NaviTurnSide",
-            "NaviManeuverType", "NaviOrderType", "NaviOrderTypeNew",
+            "NaviManeuverType", "NaviOrderType", "NaviOrderTypeNew", "NaviRoundaboutExit",
             "NaviNextTurnTimeSeconds", "NaviTimeToDestination",
             "NaviDistanceToDestination", "NaviDestinationName",
     };
@@ -241,16 +288,73 @@ final class NavigationText {
     /**
      * 当前转向类型，用于绘制箭头。
      *
-     * <p>优先用 {@code NaviOrderTypeNew}（高德转向图标编号，见 {@link Maneuver}）；
-     * 该字段缺失时才退化到 {@code NaviTurnAngle}（真实角度，需足够大才有意义）
-     * 与 {@code NaviTurnSide}。
+     * <p><b>优先级</b>（{@code NaviTurnSide} 不作主条件）：
+     * <ol>
+     *   <li>{@code NaviOrderTypeNew}——唯一主索引，命中即返回；</li>
+     *   <li>{@code NaviManeuverType}——{@code OrderTypeNew} 缺失或不带方向时降级；</li>
+     *   <li>{@code NaviTurnAngle}（真实角度，需足够大才有意义）；</li>
+     *   <li>最后才是 {@code NaviTurnSide}，且只能给出朴素左/右转。</li>
+     * </ol>
      *
      * <p>注意 {@code NaviTurnAngle} 实测常只有 {@code 1~4}，是道路走向的微小变化，
      * <b>不能</b>当作转向分类使用。
      */
     Maneuver maneuver() {
+        Maneuver resolved = resolvedManeuver();
+        return resolved == Maneuver.UNKNOWN ? Maneuver.STRAIGHT : resolved;
+    }
+
+    Maneuver resolvedManeuver() {
+        if (isArrivalInstruction()) return Maneuver.ARRIVE;
+        if (roundaboutExit > 0) return Maneuver.ROUNDABOUT;
+        if (isLongRoundaboutApproach()) return Maneuver.STRAIGHT;
+        if (isConfirmedUTurn()) return Maneuver.UTURN;
+        return maneuverFor(orderTypeNew, maneuverType, turnAngle, turnSide);
+    }
+
+    boolean isConfirmedUTurn() {
+        // Apple 地图实车复核：盒子将左掉头上报为转向 6、角度枚举 4、机动 4 和新版编号 8。
+        // 单独出现新版编号 8 时仍沿用原映射。
+        return orderType == 6 && orderTypeNew == 8 && maneuverType == 4 && turnAngle == 4;
+    }
+
+    boolean isArrivalInstruction() {
+        // 实车到达帧 2/12/15 不带路名；15 单独出现仍可表示环岛出口。
+        return isFinalDestinationStep() || (orderTypeNew == 15 && maneuverType == 25
+                && (road.startsWith("目的地在你左侧") || road.startsWith("目的地在你右侧")));
+    }
+
+    private boolean isFinalDestinationStep() {
+        return orderType == 2 && maneuverType == 12 && orderTypeNew == 15;
+    }
+
+    int approachingDestinationDistance() {
+        if (!isFinalDestinationStep() || endPending || destinationDistance == 0) return -1;
+        // 最后转弯先报 0，再单独切换到目的地动作；那个 0 不属于目的地阶段。
+        return arrivalStepDistance >= 0 ? arrivalStepDistance : destinationDistance;
+    }
+
+    boolean isRoundaboutEntryInstruction() {
+        // 实车入口帧与第 1 出口复用了新版编号 11，由三字段组合区分。
+        return orderType == 14 && maneuverType == 6 && orderTypeNew == 11;
+    }
+
+    boolean isLongRoundaboutApproach() {
+        return isRoundaboutEntryInstruction() && turnDistance > ROUNDABOUT_ENTRY_PREVIEW_METERS;
+    }
+
+    /**
+     * {@link #maneuver()} 的纯函数形态，便于在纯 JVM 下断言优先级
+     * （{@link #update} 依赖 {@code org.json}，无法在单测里构造状态）。
+     */
+    static Maneuver maneuverFor(int orderTypeNew, int maneuverType, int turnAngle, int turnSide) {
         if (orderTypeNew >= 0) {
-            return Maneuver.fromOrderTypeNew(orderTypeNew, turnSide);
+            Maneuver byOrderType = Maneuver.fromOrderTypeNew(orderTypeNew);
+            if (byOrderType != Maneuver.UNKNOWN) return byOrderType;
+        }
+        if (maneuverType >= 0) {
+            Maneuver byManeuverType = Maneuver.fromManeuverType(maneuverType);
+            if (byManeuverType != Maneuver.UNKNOWN) return byManeuverType;
         }
         if (turnAngle > 15 && turnAngle <= 180) {
             return turnAngle > 110 ? Maneuver.SHARP_RIGHT
@@ -261,11 +365,11 @@ final class NavigationText {
             return left > 110 ? Maneuver.SHARP_LEFT
                     : left > 60 ? Maneuver.LEFT : Maneuver.SLIGHT_LEFT;
         }
-        // TurnSide 的左右语义存疑（两个样本互相矛盾，见 Maneuver 类注释），
-        // 这里保持历史行为，只在 OrderTypeNew 缺失时兜底。
+        // 最后一档：TurnSide 的左右语义存疑（两个样本互相矛盾，见 Maneuver 类注释），
+        // 只在这里给出朴素方向，不再用于区分掉头/环岛/直行。
         if (turnSide == 1) return Maneuver.RIGHT;
         if (turnSide == 2) return Maneuver.LEFT;
-        return Maneuver.STRAIGHT;
+        return Maneuver.UNKNOWN;
     }
 
     /** 原始字段 + 解析结果的单行摘要，供设置页对照车机屏幕排查图标问题。 */
@@ -282,9 +386,13 @@ final class NavigationText {
      *
      * <p>刻意保留 {@code -1} 原值：{@code -1} 表示「本包未下发」，和「下发了 0」是
      * 完全不同的情况，调试时必须能区分，所以不做美化。
+     *
+     * <p>{@code 机动} 即 {@code NaviManeuverType}：{@code 转向}（{@code NaviOrderTypeNew}）
+     * 无效时图标会降级用它判断，所以不能省，否则实车上无法解释图标为什么这么出。
      */
     String rawLine() {
         return "转向=" + orderTypeNew
+                + " 机动=" + maneuverType
                 + " 距离=" + turnDistance
                 + " 角度=" + turnAngle
                 + " 侧=" + turnSide;

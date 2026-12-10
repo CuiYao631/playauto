@@ -8,6 +8,8 @@ BUILD_TOOLS_VERSION=${ANDROID_BUILD_TOOLS_VERSION:-35.0.0}
 BUILD_TOOLS="$SDK_DIR/build-tools/$BUILD_TOOLS_VERSION"
 ANDROID_JAR="$SDK_DIR/platforms/$PLATFORM/android.jar"
 OUT_DIR="$PROJECT_DIR/build/manual"
+S111_DIR="$PROJECT_DIR/build/s111"
+APP_DIR="$PROJECT_DIR/app/src/main"
 
 for tool in aapt d8 zipalign apksigner; do
     if [ ! -x "$BUILD_TOOLS/$tool" ]; then
@@ -47,32 +49,11 @@ find "$PROJECT_DIR/app/src/test/java" -name '*.java' -print0 |
 java -cp "$OUT_DIR/test-classes:$OUT_DIR/classes:$ANDROID_JAR" \
     cn.autoplay.replacement.ProtocolFrameSelfTest
 
-"$BUILD_TOOLS/aapt" package -f \
-    -M "$PROJECT_DIR/app/src/main/AndroidManifest.xml" \
-    -S "$PROJECT_DIR/app/src/main/res" \
-    -A "$PROJECT_DIR/app/src/main/assets" \
-    -I "$ANDROID_JAR" \
-    --min-sdk-version 19 \
-    --target-sdk-version 35 \
-    --version-code "$BUILD_VERSION_CODE" \
-    --version-name "$BUILD_VERSION" \
-    --rename-manifest-package cn.autoplay.replacement \
-    -F "$OUT_DIR/base.apk"
-
 "$BUILD_TOOLS/d8" --lib "$ANDROID_JAR" --classpath "$OUT_DIR/mcu-api" --min-api 19 \
     --output "$OUT_DIR/dex" "$OUT_DIR/classes.jar"
-(
-    cd "$OUT_DIR/dex"
-    zip -q -u "$OUT_DIR/base.apk" classes.dex
-)
-if [ -d "$PROJECT_DIR/app/src/main/jniLibs" ]; then
-    cp -R "$PROJECT_DIR/app/src/main/jniLibs" "$OUT_DIR/native/lib"
-    (
-        cd "$OUT_DIR/native"
-        zip -q -u "$OUT_DIR/base.apk" -r lib
-    )
+if [ -d "$APP_DIR/jniLibs" ]; then
+    cp -R "$APP_DIR/jniLibs" "$OUT_DIR/native/lib"
 fi
-"$BUILD_TOOLS/zipalign" -f 4 "$OUT_DIR/base.apk" "$OUT_DIR/aligned.apk"
 
 # 签名密钥必须固定，否则每次构建的证书都不同，Android 会拒绝覆盖安装
 # （INSTALL_FAILED_UPDATE_INCOMPATIBLE，即应用内更新显示“签名不一致”）。
@@ -92,11 +73,52 @@ if [ ! -f "$KEYSTORE" ]; then
     exit 1
 fi
 
-"$BUILD_TOOLS/apksigner" sign \
-    --ks "$KEYSTORE" \
-    --ks-key-alias "$KEY_ALIAS" \
-    --ks-pass "pass:$KS_PASS" \
-    --key-pass "pass:$KEY_PASS" \
-    --out "$OUT_DIR/AutoPlayReplacement-debug.apk" "$OUT_DIR/aligned.apk"
-"$BUILD_TOOLS/apksigner" verify --verbose "$OUT_DIR/AutoPlayReplacement-debug.apk"
-printf 'Built: %s\n' "$OUT_DIR/AutoPlayReplacement-debug.apk"
+package_apk() {
+    manifest=$1
+    variant_dir=$2
+    apk=$3
+    shift 3
+
+    "$BUILD_TOOLS/aapt" package -f \
+        -M "$manifest" \
+        "$@" \
+        -S "$APP_DIR/res" \
+        -A "$APP_DIR/assets" \
+        -I "$ANDROID_JAR" \
+        --min-sdk-version 19 \
+        --target-sdk-version 35 \
+        --version-code "$BUILD_VERSION_CODE" \
+        --version-name "$BUILD_VERSION" \
+        --rename-manifest-package cn.autoplay.replacement \
+        -F "$variant_dir/base.apk"
+    (
+        cd "$OUT_DIR/dex"
+        zip -q -u "$variant_dir/base.apk" classes.dex
+    )
+    if [ -d "$OUT_DIR/native/lib" ]; then
+        (
+            cd "$OUT_DIR/native"
+            zip -q -u "$variant_dir/base.apk" -r lib
+        )
+    fi
+    "$BUILD_TOOLS/zipalign" -f 4 "$variant_dir/base.apk" "$variant_dir/aligned.apk"
+    "$BUILD_TOOLS/apksigner" sign \
+        --ks "$KEYSTORE" \
+        --ks-key-alias "$KEY_ALIAS" \
+        --ks-pass "pass:$KS_PASS" \
+        --key-pass "pass:$KEY_PASS" \
+        --out "$apk" "$variant_dir/aligned.apk"
+    "$BUILD_TOOLS/apksigner" verify --verbose "$apk"
+}
+
+S111_STAGE="$OUT_DIR/s111"
+mkdir -p "$S111_STAGE/res/mipmap-mdpi" "$S111_DIR"
+sed 's|@mipmap/playauto_launcher|@mipmap/playauto_s111|g' \
+    "$APP_DIR/AndroidManifest.xml" > "$S111_STAGE/AndroidManifest.xml"
+cp "$PROJECT_DIR/tools/s111/playauto_s111.png" "$S111_STAGE/res/mipmap-mdpi/"
+
+package_apk "$APP_DIR/AndroidManifest.xml" "$OUT_DIR" "$OUT_DIR/AutoPlayReplacement-debug.apk"
+package_apk "$S111_STAGE/AndroidManifest.xml" "$S111_STAGE" "$S111_STAGE/PlayAuto-S111.apk" \
+    --auto-add-overlay -S "$S111_STAGE/res"
+mv -f "$S111_STAGE/PlayAuto-S111.apk" "$S111_DIR/PlayAuto-S111.apk"
+printf 'Built: %s\n' "$OUT_DIR/AutoPlayReplacement-debug.apk" "$S111_DIR/PlayAuto-S111.apk"

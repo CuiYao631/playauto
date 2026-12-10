@@ -1,0 +1,1 @@
+http://82.157.174.100:8088/navigation-log/token

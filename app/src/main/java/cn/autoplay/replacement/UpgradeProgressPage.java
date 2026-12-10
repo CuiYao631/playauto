@@ -1,11 +1,15 @@
 package cn.autoplay.replacement;
 
 import android.content.Context;
+import android.content.res.ColorStateList;
 import android.content.res.Configuration;
+import android.os.Build;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 
@@ -18,7 +22,7 @@ import android.widget.TextView;
 final class UpgradeProgressPage {
 
     private final Context context;
-    private final LinearLayout root;
+    private final ScrollView root;
     private final TextView percentView;
     private final ProgressBar bar;
     private final TextView statusView;
@@ -31,51 +35,65 @@ final class UpgradeProgressPage {
         this.landscape = context.getResources().getConfiguration().orientation
                 == Configuration.ORIENTATION_LANDSCAPE;
 
-        root = new LinearLayout(context);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setGravity(Gravity.CENTER);
+        root = new ScrollView(context);
+        root.setFillViewport(true);
         root.setBackground(Ui.pageBackground());
-        int pad = dp(landscape ? 40 : 28);
-        root.setPadding(pad, pad, pad, pad);
+
+        FrameLayout frame = new FrameLayout(context);
+        int framePadding = dp(16);
+        frame.setPadding(framePadding, framePadding, framePadding, framePadding);
+        root.addView(frame, new ScrollView.LayoutParams(-1, -2));
+        LinearLayout card = Ui.card(context);
+        card.setGravity(Gravity.CENTER);
+        int pad = dp(landscape ? 26 : 22);
+        card.setPadding(pad, pad, pad, pad);
+        int screenWidth = context.getResources().getDisplayMetrics().widthPixels;
+        int cardWidth = Math.min(screenWidth - framePadding * 2, dp(landscape ? 720 : 600));
+        frame.addView(card, new FrameLayout.LayoutParams(cardWidth, -2, Gravity.CENTER));
 
         TextView titleView = Ui.text(context, title, landscape ? 26 : 22, Ui.TEXT, true);
         titleView.setGravity(Gravity.CENTER);
-        root.addView(titleView, wrapParams(0, landscape ? 6 : 10));
+        card.addView(titleView, wrapParams(0, landscape ? 6 : 10));
 
         TextView warningView = Ui.text(context, warning, 13, Ui.WARNING, false);
         warningView.setGravity(Gravity.CENTER);
-        root.addView(warningView, wrapParams(0, landscape ? 18 : 26));
+        card.addView(warningView, wrapParams(0, landscape ? 18 : 26));
 
         percentView = Ui.text(context, "0%", landscape ? 46 : 40, Ui.ACCENT, true);
         percentView.setGravity(Gravity.CENTER);
-        root.addView(percentView, wrapParams(0, landscape ? 12 : 18));
+        card.addView(percentView, wrapParams(0, landscape ? 12 : 18));
 
         bar = new ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal);
         bar.setMax(100);
         bar.setProgress(0);
+        if (Build.VERSION.SDK_INT >= 21) {
+            bar.setProgressTintList(ColorStateList.valueOf(Ui.ACCENT));
+            bar.setProgressBackgroundTintList(ColorStateList.valueOf(Ui.DIVIDER));
+            bar.setIndeterminateTintList(ColorStateList.valueOf(Ui.ACCENT));
+        }
         LinearLayout.LayoutParams barParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(10));
-        int side = dp(landscape ? 120 : 24);
+        int side = dp(landscape ? 32 : 8);
         barParams.leftMargin = side;
         barParams.rightMargin = side;
         barParams.bottomMargin = dp(landscape ? 16 : 22);
-        root.addView(bar, barParams);
+        card.addView(bar, barParams);
 
         statusView = Ui.text(context, "", 16, Ui.TEXT, false);
         statusView.setGravity(Gravity.CENTER);
-        root.addView(statusView, wrapParams(0, 10));
+        card.addView(statusView, wrapParams(0, 10));
 
         hintView = Ui.text(context, "", 13, Ui.TEXT_SECONDARY, false);
         hintView.setGravity(Gravity.CENTER);
         hintView.setVisibility(View.GONE);
-        root.addView(hintView, wrapParams(0, 16));
+        card.addView(hintView, wrapParams(0, 16));
 
         exitButton = Ui.button(context, "退出", false);
         exitButton.setVisibility(View.GONE);
         LinearLayout.LayoutParams exitParams =
-                new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(44));
+                new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(48));
         exitParams.topMargin = dp(8);
-        root.addView(exitButton, exitParams);
+        card.addView(exitButton, exitParams);
     }
 
     View root() {

@@ -29,6 +29,46 @@ AutoPlay 车载盒子 Android 应用，提供 CarPlay 投屏、音频播放和�
 
 错误日志：**设置 → 更多设置 → 错误日志**。
 
+### 导航日志上传
+
+在 **设置 → 仪表导航调试 → 导出** 中选择 **保存到文件** 或 **上传日志**。
+点 **上传日志** 即打包并上传已保存的 TXT。通用版和 S111 版都使用
+`app/src/main/res/raw/navigation_upload_endpoint.txt` 中的凭证接口地址。
+目前预置 `http://82.157.174.100:8088/navigation-log/token`，只有这一接口使用 HTTP。
+应用校验返回的对象地址和凭证与 `ebike-qiniu` 华南空间匹配后，通过 HTTPS 上传文件。
+**设置 → 更多设置 → 导出诊断日志** 同样支持上传。新服务端将诊断日志放到
+`diagnostic-logs/`，旧服务端继续使用 `navigation-logs/`，文件正文仍是完整的诊断报告。
+
+应用请求 `GET <凭证接口>?filename=playauto-nav-YYYYMMDD-HHMMSS.txt`。
+上传诊断日志时附加 `kind=diagnostic`。
+接口返回 JSON，包含短期上传凭证 `token`、唯一对象名 `key` 和存储区域的
+七牛 HTTPS 入口 `uploadUrl`（`*.qiniup.com`）。例如：
+
+```json
+{
+  "token": "<短期上传凭证>",
+  "key": "navigation-logs/<服务端生成的唯一名称>.txt",
+  "uploadUrl": "https://up-z2.qiniup.com"
+}
+```
+
+服务器使用七牛密钥签发仅允许写入该对象的短期凭证。应用使用同一个
+`key` 将 UTF-8 TXT 直传七牛，凭证接口只接收建议文件名。
+
+仓库内的华南签发服务用 Python 3.9+ 运行：
+
+```sh
+python3 tools/qiniu-navigation-token.py
+```
+
+通过服务端环境注入 `QINIU_AK`、`QINIU_SK`、`QINIU_SCOPE`（空间名）、
+`QINIU_ZONE=Huanan` 和 `PLAYAUTO_NAV_UPLOAD_BEARER`（例如用
+`openssl rand -hex 32` 生成）。服务监听 `127.0.0.1:8765`，
+支持用 `PLAYAUTO_NAV_UPLOAD_PORT` 修改端口。HTTPS 网关对外提供凭证接口，
+在网关设置身份识别或限流，并在转发到服务的 `/navigation-log/token` 时加入
+`Authorization: Bearer <PLAYAUTO_NAV_UPLOAD_BEARER>`。七牛账号密钥和网关转发令牌
+均由服务端保管。
+
 ## 相关文档
 
 - `docs/box-protocol.md`：盒子 USB 协议完整命令表与帧格式
@@ -40,8 +80,12 @@ AutoPlay 车载盒子 Android 应用，提供 CarPlay 投屏、音频播放和�
 
 ```sh
 gradle assembleDebug        # APK: app/build/outputs/apk/debug/
-./build-apk.sh              # APK: build/manual/AutoPlayReplacement-debug.apk
+./build-apk.sh              # 一次构建通用版和 S111 版
 ```
+
+输出文件为 `build/manual/AutoPlayReplacement-debug.apk` 和
+`build/s111/PlayAuto-S111.apk`。两份 APK 使用同一套代码和签名，S111 版打包专用桌面图标。
+也可用 `./build-playauto-s111.sh /path/to/PlayAuto-S111.apk` 构建并将 S111 版复制到指定路径。
 
 `build-apk.sh` 会为每次构建生成：
 

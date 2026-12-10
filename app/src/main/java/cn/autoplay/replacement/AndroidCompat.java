@@ -52,11 +52,15 @@ final class AndroidCompat {
     }
 
     static void tintSpinner(ProgressBar spinner) {
+        tintSpinner(spinner, Ui.ACCENT);
+    }
+
+    static void tintSpinner(ProgressBar spinner, int color) {
         if (Build.VERSION.SDK_INT >= 21) {
-            spinner.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(Ui.ACCENT));
+            spinner.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(color));
         } else {
             spinner.getIndeterminateDrawable().mutate().setColorFilter(
-                    Ui.ACCENT, android.graphics.PorterDuff.Mode.SRC_IN);
+                    color, android.graphics.PorterDuff.Mode.SRC_IN);
         }
     }
 

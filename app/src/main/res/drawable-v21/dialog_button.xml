@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<ripple xmlns:android="http://schemas.android.com/apk/res/android" android:color="#220A7D5A">
+<ripple xmlns:android="http://schemas.android.com/apk/res/android" android:color="#22175ABA">
     <item>
         <inset android:insetTop="6dp" android:insetBottom="6dp">
         <shape>
-            <solid android:color="#CCE8DC" />
+            <solid android:color="#E3EEFF" />
             <corners android:radius="8dp" />
             <padding android:left="20dp" android:right="20dp" />
         </shape>

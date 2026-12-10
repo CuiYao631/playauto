@@ -15,8 +15,6 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 final class Ui {
-    private static final float CORNER_RADIUS_SCALE = 0.75f;
-
     static final int STATE_IDLE = 0;
     static final int STATE_OK = 1;
     static final int STATE_WAIT = 2;
@@ -38,6 +36,7 @@ final class Ui {
     static int ERROR;
     static int IDLE;
     static int HIGHLIGHT;
+    static int SUCCESS;
     static int RIPPLE;
     static int BG_TOP;
     static int BG_BOTTOM;
@@ -51,43 +50,45 @@ final class Ui {
 
     static void applyTheme(boolean dark) {
         if (dark) {
-            BACKGROUND = 0xFF0F1115;
-            CARD = 0xFF1A1D23;
-            TEXT = 0xFFF3F4F6;
-            TEXT_SECONDARY = 0xFF9CA3AF;
-            TEXT_DISABLED = 0xFF6B7280;
-            ACCENT = 0xFF34D399;
-            ACCENT_SOFT = 0xFF20483B;
-            CONTROL = 0xFF263C35;
-            CONTROL_BORDER = 0xFF4C7866;
-            ON_ACCENT = 0xFF0F1115;
-            DIVIDER = 0xFF262A32;
-            WARNING = 0xFFF59E0B;
-            ERROR = 0xFFF87171;
-            IDLE = 0xFF6B7280;
-            HIGHLIGHT = 0xFF22D3EE;
+            BACKGROUND = 0xFF080808;
+            CARD = 0xFF131417;
+            TEXT = 0xFFF5F5F5;
+            TEXT_SECONDARY = 0xFFB3B3B3;
+            ACCENT = 0xFF80B8FF;
+            ACCENT_SOFT = 0xFF242424;
+            CONTROL = 0xFF202226;
+            CONTROL_BORDER = 0xFF3D3D3D;
+            ON_ACCENT = 0xFF080808;
+            DIVIDER = 0xFF2B2D32;
+            WARNING = 0xFFFBC471;
+            ERROR = 0xFFFF929E;
+            IDLE = 0xFF909090;
+            TEXT_DISABLED = 0xFF909090;
+            SUCCESS = 0xFF67DCB2;
+            HIGHLIGHT = 0xFF68DAFE;
             RIPPLE = 0x22FFFFFF;
-            BG_TOP = 0xFF161A22;
-            BG_BOTTOM = 0xFF0A0C10;
+            BG_TOP = 0xFF000000;
+            BG_BOTTOM = 0xFF000000;
         } else {
-            BACKGROUND = 0xFFF2F4F7;
+            BACKGROUND = 0xFFEDF3FA;
             CARD = 0xFFFFFFFF;
-            TEXT = 0xFF111827;
-            TEXT_SECONDARY = 0xFF6B7280;
-            TEXT_DISABLED = 0xFF9CA3AF;
-            ACCENT = 0xFF0A7D5A;
-            ACCENT_SOFT = 0xFFCCE8DC;
-            CONTROL = 0xFFD8EAE3;
-            CONTROL_BORDER = 0xFFA8C8BB;
+            TEXT = 0xFF10223A;
+            TEXT_SECONDARY = 0xFF53637B;
+            TEXT_DISABLED = 0xFF637792;
+            ACCENT = 0xFF175ABA;
+            ACCENT_SOFT = 0xFFE3EEFF;
+            CONTROL = 0xFFE5EFFC;
+            CONTROL_BORDER = 0xFFAFC6E6;
             ON_ACCENT = 0xFFFFFFFF;
-            DIVIDER = 0xFFE9ECF0;
+            DIVIDER = 0xFFDDE6F1;
             WARNING = 0xFFB45309;
             ERROR = 0xFFB42318;
-            IDLE = 0xFF9CA3AF;
-            HIGHLIGHT = 0xFF0891B2;
+            IDLE = 0xFF637792;
+            SUCCESS = 0xFF13785D;
+            HIGHLIGHT = 0xFF176B9D;
             RIPPLE = 0x14000000;
-            BG_TOP = 0xFFF8FAFD;
-            BG_BOTTOM = 0xFFE8EDF4;
+            BG_TOP = 0xFFF5F9FE;
+            BG_BOTTOM = 0xFFE7EFF9;
         }
     }
 
@@ -127,18 +128,30 @@ final class Ui {
     static GradientDrawable rounded(int color, float radiusPx) {
         GradientDrawable drawable = new GradientDrawable();
         drawable.setColor(color);
-        drawable.setCornerRadius(radiusPx * CORNER_RADIUS_SCALE);
+        drawable.setCornerRadius(radiusPx);
         return drawable;
+    }
+
+    static GradientDrawable outlined(Context context, int color, float radiusDp, int border) {
+        GradientDrawable drawable = rounded(color, dp(context, radiusDp));
+        drawable.setStroke(dp(context, 1), border);
+        return drawable;
+    }
+
+    static void surfaceButton(View view) {
+        Context context = view.getContext();
+        view.setBackground(ripple(RIPPLE, outlined(context, CONTROL, 14, DIVIDER), null));
     }
 
     static LinearLayout card(Context context) {
         LinearLayout card = new LinearLayout(context);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(rounded(CARD, dp(context, 16)));
+        card.setBackground(outlined(context, CARD, 18, DIVIDER));
         if (Build.VERSION.SDK_INT >= 21) {
             card.setClipToOutline(true);
-            card.setElevation(dp(context, 1));
+            card.setElevation(0);
         }
+        card.setPadding(dp(context, 1), dp(context, 1), dp(context, 1), dp(context, 1));
         return card;
     }
 
@@ -159,21 +172,24 @@ final class Ui {
     }
 
     static Button button(Context context, String label, boolean primary) {
+        return button(context, label, primary ? ON_ACCENT : ACCENT,
+                primary ? ACCENT : ACCENT_SOFT, primary ? 0x330F2138 : RIPPLE);
+    }
+
+    static Button button(Context context, String label, int textColor, int fill, int rippleColor) {
         Button button = new Button(context);
         button.setText(label);
         button.setAllCaps(false);
         button.setTextSize(14 * fontScale(context));
         button.setTypeface(Typeface.DEFAULT_BOLD);
-        button.setTextColor(primary ? ON_ACCENT : ACCENT);
+        button.setTextColor(textColor);
         if (Build.VERSION.SDK_INT >= 21) button.setStateListAnimator(null);
-        button.setMinHeight(0);
-        button.setMinimumHeight(0);
+        button.setMinHeight(dp(context, 48));
+        button.setMinimumHeight(dp(context, 48));
         button.setMinWidth(0);
         button.setMinimumWidth(0);
         button.setPadding(dp(context, 16), dp(context, 10), dp(context, 16), dp(context, 10));
-        int fill = primary ? ACCENT : ACCENT_SOFT;
-        int ripple = primary ? 0x33FFFFFF : 0x220A7D5A;
-        button.setBackground(ripple(ripple,
+        button.setBackground(ripple(rippleColor,
                 rounded(fill, dp(context, 12)), null));
         return button;
     }
@@ -182,8 +198,9 @@ final class Ui {
         View divider = new View(context);
         divider.setBackgroundColor(DIVIDER);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 1);
+                LinearLayout.LayoutParams.MATCH_PARENT, Math.max(1, dp(context, 0.5f)));
         params.leftMargin = dp(context, 16);
+        params.rightMargin = dp(context, 16);
         divider.setLayoutParams(params);
         return divider;
     }
@@ -192,6 +209,7 @@ final class Ui {
         row.setBackground(ripple(RIPPLE,
                 new ColorDrawable(CARD), null));
         row.setClickable(true);
+        row.setFocusable(true);
     }
 
     static Drawable ripple(int color, Drawable content, Drawable mask) {
@@ -239,13 +257,13 @@ final class Ui {
         if (containsAny(message, "失败", "异常")) {
             return STATE_ERROR;
         }
-        if (containsAny(message, "未连接", "已断开")) {
+        if (containsAny(message, "未连接", "已断开", "等待手机连接")) {
             return STATE_IDLE;
         }
         if (containsAny(message, "已连接", "工作中")) {
             return STATE_OK;
         }
-        if (containsAny(message, "等待", "已检测到", "唤醒", "连接阶段")) {
+        if (containsAny(message, "等待", "已检测到", "唤醒", "连接阶段", "正在连接手机")) {
             return STATE_WAIT;
         }
         return current;

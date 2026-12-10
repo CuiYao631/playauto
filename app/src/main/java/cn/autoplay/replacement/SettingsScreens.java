@@ -43,6 +43,7 @@ final class SettingsScreens {
     private final MainActivity host;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private LinearLayout list;
+    private LinearLayout secondColumn;
     private LinearLayout group;
     private static final String[] STEERING_LABELS = {
             "上一曲 / 接听", "下一曲 / 挂断", "播放 / 暂停", "Siri", "主页", "返回"
@@ -66,6 +67,8 @@ final class SettingsScreens {
     private TextView dashboardStatus;
     private TextView boxBluetoothName;
     private TextView boxWifiName;
+    private TextView boxModelValue;
+    private TextView boxVersionValue;
     private final java.util.ArrayDeque<String> steeringLogLines = new java.util.ArrayDeque<>();
     private final TextView[] steeringBindings = new TextView[STEERING_COMMANDS.length];
     private ImageView carLogoPreview;
@@ -116,11 +119,11 @@ final class SettingsScreens {
     // ---- pages ----
 
     View settingsPage() {
-        LinearLayout page = newPage("设置", "环境检测", host::showEnvironmentCheck, host::showMain, true);
+        LinearLayout page = newPage("设置", "环境检测", host::showEnvironmentCheck, host::showMain,
+                true, true);
         host.updateConnectionStatusViews();
 
         section("显示");
-        segmentedRow("图像比例", new String[]{"等比适应", "拉伸全屏"}, "video_scale_mode", 1, host::onAspectChanged);
         resolutionRow();
         int[] rates = VideoOptions.SELECTABLE_FRAME_RATES;
         String[] rateLabels = new String[rates.length];
@@ -159,7 +162,9 @@ final class SettingsScreens {
                 host::showSecondaryScreenDebugHelp);
         navigationRow("仪表导航调试", host::showNavigationLog);
 
+        useSecondColumn();
         section("个性化");
+        navigationRow("主页图片", host::showHomeImages);
         carLogoRow();
         segmentedRow("OEM按钮设置", new String[]{"软件", "主页"},
                 MainActivity.PREF_OEM_ICON_ACTION, MainActivity.OEM_ICON_ACTION_APP, null);
@@ -169,6 +174,128 @@ final class SettingsScreens {
         toggleRow("后台控制（媒体按键）", "background_control", false, value -> host.updateBackgroundControl());
 
         section("其他");
+        navigationRow("更多设置", host::showMore);
+        navigationRow("关于软件", host::showAbout);
+        navigationRow("关于盒子", host::showAboutBox);
+
+        return page;
+    }
+
+    View homeImagesPage() {
+        LinearLayout page = newPage("主页图片", null, null, host::showSettings);
+        for (HomeImageStore.Slot slot : HomeImageStore.Slot.values()) {
+            String detail = HomeImageStore.hasCustom(host, slot) ? "自定义图片" : "默认图片";
+            navigationRow(slot.label, detail, () -> host.showHomeImageOptions(slot));
+        }
+        return page;
+    }
+
+    View aboutPage() {
+        LinearLayout page = newPage("关于软件", null, null, host::showSettings);
+        LinearLayout identity = Ui.card(host);
+        identity.setOrientation(LinearLayout.HORIZONTAL);
+        identity.setGravity(Gravity.CENTER_VERTICAL);
+        identity.setPadding(dp(20), dp(20), dp(20), dp(20));
+
+        ImageView icon = new ImageView(host);
+        icon.setImageDrawable(host.getApplicationInfo().loadIcon(host.getPackageManager()));
+        icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams iconParams = new LinearLayout.LayoutParams(dp(64), dp(64));
+        iconParams.rightMargin = dp(16);
+        identity.addView(icon, iconParams);
+
+        LinearLayout copy = new LinearLayout(host);
+        copy.setOrientation(LinearLayout.VERTICAL);
+        copy.addView(Ui.text(host, "Apple Carplay", 24, Ui.TEXT, true));
+        TextView description = Ui.text(host, "支持 CarPlay 投屏、仪表导航和方控学习。",
+                14, Ui.TEXT_SECONDARY, false);
+        description.setPadding(0, dp(4), 0, 0);
+        copy.addView(description);
+        identity.addView(copy, grow());
+        LinearLayout.LayoutParams identityParams = new LinearLayout.LayoutParams(-1, -2);
+        identityParams.topMargin = dp(10);
+        list.addView(identity, identityParams);
+
+        section("软件信息");
+        LinearLayout version = baseRow(true);
+        version.addView(title("软件版本"), grow());
+        version.addView(Ui.text(host, host.appVersion(), 15, Ui.TEXT_SECONDARY, false));
+        version.setOnClickListener(view -> host.onVersionTapped());
+        addRow(version);
+        navigationRow("检查更新", host::showUpdateCheck);
+
+        section("特别鸣谢");
+        LinearLayout contributor = baseRow(false);
+        ImageView avatar = new ImageView(host);
+        int avatarId = host.getResources().getIdentifier("credits_yi_avatar", "drawable", host.getPackageName());
+        avatar.setImageResource(avatarId);
+        avatar.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        avatar.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        avatar.setBackground(Ui.rounded(Ui.ACCENT_SOFT, dp(10)));
+        if (android.os.Build.VERSION.SDK_INT >= 21) avatar.setClipToOutline(true);
+        LinearLayout.LayoutParams avatarParams = new LinearLayout.LayoutParams(dp(44), dp(44));
+        avatarParams.rightMargin = dp(12);
+        contributor.addView(avatar, avatarParams);
+        contributor.addView(Ui.text(host, "藝", 17, Ui.TEXT, true), grow());
+        contributor.addView(Ui.text(host, "车友", 14, Ui.TEXT_SECONDARY, false));
+        addRow(contributor);
+
+        LinearLayout thanks = new LinearLayout(host);
+        thanks.setOrientation(LinearLayout.VERTICAL);
+        thanks.setPadding(dp(16), dp(12), dp(16), dp(12));
+        thanks.addView(Ui.text(host, "实车测试与反馈", 16, Ui.TEXT, true));
+        TextView thanksDetail = Ui.text(host, "感谢参与实车测试、提供导航和诊断日志、反馈使用问题的用户。",
+                14, Ui.TEXT_SECONDARY, false);
+        thanksDetail.setPadding(0, dp(4), 0, 0);
+        thanks.addView(thanksDetail);
+        addRow(thanks);
+        infoRow("OpenH264", "视频软解码");
+        return page;
+    }
+
+    View aboutBoxPage() {
+        LinearLayout page = newPage("关于盒子", null, null, host::showSettings, false, true);
+        page.setFocusableInTouchMode(true);
+        page.requestFocus();
+
+        section("盒子信息");
+        boxModelValue = Ui.text(host, "", 15, Ui.TEXT_SECONDARY, false);
+        boxVersionValue = Ui.text(host, "", 15, Ui.TEXT_SECONDARY, false);
+        infoRow("盒子型号", boxModelValue);
+        infoRow("盒子版本", boxVersionValue);
+        updateBoxFirmwareInfo();
+
+        section("盒子配置（部分设置需重连手机）");
+        boxBluetoothName = boxNameRow("蓝牙名称", true);
+        boxWifiName = boxNameRow("Wi-Fi 名称", false);
+        segmentedRow("Wi-Fi 频段", new String[]{"2.4 GHz", "5 GHz"}, "wifi_band", 1, host::onBoxSettingsChanged);
+        segmentedRow("Dock 栏位置", new String[]{"默认", "底部", "驾驶侧"},
+                "dock_position", 0, host::onBoxSettingsChanged);
+        toggleRow("升级成功后重启盒子", "reboot_after_upgrade", true,
+                value -> host.onBoxSettingsChanged(), host::showRebootAfterUpgradeHelp);
+        navigationRow("立即重启盒子", host::onRebootBoxTapped);
+
+        useSecondColumn();
+        section("连接管理");
+        navigationRow("断开当前连接的手机", host::onManualDisconnectTapped);
+        navigationRow("指定回连手机", host::showAutoConnectDevicePicker);
+        navigationRow("删除已配对手机", host::showPairedDeviceRemoval);
+
+        return page;
+    }
+
+    View morePage() {
+        LinearLayout page = newPage("更多设置", null, null, host::showSettings, false, true);
+        LinearLayout primaryColumn = list;
+
+        section("显示");
+        segmentedRow("应用全屏", new String[]{"开", "关"}, "fullscreen", 0, host::onFullscreenChanged);
+        toggleRow("保持屏幕常亮", "keep_screen_on", true, host::onKeepScreenOnChanged);
+        toggleRow("隐藏系统导航栏", "hide_navigation", false, value -> host.onNavigationBarChanged());
+        segmentedRow("字体大小", new String[]{"标准", "大", "更大"}, "font_size", 0, host::refreshUiLayout);
+
+        section("系统权限与启动");
         LinearLayout overlayRow = baseRow(true);
         overlayRow.addView(title("显示在其他应用上层"), grow());
         overlayPermissionStatus = Ui.text(host, "", 14, Ui.ACCENT, false);
@@ -177,26 +304,10 @@ final class SettingsScreens {
         overlayRow.setOnClickListener(view -> host.openOverlayPermission());
         addRow(overlayRow);
         updateOverlayPermissionStatus();
-        toggleRow("开启自动启动", BootStartReceiver.PREFERENCE, false,
+        toggleRow("开机自动启动", BootStartReceiver.PREFERENCE, false,
                 host::onBootAutoStartChanged, host::showBootAutoStartHelp);
-        navigationRow("更多设置", host::showMore);
-        infoRow("软件版本", host.appVersion()).setOnClickListener(view -> host.onVersionTapped());
-        navigationRow("检查更新", host::showUpdateCheck);
-        String boxVersion = host.boxVersion();
-        infoRow("盒子版本", boxVersion == null ? "未连接" : boxVersion);
 
-        return page;
-    }
-
-    View morePage() {
-        LinearLayout page = newPage("更多设置", null, null, host::showSettings);
-
-        section("显示");
-        segmentedRow("应用全屏", new String[]{"开", "关"}, "fullscreen", 0, host::onFullscreenChanged);
-        toggleRow("保持屏幕常亮", "keep_screen_on", true, host::onKeepScreenOnChanged);
-        toggleRow("隐藏系统导航栏", "hide_navigation", false, value -> host.onNavigationBarChanged());
-        segmentedRow("字体大小", new String[]{"标准", "大", "更大"}, "font_size", 0, host::refreshTheme);
-
+        useSecondColumn();
         section("交互与音频");
         toggleRow("后台连接", ConnectionService.PREFERENCE, true,
                 host::onBackgroundConnectionChanged, host::showBackgroundConnectionHelp);
@@ -216,25 +327,13 @@ final class SettingsScreens {
         sliderRow("导航/提示音期间媒体音量", 100, "navigation_media_gain", 100, "%",
                 host::onNavigationGainChanged);
 
+        list = primaryColumn;
         section("调试");
         toggleRow("盒子指令日志窗口", BoxLogOverlay.PREF_ENABLED, false,
                 host::onBoxLogOverlayChanged, host::showBoxLogOverlayHelp);
         navigationRow("清空盒子指令日志", host::clearBoxCommandLog);
         navigationRow("导出诊断日志", host::exportDiagnosticLog);
         navigationRow("导出导航日志", host::exportNavigationLog);
-
-        section("盒子配置（部分设置需重连手机）");
-        boxBluetoothName = boxNameRow("蓝牙名称", true);
-        boxWifiName = boxNameRow("Wifi名称", false);
-        segmentedRow("Wifi频段", new String[]{"2.4 GHz", "5 GHz"}, "wifi_band", 1, host::onBoxSettingsChanged);
-        segmentedRow("Dock栏位置", new String[]{"默认", "底部", "驾驶侧"},
-                "dock_position", 0, host::onBoxSettingsChanged);
-        toggleRow("升级成功后重启盒子", "reboot_after_upgrade", true,
-                value -> host.onBoxSettingsChanged(), host::showRebootAfterUpgradeHelp);
-        navigationRow("立即重启盒子", host::onRebootBoxTapped);
-        navigationRow("断开当前连接的手机", host::onManualDisconnectTapped);
-        navigationRow("指定回连手机", host::showAutoConnectDevicePicker);
-        navigationRow("删除已配对手机", host::showPairedDeviceRemoval);
 
         if (host.advancedFeaturesUnlocked()) {
             section("高级功能");
@@ -260,6 +359,7 @@ final class SettingsScreens {
         section("Root 授权状态");
         LinearLayout rootCard = Ui.card(host);
         advancedRootStatus = Ui.text(host, "", 14, Ui.TEXT, false);
+        rootCard.setPadding(dp(14), dp(12), dp(14), dp(12));
         rootCard.addView(advancedRootStatus);
         list.addView(rootCard);
         section("高权限操作");
@@ -279,6 +379,7 @@ final class SettingsScreens {
         LinearLayout usbCard = Ui.card(host);
         advancedUsbStatus = Ui.text(host, "", 13, Ui.TEXT, false);
         advancedUsbStatus.setTextIsSelectable(true);
+        usbCard.setPadding(dp(14), dp(12), dp(14), dp(12));
         usbCard.addView(advancedUsbStatus);
         list.addView(usbCard);
         TextView help = Ui.text(host, "进入本页不会自动请求 Root。Root 状态仅代表本次应用运行期间"
@@ -361,14 +462,8 @@ final class SettingsScreens {
 
     View navigationPage() {
         LinearLayout page = newPage("仪表导航", "导出", host::exportNavigationLog, host::showSettings);
-        TextView help = Ui.text(host, "上半部分接收并记录盒子上报的导航 JSON（来自盒子，只做记录）；"
-                + "中间「导航对照日志」在导航开始时自动记录盒子原始 JSON 与实际发往仪表的报文；"
-                + "下半部分「仪表手动测试」用于把导航投到原车仪表，三者互相独立。"
-                + "请连接手机并开始导航；是否上报取决于盒子固件和导航应用。"
-                + "连接初始化时发送原版 DashboardInfo=7 配置，日志记录收到的导航 JSON 和导航开始/结束消息；"
-                + "配置发送失败请查看错误日志，发送成功不代表盒子已确认。更新后请拔插盒子并重新连接手机。"
-                + "导航 JSON 保留最近 50 条、对照日志保留最近 200 条，均最新在前，服务销毁后清空。"
-                + "数据可能包含道路名、目的地等位置隐私，请谨慎分享。",
+        TextView help = Ui.text(host, "开始连接手机后自动将连接状态、导航数据和仪表报文保存为日志文件。"
+                + "点右上角「导出」，可保存 TXT 到文件或 U 盘，也可直接上传日志。",
                 13, Ui.TEXT_SECONDARY, false);
         help.setPadding(dp(8), dp(16), dp(8), dp(12));
         list.addView(help);
@@ -376,6 +471,7 @@ final class SettingsScreens {
         dashboardStatus.setTypeface(android.graphics.Typeface.MONOSPACE);
         dashboardStatus.setTextIsSelectable(true);
         LinearLayout statusCard = Ui.card(host);
+        statusCard.setPadding(dp(14), dp(12), dp(14), dp(12));
         statusCard.addView(dashboardStatus);
         list.addView(statusCard);
         navigationLog = Ui.text(host, "", 13, Ui.TEXT, false);
@@ -383,18 +479,16 @@ final class SettingsScreens {
         navigationLog.setTextIsSelectable(true);
         navigationLog.setPadding(dp(12), dp(12), dp(12), dp(12));
         ScrollView logScroll = new ScrollView(host);
+        logScroll.setBackground(Ui.outlined(host, Ui.BACKGROUND, 12, Ui.DIVIDER));
         logScroll.addView(navigationLog);
-        list.addView(logScroll, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(240)));
+        LinearLayout.LayoutParams logParams = new LinearLayout.LayoutParams(-1, dp(240));
+        logParams.topMargin = dp(8);
+        list.addView(logScroll, logParams);
         updateNavigationLog();
 
         section("导航对照日志（盒子 JSON ↔ 仪表报文）");
         TextView captureHelp = Ui.text(host,
-                "检测到导航开始后自动记录：每一拍同时显示盒子原始导航 JSON、解析出的转向，"
-                        + "以及实际发往仪表的 ①②③④ 报文。对照自车仪表上的箭头与这里「② 图标=…」"
-                        + "是否一致，即可判断是盒子数据问题还是映射问题。保留最近 200 条，最新在前。\n\n"
-                        + "点右上角「导出」把两份日志写成 txt：可经系统分享面板发出，"
-                        + "文件同时保存在应用私有目录 logs/ 下（USB 连电脑即可拷走）。",
+                "页面显示最近收到的导航 JSON 和仪表报文，最新在前。导出的 TXT 按时间顺序包含已保存的日志。",
                 13, Ui.TEXT_SECONDARY, false);
         captureHelp.setPadding(dp(8), dp(4), dp(8), dp(12));
         list.addView(captureHelp);
@@ -403,11 +497,12 @@ final class SettingsScreens {
         navCaptureLog.setTextIsSelectable(true);
         navCaptureLog.setPadding(dp(12), dp(12), dp(12), dp(12));
         ScrollView captureScroll = new ScrollView(host);
+        captureScroll.setBackground(Ui.outlined(host, Ui.BACKGROUND, 12, Ui.DIVIDER));
         captureScroll.addView(navCaptureLog);
         list.addView(captureScroll, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(320)));
 
-        Button clearLogs = Ui.button(host, "清空两份日志", false);
+        Button clearLogs = Ui.button(host, "清空页面日志", false);
         clearLogs.setOnClickListener(view -> {
             // 两份一起清，否则用户会疑惑「清空了怎么还有内容」
             host.clearNavigationLog();
@@ -772,7 +867,7 @@ final class SettingsScreens {
                     && (!mcuRequired || mcuResult.ok);
             holder.showResult(allOk);
             summaryTitle.setText(allOk ? "检测完成" : "存在问题");
-            summaryTitle.setTextColor(allOk ? Ui.ACCENT : Ui.WARNING);
+            summaryTitle.setTextColor(allOk ? Ui.SUCCESS : Ui.WARNING);
         }, 700);
         return page;
     }
@@ -780,11 +875,11 @@ final class SettingsScreens {
     // ---- scaffolding ----
 
     private LinearLayout newPage(String title, String rightText, Runnable rightAction, Runnable back) {
-        return newPage(title, rightText, rightAction, back, false);
+        return newPage(title, rightText, rightAction, back, false, false);
     }
 
     private LinearLayout newPage(String title, String rightText, Runnable rightAction, Runnable back,
-            boolean showConnectionIcons) {
+            boolean showConnectionIcons, boolean allowTwoColumns) {
         voiceStatusRefreshers.clear();
         overlayPermissionStatus = null;
         cancelSteeringLearning();
@@ -799,76 +894,102 @@ final class SettingsScreens {
         clusterNaviStateLabel = null;
         clusterNaviDistance = null;
         boxBluetoothName = boxWifiName = null;
+        boxModelValue = boxVersionValue = null;
         java.util.Arrays.fill(steeringBindings, null);
-        bluetoothStatusIcon = wifiStatusIcon = null;
         bluetoothStatusIcon = wifiStatusIcon = null;
         LinearLayout page = new LinearLayout(host);
         page.setOrientation(LinearLayout.VERTICAL);
         page.setBackground(Ui.pageBackground());
         if (android.os.Build.VERSION.SDK_INT >= 21) page.setOnApplyWindowInsetsListener((view, insets) -> {
-            view.setPadding(0, insets.getSystemWindowInsetTop(), 0, insets.getSystemWindowInsetBottom());
+            view.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
+                    insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
             return insets;
         });
 
         LinearLayout bar = new LinearLayout(host);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(dp(16), dp(12), dp(16), dp(8));
+        bar.setPadding(dp(24), dp(10), dp(24), dp(10));
 
         View backButton = new Widgets.LinkIcon(host, Widgets.LinkIcon.BACK);
         backButton.setContentDescription("返回");
-        backButton.setBackground(Ui.ripple(
-                Ui.ACCENT_SOFT, null,
-                Ui.oval(android.graphics.Color.WHITE, dp(48))));
+        Ui.surfaceButton(backButton);
+        backButton.setFocusable(true);
         if (android.os.Build.VERSION.SDK_INT >= 26) {
             backButton.setTooltipText("返回");
         }
         backButton.setOnClickListener(view -> back.run());
         bar.addView(backButton, new LinearLayout.LayoutParams(dp(48), dp(48)));
 
-        TextView titleView = Ui.text(host, title, 24, Ui.TEXT, true);
-        titleView.setPadding(dp(8), 0, 0, 0);
+        TextView titleView = Ui.text(host, title, 26, Ui.TEXT, true);
+        titleView.setPadding(dp(16), 0, dp(8), 0);
         bar.addView(titleView, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
 
-        if (showConnectionIcons) {
+        if (showConnectionIcons && host.getResources().getConfiguration().screenWidthDp >= 420) {
             bluetoothStatusIcon = new Widgets.LinkIcon(host, Widgets.LinkIcon.BLUETOOTH);
-            bar.addView(bluetoothStatusIcon, new LinearLayout.LayoutParams(dp(40), dp(40)));
+            bar.addView(bluetoothStatusIcon, new LinearLayout.LayoutParams(dp(48), dp(48)));
             wifiStatusIcon = new Widgets.LinkIcon(host, Widgets.LinkIcon.WIFI);
             wifiStatusIcon.setOnClickListener(view -> host.showConnectionDetails());
-            LinearLayout.LayoutParams wifiParams = new LinearLayout.LayoutParams(dp(40), dp(40));
+            wifiStatusIcon.setFocusable(true);
+            LinearLayout.LayoutParams wifiParams = new LinearLayout.LayoutParams(dp(48), dp(48));
             wifiParams.rightMargin = dp(8);
             bar.addView(wifiStatusIcon, wifiParams);
         }
         if (rightText != null) {
-            TextView action = Ui.text(host, rightText, 14, Ui.ACCENT, true);
-            action.setGravity(Gravity.CENTER);
-            action.setPadding(dp(14), dp(9), dp(14), dp(9));
-            action.setBackground(Ui.rounded(Ui.ACCENT_SOFT, dp(18)));
+            Button action = Ui.button(host, rightText, false);
             action.setOnClickListener(view -> rightAction.run());
             bar.addView(action);
         }
-        page.addView(bar);
+        android.content.res.Configuration configuration = host.getResources().getConfiguration();
+        boolean landscape = configuration.orientation
+                == android.content.res.Configuration.ORIENTATION_LANDSCAPE;
+        boolean wide = landscape && configuration.screenWidthDp >= 1120;
+        boolean twoColumns = wide && allowTwoColumns;
+        int paneWidth = landscape
+                ? Math.min(dp(configuration.screenWidthDp), dp(twoColumns ? 1520 : wide ? 1080 : 840))
+                : FrameLayout.LayoutParams.MATCH_PARENT;
+        FrameLayout toolbar = new FrameLayout(host);
+        toolbar.setBackgroundColor(Ui.BG_TOP);
+        toolbar.addView(bar, new FrameLayout.LayoutParams(
+                paneWidth, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL));
+        page.addView(toolbar);
+        View rule = new View(host);
+        rule.setBackgroundColor(Ui.DIVIDER);
+        page.addView(rule, new LinearLayout.LayoutParams(-1, Math.max(1, dp(1))));
 
         ScrollView scroll = new ScrollView(host);
-        scroll.setVerticalScrollBarEnabled(false);
+        scroll.setScrollbarFadingEnabled(true);
         scroll.setFillViewport(true);
+        LinearLayout columns = new LinearLayout(host);
+        columns.setOrientation(LinearLayout.HORIZONTAL);
+        columns.setPadding(dp(24), dp(8), dp(24), dp(24));
         list = new LinearLayout(host);
         list.setOrientation(LinearLayout.VERTICAL);
-        list.setPadding(dp(16), 0, dp(16), dp(24));
+        columns.addView(list, new LinearLayout.LayoutParams(0, -2, 1));
+        secondColumn = null;
+        if (twoColumns) {
+            secondColumn = new LinearLayout(host);
+            secondColumn.setOrientation(LinearLayout.VERTICAL);
+            LinearLayout.LayoutParams right = new LinearLayout.LayoutParams(0, -2, 1);
+            right.leftMargin = dp(24);
+            columns.addView(secondColumn, right);
+        }
         FrameLayout content = new FrameLayout(host);
-        int listWidth = host.getResources().getConfiguration().orientation
-                == android.content.res.Configuration.ORIENTATION_LANDSCAPE
-                ? Math.min(host.getResources().getDisplayMetrics().widthPixels, dp(840))
-                : FrameLayout.LayoutParams.MATCH_PARENT;
         FrameLayout.LayoutParams listParams = new FrameLayout.LayoutParams(
-                listWidth, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-        content.addView(list, listParams);
+                paneWidth, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        content.addView(columns, listParams);
         scroll.addView(content, new ScrollView.LayoutParams(
                 ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.WRAP_CONTENT));
         page.addView(scroll, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
         group = null;
         return page;
+    }
+
+    private void useSecondColumn() {
+        if (secondColumn == null) return;
+        list = secondColumn;
+        group = null;
     }
 
     void updateOverlayPermissionStatus() {
@@ -878,17 +999,35 @@ final class SettingsScreens {
         overlayPermissionStatus.setTextColor(allowed ? Ui.ACCENT : Ui.TEXT_SECONDARY);
     }
 
+    void updateBoxFirmwareInfo() {
+        if (boxModelValue == null || boxVersionValue == null) return;
+        String version = host.boxVersion();
+        boolean hasVersion = version != null && !version.trim().isEmpty();
+        boxVersionValue.setText(hasVersion ? version : "未连接");
+        boxModelValue.setText(hasVersion ? BoxModel.fromFirmwareVersion(version).label : "—");
+    }
+
     private void section(String title) {
-        TextView label = Ui.text(host, title, 13, Ui.TEXT_SECONDARY, true);
-        label.setPadding(dp(8), dp(20), 0, dp(8));
-        list.addView(label);
-        group = Ui.card(host);
-        list.addView(group, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        LinearLayout heading = new LinearLayout(host);
+        heading.setGravity(Gravity.CENTER_VERTICAL);
+        heading.setPadding(dp(4), dp(17), 0, dp(10));
+        View accent = new View(host);
+        accent.setBackground(Ui.rounded(Ui.ACCENT, dp(2)));
+        LinearLayout.LayoutParams accentParams = new LinearLayout.LayoutParams(dp(3), dp(14));
+        accentParams.rightMargin = dp(9);
+        heading.addView(accent, accentParams);
+        TextView label = Ui.text(host, title, 15, Ui.TEXT, true);
+        if (android.os.Build.VERSION.SDK_INT >= 28) label.setAccessibilityHeading(true);
+        heading.addView(label);
+        list.addView(heading);
+        group = null;
     }
 
     private void addRow(View row) {
-        if (group.getChildCount() > 0) {
+        if (group == null) {
+            group = Ui.card(host);
+            list.addView(group, new LinearLayout.LayoutParams(-1, -2));
+        } else {
             group.addView(Ui.divider(host));
         }
         group.addView(row, new LinearLayout.LayoutParams(
@@ -899,8 +1038,8 @@ final class SettingsScreens {
         LinearLayout row = new LinearLayout(host);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setMinimumHeight(dp(54));
-        row.setPadding(dp(16), dp(8), dp(16), dp(8));
+        row.setMinimumHeight(dp(56));
+        row.setPadding(dp(18), dp(6), dp(18), dp(6));
         if (clickable) {
             Ui.pressable(row);
         }
@@ -917,11 +1056,33 @@ final class SettingsScreens {
 
     // ---- rows ----
 
-    private void segmentedRow(String title, String[] options, String key, int defaultIndex, Runnable onChange) {
+    private void segmentedRow(String title, String[] options, String key, int defaultIndex,
+            Runnable onChange) {
+        int selected = clamp(prefs().getInt(key, defaultIndex), options.length);
+        addSegmentedRow(title, options, selected, index -> prefs().edit().putInt(key, index).apply(),
+                onChange);
+    }
+
+    private void segmentedValueRow(String title, String[] options, String key, int[] values,
+            int defaultIndex, Runnable onChange) {
+        if (options.length != values.length) {
+            throw new IllegalArgumentException("options and values must match: " + title);
+        }
+        int selected = selectedValueIndex(values, prefs().getInt(key, values[defaultIndex]),
+                defaultIndex);
+        addSegmentedRow(title, options, selected,
+                index -> prefs().edit().putInt(key, values[index]).apply(), onChange);
+    }
+
+    private void addSegmentedRow(String title, String[] options, int selected,
+            MainActivity.IntListener selection, Runnable onChange) {
         LinearLayout row = baseRow(false);
-        boolean stacked = options.length > 3;
+        boolean stacked = options.length > 3
+                || host.getResources().getConfiguration().screenWidthDp < 420
+                || prefs().getInt("font_size", 0) > 0;
         if (stacked) {
             row.setOrientation(LinearLayout.VERTICAL);
+            row.setGravity(Gravity.START);
             row.addView(title(title));
         } else {
             row.addView(title(title), grow());
@@ -930,23 +1091,26 @@ final class SettingsScreens {
         LinearLayout control = new LinearLayout(host);
         control.setOrientation(LinearLayout.HORIZONTAL);
         control.setPadding(dp(3), dp(3), dp(3), dp(3));
-        control.setBackground(Ui.rounded(Ui.DIVIDER, dp(12)));
-        int selected = clamp(prefs().getInt(key, defaultIndex), options.length);
+        control.setBackground(Ui.outlined(host, Ui.BACKGROUND, 12, Ui.DIVIDER));
         TextView[] segments = new TextView[options.length];
         for (int i = 0; i < options.length; i++) {
             final int index = i;
-            segments[i] = Ui.text(host, options[i], 14, Ui.TEXT_SECONDARY, false);
-            segments[i].setGravity(Gravity.CENTER);
-            segments[i].setPadding(dp(stacked ? 6 : 12), dp(7), dp(stacked ? 6 : 12), dp(7));
-            segments[i].setOnClickListener(view -> {
-                prefs().edit().putInt(key, index).apply();
+            TextView segment = Ui.text(host, options[i], 14, Ui.TEXT_SECONDARY, false);
+            segments[i] = segment;
+            segment.setGravity(Gravity.CENTER);
+            segment.setMinHeight(dp(44));
+            segment.setPadding(dp(stacked ? 4 : 10), dp(6), dp(stacked ? 4 : 10), dp(6));
+            segment.setOnClickListener(view -> {
+                selection.onChanged(index);
                 paintSegments(segments, index);
-                if (onChange != null) {
-                    onChange.run();
-                }
+                if (onChange != null) onChange.run();
             });
-            if (stacked) control.addView(segments[i], new LinearLayout.LayoutParams(0, -2, 1));
-            else control.addView(segments[i]);
+            segment.setFocusable(true);
+            if (stacked) {
+                control.addView(segment, new LinearLayout.LayoutParams(0, -2, 1));
+            } else {
+                control.addView(segment);
+            }
         }
         paintSegments(segments, selected);
         if (stacked) {
@@ -965,61 +1129,10 @@ final class SettingsScreens {
             segments[i].setSelected(on);
             segments[i].setTextColor(on ? Ui.ON_ACCENT : Ui.TEXT_SECONDARY);
             segments[i].setTypeface(on ? android.graphics.Typeface.DEFAULT_BOLD : android.graphics.Typeface.DEFAULT);
-            segments[i].setBackground(on ? Ui.rounded(Ui.ACCENT, dp(9)) : null);
+            segments[i].setBackground(Ui.ripple(Ui.RIPPLE,
+                    Ui.rounded(on ? Ui.ACCENT : android.graphics.Color.TRANSPARENT, dp(9)),
+                    Ui.rounded(android.graphics.Color.WHITE, dp(9))));
         }
-    }
-
-    /**
-     * 分段控件，但把 {@code values[index]} 写入偏好而不是下标。
-     *
-     * <p>用于「夜间模式」这类语义值不能等于下标的配置：偏好沿用 2 / 3，
-     * 只暴露「跟随手机」「大灯联动」两项。历史值 0 / 1 会被收敛到 2（跟随手机）。
-     */
-    private void segmentedValueRow(String title, String[] options, String key, int[] values,
-            int defaultIndex, Runnable onChange) {
-        if (options.length != values.length) {
-            throw new IllegalArgumentException("options and values must match: " + title);
-        }
-        LinearLayout row = baseRow(false);
-        boolean stacked = options.length > 3;
-        if (stacked) {
-            row.setOrientation(LinearLayout.VERTICAL);
-            row.addView(title(title));
-        } else {
-            row.addView(title(title), grow());
-        }
-
-        LinearLayout control = new LinearLayout(host);
-        control.setOrientation(LinearLayout.HORIZONTAL);
-        control.setPadding(dp(3), dp(3), dp(3), dp(3));
-        control.setBackground(Ui.rounded(Ui.DIVIDER, dp(12)));
-        int selected = selectedValueIndex(values, prefs().getInt(key, values[defaultIndex]),
-                defaultIndex);
-        TextView[] segments = new TextView[options.length];
-        for (int i = 0; i < options.length; i++) {
-            final int index = i;
-            segments[i] = Ui.text(host, options[i], 14, Ui.TEXT_SECONDARY, false);
-            segments[i].setGravity(Gravity.CENTER);
-            segments[i].setPadding(dp(stacked ? 6 : 12), dp(7), dp(stacked ? 6 : 12), dp(7));
-            segments[i].setOnClickListener(view -> {
-                prefs().edit().putInt(key, values[index]).apply();
-                paintSegments(segments, index);
-                if (onChange != null) {
-                    onChange.run();
-                }
-            });
-            if (stacked) control.addView(segments[i], new LinearLayout.LayoutParams(0, -2, 1));
-            else control.addView(segments[i]);
-        }
-        paintSegments(segments, selected);
-        if (stacked) {
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
-            params.topMargin = dp(8);
-            row.addView(control, params);
-        } else {
-            row.addView(control);
-        }
-        addRow(row);
     }
 
     /**
@@ -1114,7 +1227,7 @@ final class SettingsScreens {
         input.setText(prefs().getString(key, ""));
         input.setHint("名称最多 15 个 UTF-8 字节");
         AlertDialog dialog = new AlertDialog.Builder(host)
-                .setTitle(bluetooth ? "盒子蓝牙名称" : "盒子 Wifi 名称")
+                .setTitle(bluetooth ? "盒子蓝牙名称" : "盒子 Wi-Fi 名称")
                 .setView(input).setPositiveButton("保存", null).setNegativeButton("取消", null).create();
         dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
             String name = input.getText().toString().trim();
@@ -1589,17 +1702,25 @@ final class SettingsScreens {
     }
 
     private void navigationRow(String title, Runnable action) {
+        navigationRow(title, null, action);
+    }
+
+    private void navigationRow(String title, String detail, Runnable action) {
         LinearLayout row = baseRow(true);
         row.addView(title(title), grow());
+        if (detail != null) row.addView(Ui.text(host, detail, 14, Ui.TEXT_SECONDARY, false));
         row.addView(chevron());
         row.setOnClickListener(view -> action.run());
         addRow(row);
     }
 
     private LinearLayout infoRow(String title, String value) {
+        return infoRow(title, Ui.text(host, value, 15, Ui.TEXT_SECONDARY, false));
+    }
+
+    private LinearLayout infoRow(String title, TextView valueView) {
         LinearLayout row = baseRow(false);
         row.addView(title(title), grow());
-        TextView valueView = Ui.text(host, value, 15, Ui.TEXT_SECONDARY, false);
         valueView.setGravity(Gravity.END);
         row.addView(valueView);
         addRow(row);
@@ -1630,7 +1751,7 @@ final class SettingsScreens {
             LinearLayout label = new LinearLayout(host);
             label.setOrientation(LinearLayout.HORIZONTAL);
             label.setGravity(Gravity.CENTER_VERTICAL);
-            label.addView(title(title));
+            label.addView(title(title), grow());
 
             FrameLayout helpButton = new FrameLayout(host);
             helpButton.setContentDescription(BootStartReceiver.PREFERENCE.equals(key)
@@ -1647,10 +1768,11 @@ final class SettingsScreens {
             icon.setBackground(circle);
             helpButton.addView(icon, new FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER));
             helpButton.setOnClickListener(view -> help.run());
-            label.addView(helpButton, new LinearLayout.LayoutParams(dp(40), dp(40)));
+            label.addView(helpButton, new LinearLayout.LayoutParams(dp(48), dp(48)));
             row.addView(label, grow());
         }
         Switch toggle = new Switch(host);
+        toggle.setContentDescription(title);
         toggle.setChecked(prefs().getBoolean(key, defaultValue));
         toggle.setOnCheckedChangeListener((button, checked) -> {
             prefs().edit().putBoolean(key, checked).apply();
@@ -1760,7 +1882,7 @@ final class SettingsScreens {
             spinner.setVisibility(View.GONE);
             view.setBackground(Ui.rounded(ok ? Ui.ACCENT_SOFT : Ui.DIVIDER, dp(32)));
             mark.setText(ok ? "✓" : "!");
-            mark.setTextColor(ok ? Ui.ACCENT : Ui.WARNING);
+            mark.setTextColor(ok ? Ui.SUCCESS : Ui.WARNING);
             mark.setVisibility(View.VISIBLE);
         }
     }
@@ -1776,7 +1898,7 @@ final class SettingsScreens {
 
         void show(CheckResult result) {
             badge.setText(result.ok ? "✓" : "✗");
-            badge.setTextColor(result.ok ? Ui.ACCENT : Ui.WARNING);
+            badge.setTextColor(result.ok ? Ui.SUCCESS : Ui.WARNING);
             badge.setBackground(Ui.rounded(result.ok ? Ui.ACCENT_SOFT : Ui.DIVIDER, dp(16)));
             detail.setText(result.text);
         }

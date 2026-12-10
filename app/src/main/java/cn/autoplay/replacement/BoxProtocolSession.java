@@ -14,6 +14,8 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
@@ -54,6 +56,10 @@ public final class BoxProtocolSession implements AutoCloseable {
     // Same per-transfer limit as the original app; larger bulk writes fail on many hosts.
     private static final int USB_WRITE_CHUNK_SIZE = 16384;
     private static final int CMD_BLUETOOTH_PAIR_LIST = 18;
+    private static final int CMD_BLUETOOTH_ONLINE_LIST = 19;
+    private static final int CMD_BLUETOOTH_CONNECT_START = 35;
+    private static final int CMD_BLUETOOTH_CONNECTED = 36;
+    private static final int CMD_BLUETOOTH_DISCONNECT = 37;
     /**
      * 指定自动回连的蓝牙 MAC（17 字节 ASCII，形如 {@code AA:BB:CC:DD:EE:FF}）。
      *
@@ -90,6 +96,7 @@ public final class BoxProtocolSession implements AutoCloseable {
     private static final int MAX_HEARTBEAT_FAILURES = 3;
     // Short grace period so the box can reconnect a paired phone on its own first.
     private static final long AUTO_CONNECT_DELAY_MS = 2000L;
+    private static final long BLUETOOTH_ONLINE_QUERY_INTERVAL_MS = 6_000L;
     /**
      * 手机阶段转变时补发 {@code naviScreenInfo} 的最小间隔。
      *
@@ -172,6 +179,10 @@ public final class BoxProtocolSession implements AutoCloseable {
         void onStatus(String status);
 
         void onPhoneStatus(String status);
+        default void onPhoneNameChanged() { }
+        default void onPhoneDiscoveryChanged() { }
+        default void onPhoneConnectionStarted() { }
+        default void onPhoneDisconnected() { }
         void onVideoFrame(VideoFrame frame);
 
         /**
@@ -254,15 +265,22 @@ public final class BoxProtocolSession implements AutoCloseable {
     private volatile boolean bluetoothConnected;
     private volatile boolean wifiConnected;
     private volatile boolean phonePlugged;
+    private volatile String phoneName = "";
     private volatile boolean autoConnectEnabled = true;
     private volatile int nightModeSetting = -1;
     private volatile int micSourceSetting;
     private volatile boolean autoConnectRequested;
+    private final AtomicBoolean manualConnectPending = new AtomicBoolean();
     private volatile boolean protocolReady;
     private volatile boolean heartbeatStarted;
     private boolean boxSupportsAutoConnect;
     private int pairedDeviceCount;
     private volatile List<PairedDevice> pairedDevices = Collections.emptyList();
+    private volatile List<String> onlineBluetoothAddresses = Collections.emptyList();
+    private String bluetoothScanAddress = "";
+    private volatile boolean phoneDiscoveryVisible;
+    private volatile long nextBluetoothOnlineQueryAt;
+    private int lastOnlineBluetoothCount = -1;
     private int phoneType = -2;
     private int phonePhase = -1;
     private int microphoneDecodeType = -1;
@@ -697,7 +715,11 @@ public final class BoxProtocolSession implements AutoCloseable {
                 } else if (packet.command == CMD_PLUG_OUT) {
                     phoneWorking = false;
                     phonePhase = -1;
+                    phoneName = "";
+                    nextBluetoothOnlineQueryAt = 0;
+                    clearPhoneDiscovery();
                     publishPhoneStatus("手机已断开");
+                    if (listener != null) listener.onPhoneDisconnected();
                     autoConnectRequested = false;
                     phonePlugged = false;
                     callState = 0;
@@ -722,6 +744,13 @@ public final class BoxProtocolSession implements AutoCloseable {
                     handleCarPlayStatus(packet.payload);
                 } else if (packet.command == CMD_BLUETOOTH_PAIR_LIST) {
                     handleBluetoothPairList(packet.payload);
+                } else if (packet.command == CMD_BLUETOOTH_ONLINE_LIST) {
+                    handleBluetoothOnlineList(packet.payload);
+                } else if (packet.command == CMD_BLUETOOTH_CONNECT_START
+                        || packet.command == CMD_BLUETOOTH_CONNECTED) {
+                    handleBluetoothPeer(packet.command, packet.payload);
+                } else if (packet.command == CMD_BLUETOOTH_DISCONNECT) {
+                    clearPhoneDiscovery();
                 } else if (packet.command == CMD_UPDATE_PROGRESS) {
                     if (packet.payload.length >= 4) {
                         int percent = ByteBuffer.wrap(packet.payload)
@@ -908,6 +937,15 @@ public final class BoxProtocolSession implements AutoCloseable {
             int nul = text.indexOf('\0');
             if (nul >= 0) text = text.substring(0, nul);
             org.json.JSONObject json = new org.json.JSONObject(text);
+            Log.i(TAG, "CMD_BOX_INFO：" + text);
+            if (json.has("MDLinkType")) {
+                updatePhoneName(json);
+                // 手机链路报告通常单独发送，不能覆盖此前收到的盒子身份。
+                if (!json.has("uuid") && !json.has("MFD")
+                        && !json.has("productType") && !json.has("fileName")) {
+                    return;
+                }
+            }
 
             String uuid = json.optString("uuid", "");
             String manufacturer = json.optString("MFD", "");
@@ -929,7 +967,6 @@ public final class BoxProtocolSession implements AutoCloseable {
             // supportFeatures 决定盒子是否支持 naviScreen（副屏/仪表），
             // 缺了它就不会有 cmd 44 / 42-200，与配置无关，必须留证
             String features = json.optString("supportFeatures", "");
-            Log.i(TAG, "CMD_BOX_INFO：" + text);
             publish("盒子信息：uuid=" + uuid + "，厂商=" + manufacturer
                     + "，型号=" + productType + "，固件包=" + firmwareName
                     + (features.isEmpty() ? "" : "，特性=" + features));
@@ -939,6 +976,29 @@ public final class BoxProtocolSession implements AutoCloseable {
         } catch (org.json.JSONException exception) {
             Log.w("BoxProtocolSession", "CMD_BOX_INFO 解析失败", exception);
         }
+    }
+
+    private void updatePhoneName(org.json.JSONObject report) {
+        if (!report.has("btName")) return;
+        Object value = report.opt("btName");
+        String name = value instanceof String
+                ? ((String) value).replaceAll("\\p{Cntrl}+", " ").trim() : "";
+        if (!name.equals(phoneName)) {
+            phoneName = name;
+            if (phonePlugged && listener != null) listener.onPhoneNameChanged();
+        }
+    }
+
+    String connectedPhoneName() {
+        return phonePlugged ? phoneName : "";
+    }
+
+    boolean isPhoneWorking() {
+        return phonePlugged && phoneWorking;
+    }
+
+    boolean isProtocolReady() {
+        return protocolReady && !closed;
     }
 
     /**
@@ -1118,6 +1178,7 @@ public final class BoxProtocolSession implements AutoCloseable {
                     }
                     // 复用心跳节拍做仪表配置自检（写失败重试 / 导航中无数据补发）
                     tickDashboardConfig();
+                    queryBluetoothOnlineListIfDue();
                 }
             }
         }, "autoplay-box-heartbeat");
@@ -1228,6 +1289,10 @@ public final class BoxProtocolSession implements AutoCloseable {
         int phase = ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN).getInt();
         phonePhase = phase;
         Log.i(TAG, "CMD 3 手机阶段=" + phase);
+        if (listener != null && (phase == 3 || phase == 4 || phase == 5
+                || phase == 6 || phase == 8 || phase == 11)) {
+            listener.onPhoneConnectionStarted();
+        }
         switch (phase) {
             case 3:
                 phoneWorking = true;
@@ -1585,11 +1650,25 @@ public final class BoxProtocolSession implements AutoCloseable {
             boxSupportsAutoConnect = true;
             publish("车机盒支持自动连接");
             maybeAutoConnect();
+        } else if (subcommand == 1003 || subcommand == 1005) {
+            clearPhoneDiscovery();
+            if (!phonePlugged) {
+                publishPhoneStatus(subcommand == 1003 ? "正在连接手机" : "等待手机连接");
+            }
+        } else if (subcommand == 1006 && !phonePlugged) {
+            publishPhoneStatus("手机连接失败");
+        } else if (subcommand == 1004) {
+            if (!bluetoothScanAddress.isEmpty()) {
+                setOnlineBluetoothAddresses(Collections.singletonList(bluetoothScanAddress));
+            } else {
+                nextBluetoothOnlineQueryAt = 0;
+            }
         } else if (subcommand == 1007) {
             bluetoothConnected = true;
             publishLinkState();
             publishPhoneStatus("车机蓝牙已连接");
         } else if (subcommand == 1008) {
+            clearPhoneDiscovery();
             bluetoothConnected = false;
             publishLinkState();
             publishPhoneStatus("车机蓝牙已断开");
@@ -1603,6 +1682,85 @@ public final class BoxProtocolSession implements AutoCloseable {
             publishLinkState();
             publishPhoneStatus("车机 Wi-Fi 已断开");
         }
+    }
+
+    private void handleBluetoothPeer(int command, byte[] payload) {
+        bluetoothScanAddress = normalizeBluetoothAddress(new String(payload,
+                java.nio.charset.StandardCharsets.US_ASCII).trim());
+        // 开始尝试连接时的地址只用于关联后续搜索成功事件。
+        if (command == CMD_BLUETOOTH_CONNECTED && !bluetoothScanAddress.isEmpty()) {
+            setOnlineBluetoothAddresses(Collections.singletonList(bluetoothScanAddress));
+        }
+    }
+
+    void setPhoneDiscoveryVisible(boolean visible) {
+        if (visible && !phoneDiscoveryVisible) nextBluetoothOnlineQueryAt = 0;
+        phoneDiscoveryVisible = visible;
+    }
+
+    /** 在线列表用于刷新主页的命名连接按钮，查询本身不启动回连。 */
+    private void queryBluetoothOnlineListIfDue() {
+        if (!phoneDiscoveryVisible || closed || !protocolReady || phonePlugged || phoneWorking
+                || pairedDevices.isEmpty()) {
+            return;
+        }
+        long now = SystemClock.elapsedRealtime();
+        long nextQuery = nextBluetoothOnlineQueryAt;
+        if (now < nextQuery) return;
+        nextBluetoothOnlineQueryAt = now + BLUETOOTH_ONLINE_QUERY_INTERVAL_MS;
+        byte[] payload = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN)
+                .putInt(1013).array();
+        try {
+            writeFrame(ProtocolFrame.encode(CMD_CARPLAY, payload, cryptEnabled, nonce));
+            if (nextQuery == 0) Log.i(TAG, "已查询盒子在线设备列表（CMD 8 / 1013）");
+        } catch (IOException exception) {
+            Log.w(TAG, "查询盒子在线设备失败：" + exception.getMessage());
+        }
+    }
+
+    private void handleBluetoothOnlineList(byte[] payload) {
+        String list = new String(payload, java.nio.charset.StandardCharsets.US_ASCII).trim();
+        List<String> addresses = new ArrayList<>();
+        for (String item : list.split(",")) {
+            String address = normalizeBluetoothAddress(item.trim());
+            if (!address.isEmpty()) addresses.add(address);
+        }
+        if (addresses.size() != lastOnlineBluetoothCount) {
+            lastOnlineBluetoothCount = addresses.size();
+            Log.i(TAG, "盒子在线设备列表（CMD 19）：共 " + lastOnlineBluetoothCount + " 台");
+        }
+        setOnlineBluetoothAddresses(Collections.unmodifiableList(addresses));
+    }
+
+    private void clearPhoneDiscovery() {
+        bluetoothScanAddress = "";
+        setOnlineBluetoothAddresses(Collections.emptyList());
+    }
+
+    private void setOnlineBluetoothAddresses(List<String> addresses) {
+        if (!addresses.equals(onlineBluetoothAddresses)) {
+            onlineBluetoothAddresses = addresses;
+            if (listener != null) listener.onPhoneDiscoveryChanged();
+        }
+    }
+
+    private static String normalizeBluetoothAddress(String address) {
+        return isValidBluetoothMac(address)
+                ? address.toUpperCase(java.util.Locale.ROOT).replace('-', ':') : "";
+    }
+
+    PairedDevice discoveredPhone() {
+        if (closed || !protocolReady || phonePlugged || phoneWorking) return null;
+        List<PairedDevice> paired = pairedDevices;
+        for (String address : onlineBluetoothAddresses) {
+            for (PairedDevice device : paired) {
+                if (address.equals(normalizeBluetoothAddress(device.getMac()))
+                        && !device.getName().isEmpty()) {
+                    return device;
+                }
+            }
+        }
+        return null;
     }
 
     private void handleBluetoothPairList(byte[] payload) {
@@ -1688,8 +1846,7 @@ public final class BoxProtocolSession implements AutoCloseable {
             throw new IllegalArgumentException("蓝牙地址格式不正确：" + mac);
         }
         // 统一成盒子认识的大写 ':' 形式，避免用户用 '-' 输入时盒子无法匹配
-        String normalized = mac.toUpperCase(java.util.Locale.ROOT).replace('-', ':');
-        return normalized.getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        return normalizeBluetoothAddress(mac).getBytes(java.nio.charset.StandardCharsets.US_ASCII);
     }
 
     /**
@@ -1713,8 +1870,9 @@ public final class BoxProtocolSession implements AutoCloseable {
             return false;
         }
         try {
-            writeFrame(ProtocolFrame.encode(CMD_AUTO_CONN_BT_ADDR, payload, cryptEnabled, nonce));
-            publish("已请求盒子回连指定手机：" + mac.toUpperCase(java.util.Locale.ROOT));
+            sendAddressedConnectRequest(payload);
+            if (!phonePlugged) publishPhoneStatus("正在连接手机");
+            publishDiagnostic("已请求盒子回连指定手机：" + mac.toUpperCase(java.util.Locale.ROOT));
             autoConnectRequested = true;
             // 用户主动点名回连，解除手动断开留下的抑制窗口
             autoConnectSuppressedUntil = 0;
@@ -1822,6 +1980,66 @@ public final class BoxProtocolSession implements AutoCloseable {
         return sent;
     }
 
+    interface PhoneConnectResult {
+        void onResult(boolean sent);
+    }
+
+    boolean canRequestPhoneConnection() {
+        return protocolReady && !closed && !phonePlugged && !phoneWorking
+                && !manualConnectPending.get();
+    }
+
+    /** 连接主页按钮显示的那台手机。执行前再次确认搜索结果仍有效。 */
+    boolean requestPhoneConnection(PairedDevice target, PhoneConnectResult result) {
+        if (!isDiscoveredTarget(target) || !manualConnectPending.compareAndSet(false, true)) {
+            return false;
+        }
+        // 主动回连可提前结束「手动断开」造成的等待窗口。
+        autoConnectSuppressedUntil = 0;
+        try {
+            controlExecutor.execute(() -> {
+                boolean sent = false;
+                try {
+                    if (isDiscoveredTarget(target) && !autoConnectSuppressed()) {
+                        sendAddressedConnectRequest(createAutoConnectAddressPayload(target.getMac()));
+                        autoConnectRequested = true;
+                        sent = true;
+                        if (!phonePlugged) publishPhoneStatus("正在连接手机");
+                        publishDiagnostic("已手动请求盒子连接搜索到的手机（CMD 17）");
+                    }
+                } catch (IOException exception) {
+                    publishDiagnostic("手机连接指令未送达：" + exception.getMessage());
+                } finally {
+                    manualConnectPending.set(false);
+                    result.onResult(sent);
+                }
+            });
+            return true;
+        } catch (RejectedExecutionException exception) {
+            manualConnectPending.set(false);
+            return false;
+        }
+    }
+
+    private boolean isDiscoveredTarget(PairedDevice target) {
+        PairedDevice current = discoveredPhone();
+        return target != null && current != null && current.getMac().equals(target.getMac());
+    }
+
+    private void sendAddressedConnectRequest(byte[] payload) throws IOException {
+        if (listener != null) listener.onPhoneConnectionStarted();
+        writeFrame(ProtocolFrame.encode(CMD_AUTO_CONN_BT_ADDR, payload, cryptEnabled, nonce));
+    }
+
+    private void sendAutoConnectRequest() throws IOException {
+        byte[] payload = ByteBuffer.allocate(4)
+                .order(ByteOrder.LITTLE_ENDIAN)
+                .putInt(1002)
+                .array();
+        if (listener != null) listener.onPhoneConnectionStarted();
+        writeFrame(ProtocolFrame.encode(CMD_AUTO_CONNECT, payload, cryptEnabled, nonce));
+    }
+
     /** 当前是否处在「手动断开后的自动回连抑制窗口」内。 */
     private boolean autoConnectSuppressed() {
         return autoConnectSuppressedUntil > SystemClock.elapsedRealtime();
@@ -1830,7 +2048,7 @@ public final class BoxProtocolSession implements AutoCloseable {
     private void maybeAutoConnect() {
         if (!protocolReady || !boxSupportsAutoConnect || !autoConnectEnabled
                 || pairedDeviceCount <= 0 || phoneWorking || bluetoothConnected
-                || autoConnectRequested || autoConnectSuppressed() || closed) {
+                || autoConnectRequested || manualConnectPending.get() || autoConnectSuppressed() || closed) {
             return;
         }
         autoConnectRequested = true;
@@ -1843,15 +2061,11 @@ public final class BoxProtocolSession implements AutoCloseable {
                 return;
             }
             if (!closed && autoConnectEnabled && !phoneWorking && !bluetoothConnected
-                    && !autoConnectSuppressed()) {
+                    && !manualConnectPending.get() && !autoConnectSuppressed()) {
                 try {
-                    byte[] payload = ByteBuffer.allocate(4)
-                            .order(ByteOrder.LITTLE_ENDIAN)
-                            .putInt(1002)
-                            .array();
-                    writeFrame(ProtocolFrame.encode(
-                            CMD_AUTO_CONNECT, payload, cryptEnabled, nonce));
-                    publish("已在手机等待阶段请求盒子自动连接");
+                    sendAutoConnectRequest();
+                    if (!phonePlugged) publishPhoneStatus("正在连接手机");
+                    publishDiagnostic("已在手机等待阶段请求盒子自动连接");
                 } catch (IOException exception) {
                     publishDiagnostic("自动连接请求失败：" + exception.getMessage());
                     autoConnectRequested = false;
@@ -1900,7 +2114,10 @@ public final class BoxProtocolSession implements AutoCloseable {
             case 13: return "CMD_BOX_BLUETOOTH_NAME";
             case 14: return "CMD_BOX_WIFI_NAME";
             case CMD_BLUETOOTH_PAIR_LIST: return "CMD_BLUETOOTH_PAIR_LIST";
-            case 19: return "CMD_BLUETOOTH_ONLINE_LIST";
+            case CMD_BLUETOOTH_ONLINE_LIST: return "CMD_BLUETOOTH_ONLINE_LIST";
+            case CMD_BLUETOOTH_CONNECT_START: return "CMD_BLUETOOTH_CONNECT_START";
+            case CMD_BLUETOOTH_CONNECTED: return "CMD_BLUETOOTH_CONNECTED";
+            case CMD_BLUETOOTH_DISCONNECT: return "CMD_BLUETOOTH_DISCONNECT";
             case 22: return "CMD_CAMERA_INFO";
             case 24: return "CMD_HICAR_URL";
             case CMD_BOX_INFO: return "CMD_BOX_INFO";

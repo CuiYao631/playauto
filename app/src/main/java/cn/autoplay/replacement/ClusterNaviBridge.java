@@ -16,7 +16,7 @@ import java.util.List;
  *   <li><b>每次都先补 ①</b>：车机仪表可能刚上电/刚重启，错过最初那次 ① 就永远不显示。
  *       ① 是幂等的状态设置，重复发无副作用。</li>
  *   <li><b>节流</b>：盒子每约 0.5 s 一条增量包，逐包转发会在车总线上刷屏。
- *       这里限制到 {@link #MIN_INTERVAL_MS}，且内容没变就不发。</li>
+ *       这里限制到 {@link #MIN_INTERVAL_MS}，且内容没变就不发；进入或完成目的地引导时立即下发。</li>
  *   <li><b>②③ 成对</b>：规范 §4.1 明确只发 ② 仪表不会更新，所以
  *       {@link #onNavigationUpdate} 永远同时产出 ② 和 ③。</li>
  *   <li><b>④ 必须先发 {@code NAVIGATION_STOPPED}</b>：只发结束状态不会清图标。</li>
@@ -28,7 +28,7 @@ import java.util.List;
  * <p>本类不依赖 Android API，便于在 {@code ProtocolFrameSelfTest} 里直接跑。
  */
 final class ClusterNaviBridge {
-    /** 两次下发的最大频率：1 秒 1 次。 */
+    /** 常规下发的最短间隔。 */
     static final long MIN_INTERVAL_MS = 1000L;
 
     private final ClusterNavi navi;
@@ -70,20 +70,24 @@ final class ClusterNaviBridge {
      * @param now 当前时间（毫秒），测试可注入
      * @return 待发送的消息；无需发送时为空列表
      */
-    List<ClusterNavi.Message> onNavigationUpdate(NavigationText text, long now) {
-        if (text == null || !text.hasContent()) {
+    List<ClusterNavi.Message> onNavigationUpdate(NavigationText text, BoxModel boxModel, long now) {
+        if (text == null || !text.shouldShow(now)) {
             return Collections.emptyList();
         }
-        int iconId = iconIdFor(text);
+        int iconId = resolvedIconId(text, boxModel);
         // 转向距离未下发时不能编一个出来：盒子是增量包，某些包只带剩余里程/时间。
         // 没有已知的转向距离就只发 ①，等真实值到了再补 ②③。
-        int turnDistance = text.turnDistance();
+        int turnDistance = iconId == ClusterNaviIcons.ID_APPROACH_DESTINATION
+                ? text.approachingDestinationDistance() : text.turnDistance();
+        boolean destinationReached = iconId == ClusterNaviIcons.ID_ARRIVE
+                && text.isArrivalInstruction() && (text.endPending() || text.destinationDistance() == 0);
+        if (destinationReached) turnDistance = 0;
         if (turnDistance < 0) {
             turnDistance = lastDistance;
         }
         int distance = turnDistance < 0 ? -1 : clampDistance(turnDistance);
-        int remainMeters = Math.max(0, text.destinationDistance());
-        int remainSeconds = Math.max(0, text.destinationSeconds());
+        int remainMeters = destinationReached ? 0 : Math.max(0, text.destinationDistance());
+        int remainSeconds = destinationReached ? 0 : Math.max(0, text.destinationSeconds());
         String road = text.roadName();
 
         // !navi.isActive() 也要算"有变化"：别处（设置页 ④、Activity 销毁）可能已把
@@ -94,14 +98,17 @@ final class ClusterNaviBridge {
                 || remainMeters != lastRemainMeters
                 || remainSeconds != lastRemainSeconds
                 || !road.equals(lastRoad);
-        if (!changed || now - lastSentAt < MIN_INTERVAL_MS) {
+        boolean enteringArrival = distance >= 0
+                && (iconId == ClusterNaviIcons.ID_ARRIVE || iconId == ClusterNaviIcons.ID_APPROACH_DESTINATION)
+                && (lastIconId != iconId || lastDistance < 0);
+        if (!changed || (!enteringArrival && now - lastSentAt < MIN_INTERVAL_MS)) {
             return Collections.emptyList();
         }
 
         List<ClusterNavi.Message> messages = new ArrayList<>(3);
         // ① 每次重发：仪表可能没接上过
         messages.addAll(navi.start(true));
-        if (distance >= 0) {
+        if (distance >= 0 && iconId >= 0) {
             messages.addAll(navi.turn(iconId, distance));
         }
         messages.addAll(navi.flush(remainMeters, remainSeconds,
@@ -138,20 +145,78 @@ final class ClusterNaviBridge {
     /**
      * 解析仪表应显示的图标。
      *
-     * <p><b>两段式</b>：优先用 {@code NaviOrderTypeNew}（高德转向编号，能区分环岛第几出口）；
-     * 该字段没下发时退化到 {@link Maneuver}（它会依次尝试转向角、左右侧）。
+     * <p><b>三级降级，`NaviTurnSide` 不参与主判断</b>：
+     * <ol>
+     *   <li>{@code NaviOrderTypeNew}（高德转向图标编号）——主索引，能区分环岛第几出口；</li>
+     *   <li>该字段缺失、或取值本身不带方向（{@code 52~72} 复杂路口 / {@code 999} / 表外）
+     *       时，用 {@code NaviManeuverType}；</li>
+     *   <li>两者都无效时才退化到 {@link Maneuver}（转向角 → 左右侧）。</li>
+     * </ol>
      *
      * <p>早期实现只认 {@code NaviOrderTypeNew}，字段缺失时返回固定常量
      * {@code ID_STRAIGHT}，于是仪表**永远显示直行**——即使左右转数据在包里。
      * 这就是"图标一直显示直行"的根因。
      */
-    static int iconIdFor(NavigationText text) {
-        if (text == null) return ClusterNaviIcons.ID_STRAIGHT;
-        int orderTypeNew = text.orderTypeNew();
-        if (orderTypeNew > 0) {
-            return iconIdForOrderType(orderTypeNew);
+    static int iconIdFor(NavigationText text, BoxModel boxModel) {
+        int iconId = text == null ? -1 : resolvedIconId(text, boxModel);
+        return iconId < 0 ? ClusterNaviIcons.ID_STRAIGHT : iconId;
+    }
+
+    private static int resolvedIconId(NavigationText text, BoxModel boxModel) {
+        if (text.approachingDestinationDistance() > 0) return ClusterNaviIcons.ID_APPROACH_DESTINATION;
+        if (text.isArrivalInstruction()) return ClusterNaviIcons.ID_ARRIVE;
+        int exit = text.roundaboutExit();
+        if (exit > 0) {
+            return exit <= 10 ? ClusterNaviIcons.ID_ROUNDABOUT_EXIT_1 + (exit - 1) * 4 : -1;
         }
-        return iconIdForManeuver(text.maneuver());
+        if (text.isLongRoundaboutApproach()) return ClusterNaviIcons.ID_KEEP_STRAIGHT;
+        if (text.isRoundaboutEntryInstruction()) return ClusterNaviIcons.ID_ROUNDABOUT_ENTRY;
+        int iconId = text.isConfirmedUTurn() ? ClusterNaviIcons.ID_UTURN_LEFT
+                : iconIdFor(text.orderTypeNew(), text.maneuverType());
+        if (iconId < 0) {
+            Maneuver maneuver = text.resolvedManeuver();
+            if (maneuver == Maneuver.UNKNOWN) return -1;
+            iconId = iconIdForManeuver(maneuver);
+        }
+        // CCPW and unknown firmware use the existing mapping; CCPA reverses the basic turn pair.
+        if (boxModel == BoxModel.CCPA) {
+            if (iconId == ClusterNaviIcons.ID_LEFT) return ClusterNaviIcons.ID_RIGHT;
+            if (iconId == ClusterNaviIcons.ID_RIGHT) return ClusterNaviIcons.ID_LEFT;
+        }
+        return iconId;
+    }
+
+    /**
+     * 纯字段版降级：只用盒子直接下发的两个转向编号判断图标。
+     *
+     * @return 命中的仪表 ID；{@code -1} 表示两个编号都没给出方向，
+     *         调用方应继续降级到转向角/左右侧
+     */
+    static int iconIdFor(int orderTypeNew, int maneuverType) {
+        if (orderTypeNew > 0) {
+            int byOrderType = iconIdForOrderType(orderTypeNew);
+            if (byOrderType == ClusterNaviIcons.ID_STRAIGHT && maneuverType == 5) {
+                return ClusterNaviIcons.ID_KEEP_STRAIGHT;
+            }
+            if (byOrderType >= 0) return byOrderType;
+        }
+        if (maneuverType > 0) {
+            return iconIdForManeuverType(maneuverType);
+        }
+        return -1;
+    }
+
+    /**
+     * {@code NaviManeuverType} → 仪表 GAODE ID。
+     *
+     * <p>该字段语义<b>未实抓确认</b>，见 {@link Maneuver#fromManeuverType(int)}：
+     * 只采用方向明确的取值，其余返回 {@code -1} 让调用方继续降级。
+     */
+    static int iconIdForManeuverType(int maneuverType) {
+        if (maneuverType == 5) return ClusterNaviIcons.ID_KEEP_STRAIGHT; // FollowRoad
+        Maneuver maneuver = Maneuver.fromManeuverType(maneuverType);
+        if (maneuver == null || maneuver == Maneuver.UNKNOWN) return -1;
+        return iconIdForManeuver(maneuver);
     }
 
     /** {@link Maneuver} → 仪表 GAODE ID。仪表没有"稍向左/右"，并入靠左/靠右。 */
@@ -191,7 +256,11 @@ final class ClusterNaviBridge {
      *
      * <p>两套编号不是同一个空间：盒子给的是手机导航的转向类型（1~72），
      * 仪表要的是原车映射表里的 {@code GAODE ID}（见 {@link ClusterNaviIcons}）。
-     * 根据自动同步时左右转反向的实车反馈，暂时对调基础左右转 ID，仍需实车复测。
+     * 这里使用 CCPW 的默认映射；CCPA 的左右转差异在最终选择图标时处理。
+     *
+     * @return 表内可显示的 ID；{@code -1} 表示该编号本身不带方向
+     *         （{@code 52~72} 复杂路口、{@code 999}、表外取值），调用方应降级到
+     *         {@code NaviManeuverType}
      */
     static int iconIdForOrderType(int orderTypeNew) {
         // 环岛各出口 11~18 → 第 1~8 出口（235 起每档 +4）
@@ -218,9 +287,9 @@ final class ClusterNaviBridge {
             case 19: return ClusterNaviIcons.ID_UTURN_LEFT;
             default: break;
         }
-        // 52~72 复杂路口不带方向（见 Maneuver 类注释），999 未命中：
-        // 一律退回直行箭头，比乱猜左右安全
-        return ClusterNaviIcons.ID_STRAIGHT;
+        // 52~72 复杂路口不带方向（见 Maneuver 类注释）、999 未命中、表外取值：
+        // 返回 -1 让调用方降级到 NaviManeuverType / Maneuver，而不是在这里硬画直行。
+        return -1;
     }
 
     /** 仪表要求 {@code 1..65534} 米。 */

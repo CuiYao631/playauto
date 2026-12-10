@@ -22,6 +22,7 @@
         tools:ignore="ProtectedPermissions" />
 
     <queries>
+        <package android:name="com.speedsoftware.rootexplorer" />
         <package android:name="com.car.cs75_voice" />
         <package android:name="com.iflytek.cutefly.speechclient" />
     </queries>
@@ -30,6 +31,7 @@
         android:allowBackup="false"
         android:icon="@mipmap/playauto_launcher"
         android:roundIcon="@mipmap/playauto_launcher"
+        android:networkSecurityConfig="@xml/navigation_network_security"
         android:label="Apple CarPlay"
         android:theme="@style/AppThemeDark">
         <service
@@ -53,7 +55,8 @@
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|keyboardHidden|uiMode"
             android:exported="true"
-            android:launchMode="singleTask">
+            android:launchMode="singleTask"
+            android:screenOrientation="landscape">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

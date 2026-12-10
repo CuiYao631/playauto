@@ -2,7 +2,7 @@
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:state_pressed="true">
         <shape>
-            <solid android:color="#A8C8BB" />
+            <solid android:color="#AFC6E6" />
             <corners android:radius="8dp" />
             <padding android:left="20dp" android:right="20dp" />
         </shape>
@@ -10,7 +10,7 @@
     <item>
         <inset android:insetTop="6dp" android:insetBottom="6dp">
             <shape>
-                <solid android:color="#CCE8DC" />
+                <solid android:color="#E3EEFF" />
                 <corners android:radius="8dp" />
                 <padding android:left="20dp" android:right="20dp" />
             </shape>

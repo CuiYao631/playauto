@@ -3,6 +3,7 @@ package cn.autoplay.replacement;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.Manifest;
+import android.content.ActivityNotFoundException;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -24,6 +25,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.BaseAdapter;
 import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
@@ -42,6 +44,7 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
@@ -49,17 +52,41 @@ import java.util.ArrayList;
 import java.util.List;
 
 public final class MainActivity extends Activity {
+    private static final int CONNECTION_BAR_BACKGROUND = 0xFF0A0A0B;
+    private static final int CONNECTION_BAR_BORDER = 0xFF282A2E;
+    private static final int CONNECTION_BAR_TEXT = 0xFFF5F5F6;
+    private static final int CONNECTION_BAR_CONTROL = 0xFF202124;
+    private static final int CONNECTION_BAR_ICON = 0xFFD2D5DA;
+    private static final int CONNECTION_BAR_RIPPLE = 0x33FFFFFF;
+    private static final int CONNECTION_BAR_IDLE = 0xFF999CA2;
+    private static final int CONNECTION_BAR_CONNECTING = 0xFF9AC8FF;
+    private static final int CONNECTION_BAR_CONNECTED = 0xFF73DB98;
+    private static final int CONNECTION_BAR_WARNING = 0xFFF5C371;
+    private static final int CONNECTION_BAR_ERROR = 0xFFFF929B;
     private static final int REQUEST_RECORD_AUDIO = 701;
     private static final int REQUEST_ENV_MICROPHONE = 702;
     private static final int REQUEST_BOOT_NOTIFICATIONS = 703;
     private static final int REQUEST_CONNECTION_NOTIFICATIONS = 704;
     private static final int REQUEST_INSTALL_PACKAGE = 705;
+    private static final int REQUEST_EXPORT_NAVIGATION_LOG = 706;
+    private static final int REQUEST_HOME_IMAGE_DISCONNECTED = 707;
+    private static final int REQUEST_HOME_IMAGE_CONNECTED = 708;
+    private static final int REQUEST_LOG_STORAGE = 709;
+    private static final String ROOT_EXPLORER_PACKAGE = "com.speedsoftware.rootexplorer";
+    private static final String NAV_LOG_EXPORT_PREFIX = "Apple Carplay-nav-";
+    private static final String DIAGNOSTIC_LOG_EXPORT_PREFIX = "Apple Carplay-diagnostic-";
+    private boolean logUploadInProgress;
+    private BooleanListener pendingLogStorageResult;
+    private boolean homeImageChangeInProgress;
     private static final int PAGE_SETTINGS = 0;
     private static final int PAGE_MORE = 1;
     private static final int PAGE_ENVIRONMENT = 2;
     private static final int PAGE_STEERING = 3;
     private static final int PAGE_ADVANCED = 4;
     private static final int PAGE_NAVIGATION = 5;
+    private static final int PAGE_ABOUT = 6;
+    private static final int PAGE_ABOUT_BOX = 7;
+    private static final int PAGE_HOME_IMAGES = 8;
     /** CarPlay 里点 OEM（车标）图标时的动作：回到 PlayAuto 自己的首页。 */
     static final int OEM_ICON_ACTION_APP = 0;
     /** CarPlay 里点 OEM（车标）图标时的动作：收起 PlayAuto，露出车机原来的桌面。 */
@@ -136,11 +163,12 @@ public final class MainActivity extends Activity {
     private LinearLayout rootPage;
     private Ui.StatusText connectionStatus;
     private Ui.StatusText phoneStatus;
-    private Widgets.CarPlayLogo stageLogo;
+    private HomeArtwork stagePicture;
+    private Button stageConnectPhone;
+    private View stageRebootBox;
+    private BoxProtocolSession.PairedDevice stageConnectTarget;
     private Widgets.Spinner stageSpinner;
     private TextView stagePrompt;
-    private LinearLayout stageCenter;
-    private LinearLayout stagePromptCard;
     private View stagePromptDot;
     private SettingsScreens screens;
     private int settingsPage;
@@ -148,8 +176,6 @@ public final class MainActivity extends Activity {
     private boolean bluetoothLinked;
     private boolean wifiLinked;
     private String boxVersion;
-    private int lastVideoWidth;
-    private int lastVideoHeight;
     private boolean themeRefreshPending;
     private List<CarLogoOption> carLogoOptions;
     private CarLogoOption selectedCarLogo;
@@ -311,6 +337,7 @@ public final class MainActivity extends Activity {
             bluetoothLinked = service.bluetoothLinked;
             wifiLinked = service.wifiLinked;
             boxVersion = service.boxVersion;
+            screens.updateBoxFirmwareInfo();
             connectionStatus.setText(service.boxStatus);
             phoneStatus.setText(service.phoneStatus);
             syncFirmwareState(service);
@@ -320,7 +347,6 @@ public final class MainActivity extends Activity {
                 hostPageRequested = false;
                 videoStarted = false;
                 videoError = null;
-                lastVideoWidth = lastVideoHeight = 0;
                 videoRenderer.setVisibility(View.GONE);
                 setProjectionMode(false);
             }
@@ -328,10 +354,6 @@ public final class MainActivity extends Activity {
         }
 
         @Override public void onVideoFrame(VideoFrame frame) {
-            boolean sizeChanged = frame.getWidth() != lastVideoWidth || frame.getHeight() != lastVideoHeight;
-            lastVideoWidth = frame.getWidth();
-            lastVideoHeight = frame.getHeight();
-            if (videoStarted && sizeChanged) layoutVideo();
             if (!videoStarted) {
                 videoStarted = true;
                 cancelProjectionFrameWait();
@@ -363,6 +385,9 @@ public final class MainActivity extends Activity {
         @Override public void onServiceDisconnected(ComponentName name) {
             connectionService = null;
             protocolSession = null;
+            boxVersion = null;
+            screens.updateBoxFirmwareInfo();
+            screens.updateBoxNames();
             phonePlugged = bluetoothLinked = wifiLinked = false;
             cancelProjectionFrameWait();
             videoStarted = false;
@@ -534,6 +559,15 @@ public final class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQUEST_LOG_STORAGE) {
+            BooleanListener pending = pendingLogStorageResult;
+            pendingLogStorageResult = null;
+            if (pending != null) {
+                pending.onChanged(grantResults.length > 0
+                        && grantResults[0] == PackageManager.PERMISSION_GRANTED);
+            }
+            return;
+        }
         if (requestCode == REQUEST_CONNECTION_NOTIFICATIONS) {
             if (grantResults.length == 0 || grantResults[0] != PackageManager.PERMISSION_GRANTED) {
                 Toast.makeText(this, "通知未授权，后台服务仍可运行，但通知栏可能不显示连接提示",
@@ -611,144 +645,111 @@ public final class MainActivity extends Activity {
     private void buildScreen() {
         boolean landscape = getResources().getConfiguration().orientation
                 == Configuration.ORIENTATION_LANDSCAPE;
-        boolean compactLandscape = landscape && getResources().getConfiguration().screenHeightDp < 480;
+        Configuration configuration = getResources().getConfiguration();
+        boolean wideHero = landscape && configuration.screenWidthDp >= 840;
         LinearLayout page = new LinearLayout(this);
         rootPage = page;
         page.setOrientation(LinearLayout.VERTICAL);
-        page.setBackground(Ui.pageBackground());
+        page.setBackgroundColor(android.graphics.Color.BLACK);
         if (Build.VERSION.SDK_INT >= 21) page.setOnApplyWindowInsetsListener((view, insets) -> {
             insetTop = insets.getSystemWindowInsetTop();
             insetBottom = insets.getSystemWindowInsetBottom();
             insetLeft = insets.getSystemWindowInsetLeft();
             insetRight = insets.getSystemWindowInsetRight();
             updateRootPadding();
-            layoutVideo();
             return insets;
         });
         updateRootPadding();
 
-        LinearLayout header = new LinearLayout(this);
-        header.setOrientation(LinearLayout.HORIZONTAL);
-        header.setGravity(android.view.Gravity.CENTER_VERTICAL | android.view.Gravity.END);
-
-        LinearLayout settingsPill = new LinearLayout(this);
-        settingsPill.setOrientation(LinearLayout.HORIZONTAL);
-        settingsPill.setGravity(android.view.Gravity.CENTER);
-        settingsPill.setPadding(dp(10), dp(10), dp(10), dp(10));
-        settingsPill.setMinimumHeight(dp(48));
-        settingsPill.setContentDescription("设置");
-        if (android.os.Build.VERSION.SDK_INT >= 26) {
-            settingsPill.setTooltipText("设置");
-        }
-        settingsPill.setBackground(Ui.ripple(
-                Ui.ACCENT_SOFT, null,
-                Ui.oval(android.graphics.Color.WHITE, dp(48))));
-        settingsPill.addView(new Widgets.LinkIcon(this, Widgets.LinkIcon.GEAR),
-                new LinearLayout.LayoutParams(dp(28), dp(28)));
-        settingsPill.setOnClickListener(view -> showSettings());
-        header.addView(settingsPill, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-
-        android.widget.FrameLayout stage = new android.widget.FrameLayout(this);
-
-        stageCenter = new LinearLayout(this);
-        stageCenter.setOrientation(landscape ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
-        stageCenter.setGravity(landscape
-                ? android.view.Gravity.CENTER : android.view.Gravity.CENTER_HORIZONTAL);
-        stageCenter.setClipChildren(false);
-        stageCenter.setClipToPadding(false);
-        stageLogo = new Widgets.CarPlayLogo(this);
-        stageLogo.setContentDescription("CarPlay，点击返回投屏");
-        stageLogo.setOnClickListener(view -> {
-            if (!hostPageRequested || !phonePlugged) return;
-            resumeProjection(true);
-        });
-        int logoSize = dp(landscape ? (compactLandscape ? 104 : 140) : 132);
-        stageCenter.addView(stageLogo, new LinearLayout.LayoutParams(logoSize, logoSize));
-        LinearLayout stageText = new LinearLayout(this);
-        stageText.setOrientation(LinearLayout.VERTICAL);
-        stageText.setGravity(landscape
-                ? android.view.Gravity.CENTER_VERTICAL : android.view.Gravity.CENTER_HORIZONTAL);
-        if (landscape) {
-            stageText.setPadding(dp(18), 0, 0, 0);
-        }
-        int stageTextWidth = landscape
-                ? LinearLayout.LayoutParams.WRAP_CONTENT : LinearLayout.LayoutParams.MATCH_PARENT;
-        LinearLayout appTitleRow = new LinearLayout(this);
-        appTitleRow.setOrientation(LinearLayout.HORIZONTAL);
-        appTitleRow.setGravity(android.view.Gravity.CENTER_VERTICAL
-                | (landscape ? android.view.Gravity.START : android.view.Gravity.CENTER));
-        appTitleRow.setPadding(0, landscape ? 0 : dp(28), 0, 0);
-        TextView appTitle = Ui.text(this, "CarPlay", landscape ? 34 : 26, Ui.TEXT, true);
-        Widgets.AppleIcon appleIcon = new Widgets.AppleIcon(this);
-        appleIcon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        int appleIconSize = Math.round(appTitle.getTextSize());
-        LinearLayout.LayoutParams appleIconParams =
-                new LinearLayout.LayoutParams(appleIconSize, appleIconSize);
-        appleIconParams.rightMargin = dp(6);
-        appTitleRow.addView(appleIcon, appleIconParams);
-        appTitleRow.addView(appTitle);
-        stageText.addView(appTitleRow, new LinearLayout.LayoutParams(
-                stageTextWidth, LinearLayout.LayoutParams.WRAP_CONTENT));
-        stageCenter.addView(stageText);
-
-        stagePromptCard = new LinearLayout(this);
-        stagePromptCard.setOrientation(LinearLayout.HORIZONTAL);
-        stagePromptCard.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        stagePromptCard.setPadding(dp(10), dp(8), dp(10), dp(8));
-        stagePromptDot = new View(this);
-        stagePromptDot.setBackground(Ui.oval(Ui.IDLE, dp(6)));
-        LinearLayout.LayoutParams dotParams = new LinearLayout.LayoutParams(dp(6), dp(6));
-        dotParams.rightMargin = dp(8);
-        stagePromptCard.addView(stagePromptDot, dotParams);
-        stagePrompt = Ui.text(this, "", 12, Ui.TEXT_SECONDARY, false);
-        stagePrompt.setGravity(android.view.Gravity.START);
-        stagePrompt.setMaxLines(2);
-        stagePrompt.setMaxWidth(dp(Math.max(80,
-                getResources().getConfiguration().screenWidthDp - 132)));
-        stagePrompt.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        stagePromptCard.addView(stagePrompt);
-        stagePromptCard.setContentDescription("连接状态，点击查看连接详情");
-        stagePromptCard.setOnClickListener(view -> showConnectionDetails());
-        stageSpinner = new Widgets.Spinner(this);
-        stageSpinner.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        LinearLayout.LayoutParams spinnerParams = new LinearLayout.LayoutParams(dp(18), dp(18));
-        spinnerParams.leftMargin = dp(10);
-        stagePromptCard.addView(stageSpinner, spinnerParams);
-        stage.addView(stageCenter, new android.widget.FrameLayout.LayoutParams(
-                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
-                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT, android.view.Gravity.CENTER));
-        header.addView(stagePromptCard, 0, new LinearLayout.LayoutParams(
-                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
-        stage.addView(header, new android.widget.FrameLayout.LayoutParams(
-                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
-                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
-                android.view.Gravity.TOP));
+        FrameLayout stage = new FrameLayout(this);
         page.addView(stage, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
+
+        if (stagePicture == null) {
+            stagePicture = new HomeArtwork(this);
+            stagePicture.setOnClickListener(view -> {
+                if (hostPageRequested && phonePlugged) resumeProjection(true);
+            });
+        } else if (stagePicture.getParent() instanceof ViewGroup) {
+            ((ViewGroup) stagePicture.getParent()).removeView(stagePicture);
+        }
+        stage.addView(stagePicture, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        LinearLayout connectionBar = new LinearLayout(this);
+        connectionBar.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        connectionBar.setBackground(Ui.outlined(this, CONNECTION_BAR_BACKGROUND, 16, CONNECTION_BAR_BORDER));
+        connectionBar.setPadding(dp(6), dp(6), dp(8), dp(6));
+        // Keep touches on the status bar from activating the artwork underneath.
+        connectionBar.setOnTouchListener((view, event) -> true);
+
+        LinearLayout connectionState = new LinearLayout(this);
+        connectionState.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        connectionState.setMinimumHeight(dp(48));
+        connectionState.setPadding(dp(14), dp(4), dp(12), dp(4));
+        stagePromptDot = new View(this);
+        stagePromptDot.setBackground(Ui.oval(CONNECTION_BAR_IDLE, dp(8)));
+        LinearLayout.LayoutParams dotParams = new LinearLayout.LayoutParams(dp(8), dp(8));
+        dotParams.rightMargin = dp(12);
+        connectionState.addView(stagePromptDot, dotParams);
+        stagePrompt = Ui.text(this, "", wideHero ? 17 : 14, CONNECTION_BAR_TEXT, true);
+        stagePrompt.setMaxLines(2);
+        stagePrompt.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        stagePrompt.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        connectionState.addView(stagePrompt, new LinearLayout.LayoutParams(0, -2, 1));
+        stageSpinner = new Widgets.Spinner(this, CONNECTION_BAR_CONNECTING, CONNECTION_BAR_CONTROL);
+        stageSpinner.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams spinnerParams = new LinearLayout.LayoutParams(dp(18), dp(18));
+        spinnerParams.leftMargin = dp(8);
+        connectionState.addView(stageSpinner, spinnerParams);
+        connectionBar.addView(connectionState, new LinearLayout.LayoutParams(0, -2, 1));
+
+        stageConnectPhone = Ui.button(this, "连接手机", CONNECTION_BAR_TEXT,
+                CONNECTION_BAR_CONTROL, CONNECTION_BAR_RIPPLE);
+        stageConnectPhone.setMaxWidth(dp(Math.min(300, Math.max(100, configuration.screenWidthDp / 2))));
+        stageConnectPhone.setSingleLine(true);
+        stageConnectPhone.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        stageConnectPhone.setOnClickListener(view -> requestPhoneConnection());
+        LinearLayout.LayoutParams connectParams = new LinearLayout.LayoutParams(-2, -2);
+        connectParams.rightMargin = dp(8);
+        connectionBar.addView(stageConnectPhone, connectParams);
+
+        stageRebootBox = homeActionIcon(Widgets.LinkIcon.RESTART, "重启盒子", this::onRebootBoxTapped);
+        LinearLayout.LayoutParams rebootParams = new LinearLayout.LayoutParams(dp(48), dp(48));
+        rebootParams.rightMargin = dp(8);
+        connectionBar.addView(stageRebootBox, rebootParams);
+        connectionBar.addView(homeActionIcon(Widgets.LinkIcon.GEAR, "设置", this::showSettings),
+                new LinearLayout.LayoutParams(dp(48), dp(48)));
+        FrameLayout.LayoutParams barParams = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                android.view.Gravity.BOTTOM);
+        int barMargin = dp(wideHero ? 24 : 16);
+        barParams.setMargins(barMargin, 0, barMargin, dp(16));
+        stage.addView(connectionBar, barParams);
+        HomeArtwork artwork = stagePicture;
+        connectionBar.addOnLayoutChangeListener((view, left, top, right, bottom,
+                oldLeft, oldTop, oldRight, oldBottom) -> artwork.setContentBottom(top));
 
         if (videoRenderer.getParent() instanceof ViewGroup) {
             ((ViewGroup) videoRenderer.getParent()).removeView(videoRenderer);
         }
         videoRenderer.setVisibility(View.GONE);
         page.addView(videoRenderer, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0));
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
         page.addOnLayoutChangeListener((view, left, top, right, bottom,
-                oldLeft, oldTop, oldRight, oldBottom) -> {
-            page.post(this::updateRootPadding);
-            if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) {
-                layoutVideo();
-            }
-        });
+                oldLeft, oldTop, oldRight, oldBottom) -> page.post(this::updateRootPadding));
         updateStage();
     }
 
-    private LinearLayout.LayoutParams rowParams(int topDp, int bottomDp) {
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        params.topMargin = dp(topDp);
-        params.bottomMargin = dp(bottomDp);
-        return params;
+    private View homeActionIcon(int kind, String label, Runnable action) {
+        View icon = new Widgets.LinkIcon(this, kind, CONNECTION_BAR_ICON);
+        icon.setBackground(Ui.ripple(CONNECTION_BAR_RIPPLE,
+                Ui.outlined(this, CONNECTION_BAR_CONTROL, 12, CONNECTION_BAR_BORDER), null));
+        icon.setContentDescription(label);
+        if (Build.VERSION.SDK_INT >= 26) icon.setTooltipText(label);
+        icon.setFocusable(true);
+        icon.setOnClickListener(view -> action.run());
+        return icon;
     }
 
     private boolean isFullscreenApp() {
@@ -773,71 +774,91 @@ public final class MainActivity extends Activity {
                 - (decor.getWidth() - left - rootPage.getWidth()));
         int safeBottom = Math.max(0, insetBottom
                 - (decor.getHeight() - top - rootPage.getHeight()));
-        if (projectionMode) {
-            if (isFullscreenApp()) {
-                rootPage.setPadding(0, 0, 0, 0);
-            } else {
-                rootPage.setPadding(safeLeft, safeTop, safeRight, safeBottom);
-            }
+        if (projectionMode && isFullscreenApp()) {
+            rootPage.setPadding(0, 0, 0, 0);
         } else {
-            rootPage.setPadding(safeLeft + dp(16), safeTop + dp(8),
-                    safeRight + dp(16), safeBottom + dp(16));
+            rootPage.setPadding(safeLeft, safeTop, safeRight, safeBottom);
         }
     }
 
     private void updateStage() {
-        if (stageLogo == null || connectionStatus == null || phoneStatus == null) {
+        if (stagePicture == null || connectionStatus == null || phoneStatus == null) {
             return;
         }
         int box = connectionStatus.getState();
         int phone = phoneStatus.getState();
-        String phoneMessage = phoneStatus.getText().toString();
-        String prompt;
-        int dotColor = Ui.IDLE;
-        boolean connecting = false;
-        if (hostPageRequested && phonePlugged) {
-            prompt = videoError == null ? "手机已连接，点击 Logo 返回投屏"
-                    : "画面恢复失败，点击 Logo 重试";
-            dotColor = Ui.ACCENT;
-        } else if (box == Ui.STATE_ERROR) {
-            prompt = "设备连接失败，请重新插拔设备";
-            dotColor = Ui.ERROR;
-        } else if (box == Ui.STATE_IDLE) {
-            prompt = "请将设备插入车机的USB口";
-        } else if (box == Ui.STATE_WAIT) {
-            prompt = "连接中，请稍等...";
-            dotColor = Ui.WARNING;
-            connecting = true;
-        } else if (videoError != null) {
-            // 链路正常但画面解不出来：提示改解码方式，拔插盒子没用。
-            prompt = "画面解码失败（" + videoError + "），请在设置 → 解码方式改用软解";
-            dotColor = Ui.WARNING;
-        } else if (phone == Ui.STATE_ERROR) {
-            prompt = "手机连接失败，请检查蓝牙与Wi-Fi后重试";
-            dotColor = Ui.ERROR;
-        } else if (phonePlugged) {
-            prompt = "连接中，请稍等...";
-            connecting = true;
-            dotColor = Ui.ACCENT;
-        } else if (phoneMessage.contains("没有已配对手机")) {
-            prompt = "正在查找，请打开手机蓝牙与Wi-Fi";
-            dotColor = Ui.WARNING;
-        } else if ((bluetoothLinked || wifiLinked) && phone == Ui.STATE_WAIT) {
-            prompt = "连接中，请稍等...";
-            connecting = true;
-            dotColor = Ui.ACCENT;
-        } else {
-            prompt = "正在查找，请打开手机蓝牙与Wi-Fi";
-            dotColor = Ui.ACCENT;
+        BoxProtocolSession current = protocolSession;
+        boolean boxConnected = current != null && current.isProtocolReady();
+        if (boxConnected && (box == Ui.STATE_WAIT || box == Ui.STATE_IDLE)) {
+            box = Ui.STATE_OK;
         }
-        stageLogo.setActive(box != Ui.STATE_IDLE && box != Ui.STATE_ERROR && phone != Ui.STATE_ERROR);
-        stageCenter.setVisibility(View.VISIBLE);
+        String phoneName = current == null ? "" : current.connectedPhoneName();
+        boolean canResume = hostPageRequested && phonePlugged;
+        boolean phoneReady = phonePlugged && (canResume || videoStarted
+                || (current != null && current.isPhoneWorking()));
+        String prompt;
+        int dotColor = CONNECTION_BAR_IDLE;
+        boolean connecting = false;
+        if (phonePlugged && videoError != null) {
+            prompt = canResume ? "投屏失败，点击图片重试" : "投屏失败，可在设置中切换解码方式";
+            dotColor = CONNECTION_BAR_WARNING;
+        } else if (phoneReady) {
+            prompt = phoneName.isEmpty() ? "手机已连接" : "已连接 · " + phoneName;
+            dotColor = CONNECTION_BAR_CONNECTED;
+        } else if (box == Ui.STATE_ERROR) {
+            prompt = "设备连接失败";
+            dotColor = CONNECTION_BAR_ERROR;
+        } else if (phone == Ui.STATE_ERROR) {
+            prompt = "手机连接失败";
+            dotColor = CONNECTION_BAR_ERROR;
+        } else if (phonePlugged || bluetoothLinked || wifiLinked
+                || (box == Ui.STATE_OK && phone == Ui.STATE_WAIT)) {
+            prompt = phoneName.isEmpty() ? "正在连接手机" : "正在连接 · " + phoneName;
+            dotColor = CONNECTION_BAR_CONNECTING;
+            connecting = true;
+        } else if (box == Ui.STATE_WAIT) {
+            prompt = "正在连接设备";
+            dotColor = CONNECTION_BAR_WARNING;
+            connecting = true;
+        } else {
+            prompt = box == Ui.STATE_IDLE ? "设备未连接" : "等待手机连接";
+        }
+        stagePicture.setBoxConnected(boxConnected);
+        stagePicture.setContentDescription(canResume ? "返回 CarPlay 投屏" : "CarPlay 主页");
+        stagePicture.setClickable(canResume);
+        stagePicture.setFocusable(canResume);
         stageSpinner.setVisibility(connecting ? View.VISIBLE : View.GONE);
-        stagePromptCard.setVisibility(View.VISIBLE);
+        stageRebootBox.setVisibility(boxConnected ? View.VISIBLE : View.GONE);
+        stageConnectTarget = current == null ? null : current.discoveredPhone();
+        stageConnectPhone.setVisibility(stageConnectTarget == null ? View.GONE : View.VISIBLE);
+        if (stageConnectTarget != null) {
+            stageConnectPhone.setText("连接 " + stageConnectTarget.getName());
+        }
+        boolean canConnect = stageConnectTarget != null && current.canRequestPhoneConnection();
+        stageConnectPhone.setEnabled(canConnect);
+        stageConnectPhone.setAlpha(canConnect ? 1f : 0.45f);
         stagePrompt.setText(prompt);
         ((android.graphics.drawable.GradientDrawable) stagePromptDot.getBackground()).setColor(dotColor);
         if (screens != null) screens.updateConnectionStatus(bluetoothLinked, wifiLinked);
         updateBackgroundControl();
+    }
+
+    private void requestPhoneConnection() {
+        BoxProtocolSession current = protocolSession;
+        BoxProtocolSession.PairedDevice target = stageConnectTarget;
+        if (current == null || target == null) return;
+        boolean queued = current.requestPhoneConnection(target, sent -> runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed() || protocolSession != current) return;
+            updateStage();
+            if (!phonePlugged) {
+                Toast.makeText(this, sent ? "已请求连接 " + target.getName() : "连接指令未送达，请重试",
+                        Toast.LENGTH_SHORT).show();
+            }
+        }));
+        updateStage();
+        if (!queued && !phonePlugged) {
+            Toast.makeText(this, "暂时无法请求连接，请稍后重试", Toast.LENGTH_SHORT).show();
+        }
     }
 
     void showConnectionDetails() {
@@ -947,6 +968,11 @@ public final class MainActivity extends Activity {
 
     void refreshTheme() {
         applyTheme();
+        if (settingsVisible) showSettingsPageOf(settingsPage);
+    }
+
+    void refreshUiLayout() {
+        applyTheme();
         buildScreen();
         if (settingsVisible) {
             showSettingsPageOf(settingsPage);
@@ -961,12 +987,11 @@ public final class MainActivity extends Activity {
         videoDisplayUpdate.schedule();
         if (projectionMode) {
             themeRefreshPending = true;
-            rootPage.post(this::layoutVideo);
             if (activityVisible && !hostPageRequested && protocolSession != null) {
                 protocolSession.requestKeyFrame();
             }
         } else {
-            refreshTheme();
+            refreshUiLayout();
         }
     }
 
@@ -1045,8 +1070,150 @@ public final class MainActivity extends Activity {
         showSettingsPageOf(PAGE_SETTINGS);
     }
 
+    void showHomeImages() {
+        showSettingsPageOf(PAGE_HOME_IMAGES);
+    }
+
+    void showHomeImageOptions(HomeImageStore.Slot slot) {
+        if (homeImageChangeInProgress) {
+            Toast.makeText(this, "正在处理主页图片", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        AlertDialog.Builder options = new AlertDialog.Builder(this)
+                .setTitle(slot.label + "的主页图片")
+                .setPositiveButton("选择图片", (dialog, which) -> chooseHomeImage(slot))
+                .setNegativeButton("取消", null);
+        if (HomeImageStore.hasCustom(this, slot)) {
+            options.setNeutralButton("恢复默认", (dialog, which) -> changeHomeImage(slot, null));
+        }
+        options.show();
+    }
+
+    private void chooseHomeImage(HomeImageStore.Slot slot) {
+        int request = slot == HomeImageStore.Slot.CONNECTED
+                ? REQUEST_HOME_IMAGE_CONNECTED : REQUEST_HOME_IMAGE_DISCONNECTED;
+        Intent picker = new Intent(Intent.ACTION_GET_CONTENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("image/*")
+                .setPackage(ROOT_EXPLORER_PACKAGE);
+        try {
+            startActivityForResult(picker, request);
+            return;
+        } catch (ActivityNotFoundException unavailable) {
+            picker.setPackage(null);
+            picker.setAction(Intent.ACTION_OPEN_DOCUMENT);
+        }
+        try {
+            startActivityForResult(picker, request);
+        } catch (ActivityNotFoundException unavailable) {
+            picker.setAction(Intent.ACTION_GET_CONTENT);
+            try {
+                startActivityForResult(picker, request);
+            } catch (ActivityNotFoundException noPicker) {
+                Toast.makeText(this, "车机没有可用的图片选择器", Toast.LENGTH_LONG).show();
+            }
+        }
+    }
+
+    private void prepareHomeImageCrop(HomeImageStore.Slot slot, Uri uri) {
+        homeImageChangeInProgress = true;
+        Context context = getApplicationContext();
+        HomeImageStore.IO.execute(() -> {
+            try {
+                Bitmap image = HomeImageStore.readSelection(context, uri);
+                runOnUiThread(() -> {
+                    homeImageChangeInProgress = false;
+                    if (isFinishing() || isDestroyed()) return;
+                    showHomeImageCrop(slot, image);
+                });
+            } catch (IOException | RuntimeException exception) {
+                reportHomeImageError(slot, exception);
+            }
+        });
+    }
+
+    private void showHomeImageCrop(HomeImageStore.Slot slot, Bitmap image) {
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(20), dp(8), dp(20), dp(8));
+        HomeImageCropView preview = new HomeImageCropView(this, image);
+        content.addView(preview, new LinearLayout.LayoutParams(-1, -2));
+
+        LinearLayout zoomRow = new LinearLayout(this);
+        zoomRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        zoomRow.addView(Ui.text(this, "缩放", 14, Ui.TEXT, false));
+        SeekBar zoom = new SeekBar(this);
+        zoom.setContentDescription("裁切缩放");
+        zoom.setMax(200);
+        zoom.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                preview.setZoom(1f + progress / 100f);
+            }
+            @Override public void onStartTrackingTouch(SeekBar seekBar) { }
+            @Override public void onStopTrackingTouch(SeekBar seekBar) { }
+        });
+        LinearLayout.LayoutParams slider = new LinearLayout.LayoutParams(0, dp(48), 1);
+        slider.leftMargin = dp(12);
+        zoomRow.addView(zoom, slider);
+        content.addView(zoomRow, new LinearLayout.LayoutParams(-1, -2));
+        new AlertDialog.Builder(this)
+                .setTitle("裁切主页图片（1920 × 720）")
+                .setView(content)
+                .setNegativeButton("取消", null)
+                .setPositiveButton("保存裁切", (dialog, which) -> changeHomeImage(slot, preview.renderCrop()))
+                .show();
+    }
+
+    private void changeHomeImage(HomeImageStore.Slot slot, Bitmap image) {
+        homeImageChangeInProgress = true;
+        Context context = getApplicationContext();
+        HomeImageStore.IO.execute(() -> {
+            String message;
+            try {
+                if (image == null) {
+                    HomeImageStore.reset(context, slot);
+                    message = "已恢复默认主页图片";
+                } else {
+                    HomeImageStore.save(context, slot, image);
+                    message = "主页图片已保存";
+                }
+            } catch (IOException | RuntimeException exception) {
+                reportHomeImageError(slot, exception);
+                return;
+            }
+            finishHomeImageChange(slot, image, message, true);
+        });
+    }
+
+    private void reportHomeImageError(HomeImageStore.Slot slot, Exception exception) {
+        Log.w("AutoPlay", "Unable to change home image", exception);
+        String message = exception instanceof IOException ? exception.getMessage() : null;
+        finishHomeImageChange(slot, null, message == null ? "无法更换主页图片" : message, false);
+    }
+
+    private void finishHomeImageChange(HomeImageStore.Slot slot, Bitmap image, String message,
+            boolean success) {
+        runOnUiThread(() -> {
+            homeImageChangeInProgress = false;
+            if (isFinishing() || isDestroyed()) return;
+            if (success) {
+                stagePicture.replaceImage(slot, image);
+                if (settingsVisible && settingsPage == PAGE_HOME_IMAGES) showHomeImages();
+            }
+            Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+        });
+    }
+
     void showMore() {
         showSettingsPageOf(PAGE_MORE);
+    }
+
+    void showAbout() {
+        showSettingsPageOf(PAGE_ABOUT);
+    }
+
+    void showAboutBox() {
+        showSettingsPageOf(PAGE_ABOUT_BOX);
     }
 
     void showAdvanced() {
@@ -1291,8 +1458,25 @@ public final class MainActivity extends Activity {
         return header.toString();
     }
 
-    /** 完整诊断日志：连接状态 + 盒子指令 + 导航原始 JSON + 导航对照。 */
     void exportDiagnosticLog() {
+        showLogExportOptions("诊断日志", () -> {
+                    String report = diagnosticReport();
+                    saveLogForRootExplorer("诊断日志", DIAGNOSTIC_LOG_EXPORT_PREFIX, output -> {
+                        output.write(report.getBytes(StandardCharsets.UTF_8));
+                        return true;
+                    }, () -> writeAndShare(report, DIAGNOSTIC_LOG_EXPORT_PREFIX, "Apple Carplay 诊断日志"));
+                },
+                () -> {
+                    String report = diagnosticReport();
+                    startLogUpload("诊断日志", "playauto-diagnostic-", output -> {
+                        output.write(report.getBytes(StandardCharsets.UTF_8));
+                        return true;
+                    });
+                });
+    }
+
+    /** 完整诊断日志：连接状态 + 盒子指令 + 导航原始 JSON + 导航对照。 */
+    private String diagnosticReport() {
         ConnectionService service = connectionService;
         DiagnosticReport.Section link;
         DiagnosticReport.Section commands;
@@ -1309,34 +1493,207 @@ public final class MainActivity extends Activity {
             raw = new DiagnosticReport.Section("导航原始 JSON", service.navigationLogText());
             capture = new DiagnosticReport.Section("导航对照日志", service.navCaptureLogText());
         }
-        String report = DiagnosticReport.build(exportHeader("诊断日志"),
+        return DiagnosticReport.build(exportHeader("诊断日志"),
                 link, commands, raw, capture);
-        writeAndShare(report, "playauto-diagnostic-", "PlayAuto 诊断日志");
     }
 
-    /**
-     * 导航日志：盒子 JSON 与仪表报文的对照，用于判断仪表图标为什么不正确。
-     *
-     * <p>只导导航相关段落，不把盒子指令日志混进来，避免长到没人愿意看。
-     */
     void exportNavigationLog() {
-        ConnectionService service = connectionService;
-        DiagnosticReport.Section state;
-        DiagnosticReport.Section raw;
-        DiagnosticReport.Section capture;
-        if (service == null) {
-            state = new DiagnosticReport.Section("当前导航状态", "连接服务尚未就绪。");
-            raw = new DiagnosticReport.Section("导航原始 JSON", "（无）");
-            capture = new DiagnosticReport.Section("导航对照日志", "（无）");
-        } else {
-            state = new DiagnosticReport.Section("当前导航状态",
-                    dashboardText() + "\n（箭头已解析为："
-                            + service.maneuverDebugText() + "）");
-            raw = new DiagnosticReport.Section("导航原始 JSON", service.navigationLogText());
-            capture = new DiagnosticReport.Section("导航对照日志", service.navCaptureLogText());
+        showLogExportOptions("导航日志", () -> saveLogForRootExplorer("导航日志", NAV_LOG_EXPORT_PREFIX,
+                this::writeNavigationSnapshot, this::saveNavigationLog), this::startNavigationUpload);
+    }
+
+    private void showLogExportOptions(String title, Runnable save, Runnable upload) {
+        new AlertDialog.Builder(this)
+                .setTitle("导出" + title)
+                .setItems(new String[]{"保存到文件", "上传日志"}, (dialog, choice) -> {
+                    if (choice == 0) {
+                        save.run();
+                    } else {
+                        upload.run();
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void saveLogForRootExplorer(String title, String prefix,
+            LogFileExport.Snapshot source, Runnable fallback) {
+        Intent explorer = getPackageManager().getLaunchIntentForPackage(ROOT_EXPLORER_PACKAGE);
+        if (explorer == null) {
+            fallback.run();
+            return;
         }
-        String report = DiagnosticReport.build(exportHeader("导航日志"), state, raw, capture);
-        writeAndShare(report, "playauto-nav-", "PlayAuto 导航日志");
+        if (Build.VERSION.SDK_INT >= 23 && Build.VERSION.SDK_INT < 29
+                && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                        != PackageManager.PERMISSION_GRANTED) {
+            if (pendingLogStorageResult != null) return;
+            pendingLogStorageResult = granted -> {
+                if (granted) saveLogAndOpenExplorer(title, prefix, source, explorer);
+                else fallback.run();
+            };
+            requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE}, REQUEST_LOG_STORAGE);
+            return;
+        }
+        saveLogAndOpenExplorer(title, prefix, source, explorer);
+    }
+
+    private void saveLogAndOpenExplorer(String title, String prefix,
+            LogFileExport.Snapshot source, Intent explorer) {
+        NavigationLogFile.IO.execute(() -> {
+            try {
+                boolean saved = LogFileExport.save(this, prefix + exportStamp(), source);
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    if (!saved) {
+                        Toast.makeText(this, "暂无已保存的" + title, Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    try {
+                        startActivity(explorer);
+                    } catch (ActivityNotFoundException | SecurityException exception) {
+                        Log.w("AutoPlay", "无法打开 RE 文件管理器", exception);
+                    }
+                    Toast.makeText(this, title + "已保存到 " + LogFileExport.DIRECTORY,
+                            Toast.LENGTH_LONG).show();
+                });
+            } catch (IOException | RuntimeException exception) {
+                Log.e("AutoPlay", "导出" + title + "失败", exception);
+                runOnUiThread(() -> Toast.makeText(this, "导出失败，请检查存储设备后重试",
+                        Toast.LENGTH_LONG).show());
+            }
+        });
+    }
+
+    private void saveNavigationLog() {
+        NavigationLogFile source = new NavigationLogFile(getFilesDir());
+        NavigationLogFile.IO.execute(() -> {
+            boolean hasData = source.hasData();
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (!hasData) {
+                    Toast.makeText(this, "暂无已保存的导航日志", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                Intent save = new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                        .addCategory(Intent.CATEGORY_OPENABLE)
+                        .setType("text/plain")
+                        .putExtra(Intent.EXTRA_TITLE, NAV_LOG_EXPORT_PREFIX + exportStamp() + ".txt");
+                try {
+                    startActivityForResult(save, REQUEST_EXPORT_NAVIGATION_LOG);
+                } catch (ActivityNotFoundException exception) {
+                    copyNavigationLog(null);
+                }
+            });
+        });
+    }
+
+    private void startNavigationUpload() {
+        startLogUpload("导航日志", "playauto-nav-", this::writeNavigationSnapshot);
+    }
+
+    private boolean writeNavigationSnapshot(OutputStream output) throws IOException {
+        NavigationLogFile source = new NavigationLogFile(getFilesDir());
+        if (!source.hasData()) return false;
+        source.copyTo(output);
+        return true;
+    }
+
+    private void startLogUpload(String title, String filePrefix, LogFileExport.Snapshot source) {
+        if (logUploadInProgress) {
+            Toast.makeText(this, "正在上传日志", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        final URL endpoint;
+        try {
+            int resource = getResources().getIdentifier(
+                    "navigation_upload_endpoint", "raw", getPackageName());
+            if (resource == 0) throw new IOException("Navigation upload endpoint missing");
+            try (java.io.BufferedReader reader = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(getResources().openRawResource(resource),
+                            StandardCharsets.UTF_8))) {
+                endpoint = NavigationLogUpload.tokenEndpoint(reader.readLine());
+            }
+        } catch (IOException exception) {
+            Toast.makeText(this, "当前版本暂未接通日志上传", Toast.LENGTH_LONG).show();
+            return;
+        }
+        logUploadInProgress = true;
+        NavigationLogFile.IO.execute(() -> {
+            File snapshot = null;
+            try {
+                snapshot = File.createTempFile(filePrefix, ".txt", getCacheDir());
+                boolean hasData;
+                try (OutputStream output = new FileOutputStream(snapshot)) {
+                    hasData = source.writeTo(output);
+                }
+                if (!hasData) {
+                    snapshot.delete();
+                    finishLogUpload("暂无已保存的" + title);
+                    return;
+                }
+                if (snapshot.length() > NavigationLogUpload.MAX_UPLOAD_BYTES) {
+                    snapshot.delete();
+                    finishLogUpload(title + "超过上传大小上限，请保存到文件");
+                    return;
+                }
+                File log = snapshot;
+                String filename = filePrefix + exportStamp() + ".txt";
+                AsyncTask.THREAD_POOL_EXECUTOR.execute(() -> {
+                    try {
+                        String key = NavigationLogUpload.upload(endpoint, log, filename);
+                        Log.i("AutoPlay", title + "已上传：" + key);
+                        finishLogUpload(title + "已上传到七牛云");
+                    } catch (IOException | RuntimeException exception) {
+                        Log.w("AutoPlay", title + "上传失败", exception);
+                        finishLogUpload("上传失败，请检查网络后重试");
+                    } finally {
+                        log.delete();
+                    }
+                });
+            } catch (IOException | RuntimeException exception) {
+                if (snapshot != null) snapshot.delete();
+                finishLogUpload("无法打包" + title);
+            }
+        });
+        Toast.makeText(this, "正在准备上传" + title, Toast.LENGTH_SHORT).show();
+    }
+
+    private void finishLogUpload(String message) {
+        runOnUiThread(() -> {
+            logUploadInProgress = false;
+            if (!isFinishing() && !isDestroyed()) {
+                Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
+    /** U 盘由系统文件选择器提供 URI，车机缺少选择器时保留本地文件并走分享。 */
+    private void copyNavigationLog(Uri destination) {
+        NavigationLogFile source = new NavigationLogFile(getFilesDir());
+        NavigationLogFile.IO.execute(() -> {
+            try {
+                File fallback = destination == null
+                        ? new File(exportDirectory(), NAV_LOG_EXPORT_PREFIX + exportStamp() + ".txt")
+                        : null;
+                try (OutputStream output = fallback != null ? new FileOutputStream(fallback)
+                        : getContentResolver().openOutputStream(destination, "wt")) {
+                    if (output == null) throw new IOException("无法打开目标文件");
+                    source.copyTo(output);
+                }
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    if (fallback == null) {
+                        Toast.makeText(this, "导航日志已保存", Toast.LENGTH_LONG).show();
+                    } else {
+                        shareExportedFile(fallback, "", "Apple Carplay 导航日志");
+                    }
+                });
+            } catch (IOException | RuntimeException exception) {
+                Log.e("AutoPlay", "导出导航日志失败", exception);
+                runOnUiThread(() -> Toast.makeText(this, "导出失败，请检查存储设备后重试",
+                        Toast.LENGTH_LONG).show());
+            }
+        });
     }
 
     /**
@@ -1436,6 +1793,12 @@ public final class MainActivity extends Activity {
             view = screens.navigationPage();
         } else if (page == PAGE_STEERING) {
             view = screens.steeringPage();
+        } else if (page == PAGE_ABOUT) {
+            view = screens.aboutPage();
+        } else if (page == PAGE_ABOUT_BOX) {
+            view = screens.aboutBoxPage();
+        } else if (page == PAGE_HOME_IMAGES) {
+            view = screens.homeImagesPage();
         } else {
             view = screens.settingsPage();
         }
@@ -2099,6 +2462,16 @@ public final class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if ((requestCode == REQUEST_HOME_IMAGE_DISCONNECTED || requestCode == REQUEST_HOME_IMAGE_CONNECTED)
+                && resultCode == RESULT_OK && data != null && data.getData() != null) {
+            HomeImageStore.Slot slot = requestCode == REQUEST_HOME_IMAGE_CONNECTED
+                    ? HomeImageStore.Slot.CONNECTED : HomeImageStore.Slot.DISCONNECTED;
+            prepareHomeImageCrop(slot, data.getData());
+        }
+        if (requestCode == REQUEST_EXPORT_NAVIGATION_LOG && resultCode == RESULT_OK
+                && data != null && data.getData() != null) {
+            copyNavigationLog(data.getData());
+        }
         if (requestCode == REQUEST_INSTALL_PACKAGE) {
             // 安装成功时进程会被替换；能回到这里说明用户取消了安装。
             if (appUpdatePageVisible) {
@@ -2223,7 +2596,7 @@ public final class MainActivity extends Activity {
                         + "\n\n断开后 "
                         + (BoxProtocolSession.MANUAL_DISCONNECT_COOLDOWN_MS / 1000)
                         + " 秒内不会自动回连，避免刚断开又被连上。"
-                        + "需要恢复时可在手机上重新连接，或用下方「指定回连手机」点名。")
+                        + "盒子再次发现手机时，可点主页的连接按钮，也可在设置里指定回连手机。")
                 .setPositiveButton("断开", (dialog, which) -> {
                     boolean sent = service.manualDisconnectPhone();
                     Toast.makeText(this, sent
@@ -2478,15 +2851,10 @@ public final class MainActivity extends Activity {
         applyKeepScreenOn(enabled);
     }
 
-    void onAspectChanged() {
-        layoutVideo();
-    }
-
     void onFullscreenChanged() {
         if (projectionMode) {
             applyImmersive(isFullscreenApp());
             updateRootPadding();
-            layoutVideo();
         }
     }
 
@@ -2506,7 +2874,7 @@ public final class MainActivity extends Activity {
         if (connectionService != null) connectionService.updateVideoSettings(size[0], size[1]);
         onNavigationBarChanged();
         selectedCarLogo = findCarLogo(CarLogoUpload.DEFAULT_PATH);
-        refreshTheme();
+        refreshUiLayout();
     }
 
     SettingsScreens.CheckResult checkMicrophone() {
@@ -2777,58 +3145,11 @@ public final class MainActivity extends Activity {
             boolean isVideo = child == videoRenderer;
             child.setVisibility(isVideo == enabled ? View.VISIBLE : View.GONE);
         }
-        if (enabled) {
-            rootPage.setBackgroundColor(0xFF000000);
-        } else {
-            rootPage.setBackground(Ui.pageBackground());
-        }
         applyImmersive(enabled && isFullscreenApp());
         updateRootPadding();
-        layoutVideo();
         if (!enabled && themeRefreshPending) {
             themeRefreshPending = false;
-            refreshTheme();
-        }
-    }
-
-    private void layoutVideo() {
-        if (rootPage == null || videoRenderer == null) {
-            return;
-        }
-        LinearLayout.LayoutParams existing = (LinearLayout.LayoutParams) videoRenderer.getLayoutParams();
-        LinearLayout.LayoutParams video = new LinearLayout.LayoutParams(existing);
-        int availableWidth = rootPage.getWidth() - rootPage.getPaddingLeft() - rootPage.getPaddingRight();
-        int availableHeight = rootPage.getHeight() - rootPage.getPaddingTop() - rootPage.getPaddingBottom();
-        boolean differentOrientation = (availableWidth > availableHeight) != (lastVideoWidth > lastVideoHeight);
-        boolean original = (getPreferences(MODE_PRIVATE).getInt("video_scale_mode", 1) == 0
-                || differentOrientation) && lastVideoWidth > 0 && lastVideoHeight > 0;
-        video.gravity = android.view.Gravity.NO_GRAVITY;
-        rootPage.setGravity(android.view.Gravity.TOP);
-        if (!projectionMode) {
-            video.width = LinearLayout.LayoutParams.MATCH_PARENT;
-            video.height = 0;
-            video.weight = 0;
-        } else if (original) {
-            if (availableWidth <= 0 || availableHeight <= 0) {
-                rootPage.post(this::layoutVideo);
-            } else {
-                int[] fitted = VideoGeometry.fit(availableWidth, availableHeight,
-                        lastVideoWidth, lastVideoHeight);
-                video.width = fitted[0];
-                video.height = fitted[1];
-                video.weight = 0;
-                video.gravity = android.view.Gravity.CENTER_HORIZONTAL;
-                rootPage.setGravity(android.view.Gravity.CENTER_VERTICAL);
-            }
-        } else {
-            video.width = LinearLayout.LayoutParams.MATCH_PARENT;
-            video.height = 0;
-            video.weight = 1.0f;
-        }
-        // Layout callbacks can re-enter here; do not request another layout if nothing changed.
-        if (existing.width != video.width || existing.height != video.height
-                || existing.weight != video.weight || existing.gravity != video.gravity) {
-            videoRenderer.setLayoutParams(video);
+            refreshUiLayout();
         }
     }
 

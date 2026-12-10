@@ -7,6 +7,6 @@
         <item name="android:colorBackgroundFloating">#FFFFFF</item>
     </style>
     <style name="AppDialogDark" parent="AppDialogDarkModern">
-        <item name="android:colorBackgroundFloating">#1A1D23</item>
+        <item name="android:colorBackgroundFloating">#151515</item>
     </style>
 </resources>

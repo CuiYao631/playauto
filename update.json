@@ -1,6 +1,7 @@
 {
-  "version": "2026.11.22.2035",
-  "versionCode": 26112220,
-  "url": "https://github.com/CuiYao631/playauto/releases/latest/download/AutoPlayReplacement-debug.apk",
-  "notes": "fix: 视频解码失败不再误判为连接失败，并补充 USB 诊断\n\n1. H.264 解码失败时首页提示改用软解，并记录到连接详情\n2. 心跳连续失败 3 次才判定链路断开，单次失败只留档\n3. 图标/触控/配对等非致命问题改为诊断信息，不再污染连接状态\n4. 加密库不可用时直接走明文握手，避免握手必然失败\n5. Android USB 打开失败时回退原生 USB 通道；会话异常结束后按退避间隔自动重连\n6. 设置 → 高级功能新增 USB 权限状态；连接详情展示系统、设备枚举与授权信息\n\nCo-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>\n"
+  "version": "2026.12.11.1629",
+  "versionCode": 26121116,
+  "url": "https://github.com/CuiYao631/playauto/releases/download/v2026.12.11.1629/AppleCarplay-Release.apk",
+  "notes": "feat(navi): 细化环岛/掉头/到达判定并统一双版本产物命名\n\n仪表导航\n- NavigationText 增加环岛驶出状态机：区分「进入环岛」与「驶出环岛」，\n  距离可能先于动作上报，按上跳距离保留出口读数\n- 掉头改为预览窗口内才显示掉头图标，否则按直行处理\n- 新增到达目的地判定：到达后保持最后指引，收到 NaviStatus=0 才清空\n- 新增重新规划路线识别（机动类型 0 + 道路名「重新规划路线」→ 清除指引）\n- 左前方特例：旧编号 7 + 机动类型 20 时按左前方显示\n- ClusterNaviBridge 仅在环岛/掉头/到达等关键切换时立即下发，其余沿用节流；\n  到达图标仅在 100m 内出现\n- 匝道按机动类型补左右方向（Maneuver.directionalRamp）\n- 已识别的 CCPW 与 CCPA 一样按仪表图标表发送基础左右转\n\n其他\n- 移除副屏「显示原始数据」调试行及其偏好项、尺寸回调\n- 连接服务不再支持后台连接，统一前台服务\n- 帧率档位新增 140/180/200，移除按机型强制 60 帧的特例\n- USB 设备过滤简化为按厂商 ID 匹配\n- 状态判定补充「等待盒子状态」「没有已配对手机」等空闲文案\n- 构建产物改名为 AppleCarplay-Release.apk / AppleCarplay-S111.apk，\n  CI 与构建脚本、README 同步更新\n- 自检补充环岛驶出、掉头预览、到达与重新规划等用例\n",
+  "urlS111": "https://github.com/CuiYao631/playauto/releases/download/v2026.12.11.1629/AppleCarplay-S111.apk"
 }

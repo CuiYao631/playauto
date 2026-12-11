@@ -38,24 +38,20 @@ jobs:
           packages: "platforms;android-35 build-tools;35.0.0"
 
       - name: Build standard and S111 APKs
-        run: |
-          ./build-apk.sh
-          mkdir -p build/release
-          cp build/manual/AutoPlayReplacement-debug.apk build/release/AppleCarplay-Release.apk
-          cp build/s111/PlayAuto-S111.apk build/release/AppleCarplay-S111.apk
+        run: ./build-apk.sh
 
       - name: Upload standard APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: AppleCarplay-Release
-          path: build/release/AppleCarplay-Release.apk
+          path: build/manual/AppleCarplay-Release.apk
           if-no-files-found: error
 
       - name: Upload S111 APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: AppleCarplay-S111
-          path: build/release/AppleCarplay-S111.apk
+          path: build/s111/AppleCarplay-S111.apk
           if-no-files-found: error
 
       - name: Verify both APKs share a version
@@ -63,9 +59,9 @@ jobs:
         run: |
           set -eu
           AAPT="$ANDROID_HOME/build-tools/35.0.0/aapt"
-          APK="build/release/AppleCarplay-Release.apk"
+          APK="build/manual/AppleCarplay-Release.apk"
           BADGING=$("$AAPT" dump badging "$APK")
-          S111_BADGING=$("$AAPT" dump badging "build/release/AppleCarplay-S111.apk")
+          S111_BADGING=$("$AAPT" dump badging "build/s111/AppleCarplay-S111.apk")
           STANDARD_PACKAGE=$(printf '%s\n' "$BADGING" | sed -n '/^package:/p')
           S111_PACKAGE=$(printf '%s\n' "$S111_BADGING" | sed -n '/^package:/p')
           if [ -z "$STANDARD_PACKAGE" ] || [ "$STANDARD_PACKAGE" != "$S111_PACKAGE" ]; then
@@ -135,8 +131,8 @@ jobs:
 
           # 描述内容就是提交信息本身，应用内更新弹窗会原样展示
           gh release create "$TAG" \
-              "build/release/AppleCarplay-Release.apk" \
-              "build/release/AppleCarplay-S111.apk" \
+              "build/manual/AppleCarplay-Release.apk" \
+              "build/s111/AppleCarplay-S111.apk" \
               --title "PlayAuto $VERSION" \
               --notes-file "$RUNNER_TEMP/notes.txt"
 

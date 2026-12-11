@@ -238,7 +238,7 @@ final class Ui {
         if (containsAny(message, "失败", "未通过", "无效", "异常", "未响应", "未加载", "已中断", "无法绑定")) {
             return STATE_ERROR;
         }
-        if (containsAny(message, "未连接", "已断开")) {
+        if (containsAny(message, "未连接", "已断开", "未检测到支持的 USB 设备", "USB 设备已拔出")) {
             return STATE_IDLE;
         }
         if (containsAny(message, "握手完成", "Legacy CMD_OPEN", "视频帧")) {
@@ -257,7 +257,7 @@ final class Ui {
         if (containsAny(message, "失败", "异常")) {
             return STATE_ERROR;
         }
-        if (containsAny(message, "未连接", "已断开", "等待手机连接")) {
+        if (containsAny(message, "未连接", "已断开", "等待手机连接", "等待盒子状态", "没有已配对手机")) {
             return STATE_IDLE;
         }
         if (containsAny(message, "已连接", "工作中")) {

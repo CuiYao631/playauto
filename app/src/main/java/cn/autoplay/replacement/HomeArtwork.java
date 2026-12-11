@@ -11,6 +11,7 @@ final class HomeArtwork extends ImageView {
     private final DefaultHomeArtwork defaults = new DefaultHomeArtwork();
     private HomeImageStore.Slot slot;
     private int contentBottom;
+    private String statusText = "设备未连接";
 
     HomeArtwork(Context context) {
         super(context);
@@ -37,6 +38,13 @@ final class HomeArtwork extends ImageView {
         invalidate();
     }
 
+    void setStatusText(String text) {
+        if (!statusText.equals(text)) {
+            statusText = text;
+            invalidate();
+        }
+    }
+
     void setContentBottom(int bottom) {
         if (contentBottom != bottom) {
             contentBottom = bottom;
@@ -45,11 +53,22 @@ final class HomeArtwork extends ImageView {
     }
 
     @Override
+    public boolean onTouchEvent(android.view.MotionEvent event) {
+        if (getDrawable() == null && event.getActionMasked() == android.view.MotionEvent.ACTION_DOWN
+                && !defaults.containsIcon(event.getX(), event.getY(), getWidth(), getHeight(), artworkHeight())) {
+            return false;
+        }
+        return super.onTouchEvent(event);
+    }
+
+    private int artworkHeight() {
+        return contentBottom > 0 ? Math.min(contentBottom, getHeight()) : getHeight();
+    }
+
+    @Override
     protected void onDraw(Canvas canvas) {
         if (getDrawable() == null) {
-            int contentHeight = contentBottom > 0 ? Math.min(contentBottom, getHeight()) : getHeight();
-            defaults.draw(canvas, getWidth(), getHeight(), contentHeight,
-                    slot == HomeImageStore.Slot.CONNECTED);
+            defaults.draw(canvas, getWidth(), getHeight(), artworkHeight(), statusText);
         } else {
             super.onDraw(canvas);
         }

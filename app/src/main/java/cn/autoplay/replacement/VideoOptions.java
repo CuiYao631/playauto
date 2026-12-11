@@ -43,11 +43,6 @@ final class VideoOptions {
         return previous == 0 ? 30 : previous == 1 ? 60 : effectiveFrameRate(HARDWARE, previous);
     }
 
-    static int defaultFrameRate(String device, String productDevice) {
-        return "Freescale-SABRESD-MX6DQ-4.4.2(19)".equals(device)
-                || "HUAWEI-ICHU-X1EV-ICHU-X1EV-10(29)".equals(productDevice) ? 60 : DEFAULT_FPS;
-    }
-
     static int automaticDpi(int width, int height) {
         validateSize(width, height);
         int maxW = width > height ? 1280 : 720;

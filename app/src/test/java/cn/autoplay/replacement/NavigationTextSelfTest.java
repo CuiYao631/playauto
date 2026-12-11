@@ -74,9 +74,13 @@ public final class NavigationTextSelfTest {
         testTurnAfterRouteEnd();
         testArrivalOnDestinationSide();
         testArrivalAfterLastTurn();
+        testNavigationEndedBeforeArrival();
+        testReplanningClearsManeuver();
         testExplicitRoundaboutExit();
         testStraightAfterPreviousTurn();
         testRightTurnFollowedByUTurn();
+        testLeftForwardManeuver();
+        testDirectionalRamp();
 
         check(NavigationText.hasNavigationContent(new JSONObject("{\"NaviRemainDistance\":1}")),
                 "content detector sees distance");
@@ -94,7 +98,8 @@ public final class NavigationTextSelfTest {
         sampled.update(new JSONObject("{\"NaviRoadName\":\"进入 中贸街\","
                 + "\"NaviOrderType\":6,\"NaviTurnAngle\":4,"
                 + "\"NaviManeuverType\":4,\"NaviOrderTypeNew\":8}"), 2000);
-        check(sampled.maneuver() == Maneuver.UTURN, "完整字段组合解析为掉头");
+        check(sampled.isUTurnInstruction(), "完整字段组合解析为掉头");
+        check(sampled.maneuver() == Maneuver.STRAIGHT, "掉头距离未知时保持直行");
 
         sampled.update(new JSONObject("{\"NaviRoadName\":\"中贸街\","
                 + "\"NaviOrderType\":6,\"NaviTurnAngle\":2,\"NaviTurnSide\":1,"
@@ -109,7 +114,7 @@ public final class NavigationTextSelfTest {
                 "无 OrderTypeNew 时用 ManeuverType 48 → 急右转");
         degraded.update(new JSONObject("{\"NaviOrderTypeNew\":2,\"NaviManeuverType\":48}"), 2000);
         check(degraded.maneuver() == Maneuver.LEFT, "OrderTypeNew 优先于 ManeuverType");
-        degraded.update(new JSONObject("{\"NaviOrderTypeNew\":19,\"NaviTurnSide\":1}"), 3000);
+        degraded.update(new JSONObject("{\"NaviOrderTypeNew\":19,\"NaviTurnSide\":1,\"NaviRemainDistance\":50}"), 3000);
         check(degraded.maneuver() == Maneuver.UTURN, "掉头场景忽略 TurnSide");
         degraded.update(new JSONObject("{\"NaviOrderTypeNew\":13,\"NaviTurnSide\":2}"), 4000);
         check(degraded.maneuver() == Maneuver.ROUNDABOUT, "环岛场景忽略 TurnSide");
@@ -118,17 +123,17 @@ public final class NavigationTextSelfTest {
         NavigationText turn = new NavigationText();
         ClusterNaviBridge bridge = new ClusterNaviBridge(new ClusterNavi());
         turn.update(new JSONObject("{\"NaviRemainDistance\":100,\"NaviOrderTypeNew\":2}"), 1000);
-        checkClusterTurn(bridge, turn, 1000, 22);
+        checkClusterTurn(bridge, turn, 1000, 27);
         turn.update(new JSONObject("{\"NaviOrderTypeNew\":3}"), 2000);
-        checkClusterTurn(bridge, turn, 2000, 27);
+        checkClusterTurn(bridge, turn, 2000, 22);
         turn.update(new JSONObject("{\"NaviOrderTypeNew\":1}"), 3000);
         checkClusterTurn(bridge, turn, 3000, 17);
         NavigationText fallback = new NavigationText();
         ClusterNaviBridge fallbackBridge = new ClusterNaviBridge(new ClusterNavi());
         fallback.update(new JSONObject("{\"NaviRemainDistance\":100,\"NaviTurnSide\":2}"), 1000);
-        checkClusterTurn(fallbackBridge, fallback, 1000, 22);
+        checkClusterTurn(fallbackBridge, fallback, 1000, 27);
         fallback.update(new JSONObject("{\"NaviTurnSide\":1}"), 2000);
-        checkClusterTurn(fallbackBridge, fallback, 2000, 27);
+        checkClusterTurn(fallbackBridge, fallback, 2000, 22);
 
         BoxModel ccpa = BoxModel.fromFirmwareVersion("2026.07.31.1733OHY");
         NavigationText ccpaTurn = new NavigationText();
@@ -142,6 +147,23 @@ public final class NavigationTextSelfTest {
         ccpaTurn.update(new JSONObject("{\"NaviOrderTypeNew\":60,\"NaviManeuverType\":48}"), 4000);
         checkClusterTurn(ccpaBridge, ccpaTurn, ccpa, 4000, 22);
         check(ClusterNaviBridge.iconIdFor(fallback, ccpa) == 22, "CCPA right turn from turn side");
+
+        BoxModel ccpw = BoxModel.fromFirmwareVersion("2025.04.17.1054CMP");
+        check(ccpw == BoxModel.CCPW, "Firmware from the CCPW navigation log");
+        NavigationText ccpwTurn = new NavigationText();
+        ClusterNaviBridge ccpwBridge = new ClusterNaviBridge(new ClusterNavi());
+        ccpwTurn.update(new JSONObject("{\"NaviOrderType\":6,\"NaviManeuverType\":1,"
+                + "\"NaviTurnAngle\":2,\"NaviTurnSide\":1}"), 1000);
+        ccpwTurn.update(new JSONObject("{\"NaviRemainDistance\":42}"), 1100);
+        checkClusterTurn(ccpwBridge, ccpwTurn, ccpw, 1100, 27);
+        ccpwTurn.update(new JSONObject("{\"NaviOrderType\":6,\"NaviManeuverType\":2,"
+                + "\"NaviTurnAngle\":2,\"NaviTurnSide\":2,\"NaviRemainDistance\":37}"), 2100);
+        checkClusterTurn(ccpwBridge, ccpwTurn, ccpw, 2100, 22);
+        ccpwTurn.update(new JSONObject("{\"NaviOrderType\":6,\"NaviManeuverType\":4,\"NaviTurnAngle\":4}"), 2200);
+        ccpwTurn.update(new JSONObject("{\"NaviRemainDistance\":105}"), 2300);
+        check(ccpwTurn.debugLine().contains("TurnSide=-1"), "CCPW U-turn discards previous right side");
+        checkClusterTurn(ccpwBridge, ccpwTurn, ccpw, 2300, 25);
+
 
         state.clear("Disconnected");
         check(state.text().equals("导航\nDisconnected"), "Disconnect clears all navigation data");
@@ -170,21 +192,67 @@ public final class NavigationTextSelfTest {
         System.out.println("NavigationTextSelfTest passed");
     }
 
+    private static void testDirectionalRamp() throws Exception {
+        NavigationText state = new NavigationText();
+        ClusterNaviBridge bridge = new ClusterNaviBridge(new ClusterNavi());
+        state.update(new JSONObject("{\"NaviRoadName\":\"江滨大道\",\"NaviOrderType\":7,"
+                + "\"NaviManeuverType\":13,\"NaviOrderTypeNew\":22,\"NaviTurnSide\":2,"
+                + "\"NaviRemainDistance\":301}"), 1000);
+        check(state.maneuver() == Maneuver.KEEP_LEFT, "Explicit keep-left resolves ramp direction");
+        checkClusterTurn(bridge, state, BoxModel.CCPA, 1000, ClusterNaviIcons.ID_KEEP_LEFT);
+        state.update(new JSONObject("{\"NaviRemainDistance\":281}"), 2000);
+        checkClusterTurn(bridge, state, BoxModel.CCPA, 2000, ClusterNaviIcons.ID_KEEP_LEFT);
+        state.update(new JSONObject("{\"NaviOrderType\":8,\"NaviManeuverType\":14,"
+                + "\"NaviOrderTypeNew\":21,\"NaviRemainDistance\":113}"), 3000);
+        check(state.maneuver() == Maneuver.KEEP_RIGHT, "Explicit keep-right resolves ramp direction");
+        checkClusterTurn(bridge, state, BoxModel.CCPA, 3000, ClusterNaviIcons.ID_KEEP_RIGHT);
+        check(ClusterNaviBridge.iconIdFor(22, -1) == ClusterNaviIcons.ID_KEEP_RIGHT,
+                "Ramp without explicit direction keeps its fallback");
+    }
+
+    private static void testLeftForwardManeuver() throws Exception {
+        NavigationText state = new NavigationText();
+        ClusterNaviBridge bridge = new ClusterNaviBridge(new ClusterNavi());
+        state.update(new JSONObject("{\"NaviOrderType\":6,\"NaviManeuverType\":2,"
+                + "\"NaviOrderTypeNew\":3,\"NaviTurnSide\":2,\"NaviRemainDistance\":548}"), 1000);
+        state.update(new JSONObject("{\"NaviRoadName\":\"海江路\",\"NaviOrderType\":7,"
+                + "\"NaviManeuverType\":20,\"NaviOrderTypeNew\":2}"), 1004);
+        check(state.maneuver() == Maneuver.SLIGHT_LEFT, "Recorded left-forward maneuver");
+        checkClusterTurn(bridge, state, BoxModel.CCPA, 1004, ClusterNaviIcons.ID_KEEP_LEFT);
+        state.update(new JSONObject("{\"NaviRemainDistance\":450}"), 2004);
+        checkClusterTurn(bridge, state, BoxModel.CCPA, 2004, ClusterNaviIcons.ID_KEEP_LEFT);
+        state.update(new JSONObject("{\"NaviOrderType\":8,\"NaviManeuverType\":21,"
+                + "\"NaviOrderTypeNew\":3,\"NaviRemainDistance\":148}"), 3004);
+        checkClusterTurn(bridge, state, BoxModel.CCPA, 3004, ClusterNaviIcons.ID_RIGHT);
+        state.update(new JSONObject("{\"NaviOrderType\":6,\"NaviManeuverType\":1,"
+                + "\"NaviOrderTypeNew\":2,\"NaviRemainDistance\":82}"), 4004);
+        checkClusterTurn(bridge, state, BoxModel.CCPA, 4004, ClusterNaviIcons.ID_LEFT);
+    }
+
     private static void testRightTurnFollowedByUTurn() throws Exception {
         NavigationText state = new NavigationText();
         ClusterNaviBridge bridge = new ClusterNaviBridge(new ClusterNavi());
         state.update(new JSONObject("{\"NaviOrderType\":8,\"NaviManeuverType\":21,"
-                + "\"NaviOrderTypeNew\":3,\"NaviRemainDistance\":83}"), 1000);
+                + "\"NaviOrderTypeNew\":3,\"NaviRemainDistance\":583}"), 1000);
         checkClusterTurn(bridge, state, BoxModel.CCPA, 1000, 22);
         state.update(new JSONObject("{\"NaviOrderType\":6,\"NaviTurnAngle\":4,"
                 + "\"NaviManeuverType\":4,\"NaviOrderTypeNew\":8}"), 1100);
-        check(state.maneuver() == Maneuver.UTURN, "Recorded Apple Maps U-turn");
-        state.update(new JSONObject("{\"NaviRemainDistance\":75}"), 2000);
-        checkClusterTurn(bridge, state, BoxModel.CCPA, 2000, 25);
+        check(state.isUTurnInstruction(), "Recorded Apple Maps U-turn");
+        state.update(new JSONObject("{\"NaviRemainDistance\":501}"), 2000);
+        check(state.maneuver() == Maneuver.STRAIGHT, "U-turn outside 500 metres keeps straight");
+        checkClusterTurn(bridge, state, BoxModel.CCPA, 2000, ClusterNaviIcons.ID_KEEP_STRAIGHT);
+        state.update(new JSONObject("{\"NaviRemainDistance\":500}"), 2050);
+        check(state.maneuver() == Maneuver.UTURN, "U-turn starts at 500 metres");
+        checkClusterTurn(bridge, state, BoxModel.CCPA, 2050, ClusterNaviIcons.ID_UTURN_LEFT);
         state.update(new JSONObject("{\"NaviRemainDistance\":26}"), 3000);
-        checkClusterTurn(bridge, state, BoxModel.CCPA, 3000, 25);
+        checkClusterTurn(bridge, state, BoxModel.CCPA, 3050, ClusterNaviIcons.ID_UTURN_LEFT);
         state.update(new JSONObject("{\"NaviManeuverType\":3}"), 4000);
-        checkClusterTurn(bridge, state, BoxModel.CCPA, 4000, 17);
+        checkClusterTurn(bridge, state, BoxModel.CCPA, 4050, 17);
+
+        state.update(new JSONObject("{\"NaviOrderTypeNew\":19,\"NaviRemainDistance\":501}"), 5050);
+        checkClusterTurn(bridge, state, BoxModel.CCPW, 5050, ClusterNaviIcons.ID_KEEP_STRAIGHT);
+        state.update(new JSONObject("{\"NaviRemainDistance\":500}"), 5100);
+        checkClusterTurn(bridge, state, BoxModel.CCPW, 5100, ClusterNaviIcons.ID_UTURN_LEFT);
     }
 
     private static void checkClusterTurn(ClusterNaviBridge bridge, NavigationText state,
@@ -222,14 +290,23 @@ public final class NavigationTextSelfTest {
     private static void testArrivalOnDestinationSide() throws Exception {
         NavigationText state = new NavigationText();
         ClusterNaviBridge bridge = new ClusterNaviBridge(new ClusterNavi());
+        state.update(new JSONObject("{\"NaviRemainDistance\":93,\"NaviDistanceToDestination\":94}"), 1000);
+        state.update(new JSONObject("{\"NaviOrderType\":2,\"NaviManeuverType\":24,"
+                + "\"NaviOrderTypeNew\":15,\"NaviRoadName\":\"目的地在你左侧：珠山\"}"), 1004);
+        check(state.maneuver() == Maneuver.ARRIVE, "Recognize the recorded left-side destination");
+        checkClusterTurn(bridge, state, BoxModel.CCPA, 1004, ClusterNaviIcons.ID_ARRIVE);
+        state.update(new JSONObject("{\"NaviRemainDistance\":96}"), 2004);
+        checkClusterTurn(bridge, state, BoxModel.CCPA, 2004, ClusterNaviIcons.ID_ARRIVE);
+        state.update(new JSONObject("{\"NaviRemainDistance\":0}"), 2100);
+        checkClusterTurn(bridge, state, BoxModel.CCPA, 2100, ClusterNaviIcons.ID_ARRIVE);
+
+        state.markStarted(2200);
+        bridge.reset();
         state.update(new JSONObject("{\"NaviOrderTypeNew\":15,\"NaviManeuverType\":25,"
-                + "\"NaviRoadName\":\"目的地在你右侧：站点\",\"NaviRemainDistance\":20}"), 1000);
-        check(state.maneuver() == Maneuver.ARRIVE, "Destination wording resolves to arrival");
-        checkClusterTurn(bridge, state, BoxModel.CCPA, 1000, 6);
-        state.update(new JSONObject("{\"NaviRemainDistance\":10}"), 2000);
-        checkClusterTurn(bridge, state, BoxModel.CCPA, 2000, 6);
+                + "\"NaviRoadName\":\"目的地在你右侧：站点\",\"NaviRemainDistance\":250}"), 2200);
+        checkClusterTurn(bridge, state, BoxModel.CCPA, 2200, ClusterNaviIcons.ID_KEEP_STRAIGHT);
         state.update(new JSONObject("{\"NaviManeuverType\":12,\"NaviRoadName\":\"驶出环岛\"}"), 3000);
-        checkClusterTurn(bridge, state, BoxModel.CCPA, 3000, 251);
+        checkClusterTurn(bridge, state, BoxModel.CCPA, 3200, 251);
     }
 
     private static void testArrivalAfterLastTurn() throws Exception {
@@ -238,53 +315,126 @@ public final class NavigationTextSelfTest {
         state.update(new JSONObject("{\"NaviRoadName\":\"右转\",\"NaviOrderType\":6,"
                 + "\"NaviTurnAngle\":2,\"NaviTurnSide\":2,\"NaviManeuverType\":2,"
                 + "\"NaviOrderTypeNew\":3,\"NaviRemainDistance\":0,"
-                + "\"NaviDistanceToDestination\":79,\"NaviTimeToDestination\":0}"), 1000);
+                + "\"NaviDistanceToDestination\":301,\"NaviTimeToDestination\":0}"), 1000);
         checkClusterTurn(bridge, state, BoxModel.CCPA, 1000, 22);
 
         state.update(new JSONObject("{\"NaviOrderType\":2,\"NaviManeuverType\":12,"
                 + "\"NaviOrderTypeNew\":15}"), 1016);
         check(state.maneuver() == Maneuver.ARRIVE, "Arrival packet needs no new road name");
-        check(state.approachingDestinationDistance() == 79,
+        check(state.approachingDestinationDistance() == 301,
                 "Arrival approach ignores the zero distance from the completed turn");
-        checkClusterTurn(bridge, state, BoxModel.CCPA, 1016, ClusterNaviIcons.ID_APPROACH_DESTINATION);
-        state.update(new JSONObject("{\"NaviRemainDistance\":7}"), 1200);
-        check(state.approachingDestinationDistance() == 7, "Arrival stage has its own distance");
-        check(bridge.onNavigationUpdate(state, BoxModel.CCPA, 1200).isEmpty(),
-                "Repeated arrival still respects the normal throttle");
-        checkClusterTurn(bridge, state, BoxModel.CCPA, 6000, ClusterNaviIcons.ID_APPROACH_DESTINATION);
+        check(bridge.onNavigationUpdate(state, BoxModel.CCPA, 1016).isEmpty(),
+                "Keep the last turn before showing the destination preview");
 
-        state.markEnded(6200);
-        checkClusterTurn(bridge, state, BoxModel.CCPA, 6200, ClusterNaviIcons.ID_ARRIVE);
-        state.expireEnd(6200 + NavigationText.CLEAR_DEBOUNCE_MS + 1);
-        check(!state.shouldShow(9400), "Arrival clears after navigation ends");
+        state.update(new JSONObject("{\"NaviRemainDistance\":250}"), 1100);
+        check(bridge.onNavigationUpdate(state, BoxModel.CCPA, 1100).isEmpty(),
+                "Keep the previous turn at 250 metres");
+        state.update(new JSONObject("{\"NaviRemainDistance\":101}"), 2100);
+        check(bridge.onNavigationUpdate(state, BoxModel.CCPA, 2100).isEmpty(),
+                "Keep the previous turn at 101 metres");
+        state.update(new JSONObject("{\"NaviRemainDistance\":100}"), 2200);
+        checkClusterTurn(bridge, state, BoxModel.CCPA, 2200, ClusterNaviIcons.ID_ARRIVE);
+        check(!state.destinationReached() && !state.endPending(), "Showing the icon does not end navigation");
+
+        state.update(new JSONObject("{\"NaviRemainDistance\":0}"), 2300);
+        check(state.destinationReached() && !state.endPending(), "Zero distance confirms arrival without timing a clear");
+        checkClusterTurn(bridge, state, BoxModel.CCPA, 2300, ClusterNaviIcons.ID_ARRIVE);
+        state.expireEnd(10_000);
+        check(state.shouldShow(10_000) && !state.endPending(), "Keep arrival visible without an end signal");
+        state.update(new JSONObject("{\"NaviRemainDistance\":0,\"NaviStatus\":0}"), 10_100);
+        state.markEnded(10_600);
+        check(state.endClearDelay(10_600) == 2500, "A repeated end signal cannot postpone the clear");
+        check(state.shouldShow(13_099), "Arrival remains visible during the end debounce");
+        state.expireEnd(13_100);
+        check(!state.shouldShow(13_100) && !state.endPending(), "Only an end signal starts the clear");
         check(bridge.onNavigationEnded().size() == 2, "Ending clears the arrival icon");
+        state.update(new JSONObject("{\"NaviRemainDistance\":0}"), 14_000);
+        check(!state.shouldShow(14_000), "A trailing distance packet cannot restart navigation");
+        state.update(new JSONObject("{\"NaviStatus\":1,\"NaviRemainDistance\":260,"
+                + "\"NaviOrderTypeNew\":2}"), 15_000);
+        checkClusterTurn(bridge, state, BoxModel.CCPA, 15_000, 27);
+    }
+
+    private static void testNavigationEndedBeforeArrival() throws Exception {
+        NavigationText state = new NavigationText();
+        ClusterNaviBridge bridge = new ClusterNaviBridge(new ClusterNavi());
+        state.update(new JSONObject("{\"NaviOrderType\":2,\"NaviManeuverType\":24,"
+                + "\"NaviOrderTypeNew\":15,\"NaviRoadName\":\"目的地在你左侧：珠山\","
+                + "\"NaviRemainDistance\":89}"), 1000);
+        checkClusterTurn(bridge, state, 1000, ClusterNaviIcons.ID_ARRIVE);
+        state.markEnded(1200);
+        check(!state.destinationReached(), "A stop event alone does not confirm arrival");
+        checkClusterTurn(bridge, state, 1200, ClusterNaviIcons.ID_CLEAR);
+        state.expireEnd(4200);
+        check(!state.shouldShow(4200) && bridge.onNavigationEnded().size() == 2,
+                "Stopping before arrival still clears the cluster");
+    }
+
+    private static void testReplanningClearsManeuver() throws Exception {
+        NavigationText state = new NavigationText();
+        ClusterNaviBridge bridge = new ClusterNaviBridge(new ClusterNavi());
+        state.update(new JSONObject("{\"NaviOrderType\":2,\"NaviManeuverType\":12,"
+                + "\"NaviOrderTypeNew\":15,\"NaviRemainDistance\":214}"), 1000);
+        checkClusterTurn(bridge, state, 1000, ClusterNaviIcons.ID_KEEP_STRAIGHT);
+        state.update(new JSONObject("{\"NaviManeuverType\":0,\"NaviRoadName\":\"重新规划路线\"}"), 1100);
+        checkClusterTurn(bridge, state, 1100, ClusterNaviIcons.ID_CLEAR);
+        state.update(new JSONObject("{\"NaviRemainDistance\":93}"), 1200);
+        check(ClusterNaviBridge.iconIdFor(state, BoxModel.CCPA) == ClusterNaviIcons.ID_CLEAR,
+                "A distance update during replanning does not revive the old icon");
+        state.update(new JSONObject("{\"NaviOrderType\":6,\"NaviManeuverType\":2,"
+                + "\"NaviOrderTypeNew\":3,\"NaviRoadName\":\"右转\"}"), 2100);
+        checkClusterTurn(bridge, state, BoxModel.CCPA, 2100, ClusterNaviIcons.ID_RIGHT);
     }
 
     private static void testExplicitRoundaboutExit() throws Exception {
         NavigationText state = new NavigationText();
         ClusterNaviBridge bridge = new ClusterNaviBridge(new ClusterNavi());
-        state.update(new JSONObject("{\"NaviRemainDistance\":5147}"), 1000);
         state.update(new JSONObject("{\"NaviRoadName\":\"进入环岛\",\"NaviOrderType\":14,"
                 + "\"NaviManeuverType\":6,\"NaviOrderTypeNew\":11}"), 1001);
-        checkClusterTurn(bridge, state, BoxModel.CCPA, 1001, ClusterNaviIcons.ID_KEEP_STRAIGHT);
+        check(ClusterNaviBridge.iconIdFor(state, BoxModel.CCPA) == ClusterNaviIcons.ID_KEEP_STRAIGHT,
+                "Wait for a known distance before showing the entrance");
         state.update(new JSONObject("{\"NaviRemainDistance\":1400}"), 2001);
         check(state.maneuver() == Maneuver.STRAIGHT, "Long approach uses straight on the overlay");
         checkClusterTurn(bridge, state, BoxModel.CCPA, 2001, ClusterNaviIcons.ID_KEEP_STRAIGHT);
-        state.update(new JSONObject("{\"NaviRemainDistance\":1007}"), 3001);
+        state.update(new JSONObject("{\"NaviRemainDistance\":51}"), 3001);
         checkClusterTurn(bridge, state, BoxModel.CCPA, 3001, ClusterNaviIcons.ID_KEEP_STRAIGHT);
-        state.update(new JSONObject("{\"NaviRemainDistance\":995}"), 4001);
-        check(state.maneuver() == Maneuver.ROUNDABOUT, "Near the entry, show the roundabout");
-        checkClusterTurn(bridge, state, BoxModel.CCPA, 4001, ClusterNaviIcons.ID_ROUNDABOUT_ENTRY);
+        state.update(new JSONObject("{\"NaviRemainDistance\":50}"), 3051);
+        check(state.maneuver() == Maneuver.ROUNDABOUT, "The entry is shown at 50 metres");
+        checkClusterTurn(bridge, state, BoxModel.CCPA, 3051, ClusterNaviIcons.ID_ROUNDABOUT_ENTRY);
 
-        state.update(new JSONObject("{\"NaviOrderType\":16,\"NaviRoundaboutExit\":2,"
-                + "\"NaviManeuverType\":29,\"NaviOrderTypeNew\":37,\"NaviRemainDistance\":51}"), 5001);
+        state.update(new JSONObject("{\"NaviRemainDistance\":51}"), 5001);
+        checkClusterTurn(bridge, state, BoxModel.CCPA, 5001, ClusterNaviIcons.ID_KEEP_STRAIGHT);
+        state.update(new JSONObject("{\"NaviOrderType\":16,\"NaviRoundaboutExit\":3,"
+                + "\"NaviManeuverType\":30,\"NaviOrderTypeNew\":36}"), 5006);
         check(state.maneuver() == Maneuver.ROUNDABOUT, "Explicit exit overrides ambiguous turn code");
-        checkClusterTurn(bridge, state, BoxModel.CCPA, 5001, 239);
-        state.update(new JSONObject("{\"NaviRemainDistance\":41}"), 6001);
-        checkClusterTurn(bridge, state, BoxModel.CCPA, 6001, 239);
-        state.update(new JSONObject("{\"NaviOrderType\":6,\"NaviOrderTypeNew\":5}"), 7001);
-        check(state.roundaboutExit() == -1, "Next turn clears the former exit");
-        checkClusterTurn(bridge, state, BoxModel.CCPA, 7001, 21);
+        checkClusterTurn(bridge, state, BoxModel.CCPA, 5006, 243);
+        state.update(new JSONObject("{\"NaviRemainDistance\":41}"), 6006);
+        checkClusterTurn(bridge, state, BoxModel.CCPA, 6006, 243);
+        state.update(new JSONObject("{\"NaviRemainDistance\":32}"), 6106);
+        check(bridge.onNavigationUpdate(state, BoxModel.CCPA, 6106).isEmpty(),
+                "An unchanged exit icon still respects the normal throttle");
+        state.update(new JSONObject("{\"NaviRemainDistance\":1352}"), 7006);
+        java.util.List<ClusterNavi.Message> exitMessages = bridge.onNavigationUpdate(state, BoxModel.CCPA, 7006);
+        check(exitMessages.size() == 3
+                        && Integer.valueOf(ClusterNaviIcons.ID_ROUNDABOUT_EXIT).equals(
+                                exitMessages.get(1).extras.get("navigation_id"))
+                        && "32,m".equals(exitMessages.get(1).extras.get("navigation_dis")),
+                "Use the generic exit icon and retain the exit distance on the split packet");
+        state.update(new JSONObject("{\"NaviOrderType\":6,\"NaviOrderTypeNew\":5}"), 7011);
+        check(!state.isRoundaboutExitInstruction(), "Next turn clears the former exit");
+        check(ClusterNaviBridge.iconIdFor(state, BoxModel.CCPA) == ClusterNaviIcons.ID_ROUNDABOUT_EXIT,
+                "Hold the exit icon when the next action first arrives");
+        state.update(new JSONObject("{\"NaviRemainDistance\":1343}"), 7106);
+        check(ClusterNaviBridge.iconIdFor(state, BoxModel.CCPA) == ClusterNaviIcons.ID_ROUNDABOUT_EXIT,
+                "Keep the exit icon after 9 metres");
+        state.update(new JSONObject("{\"NaviRemainDistance\":1342}"), 7206);
+        checkClusterTurn(bridge, state, BoxModel.CCPA, 7206, 21);
+        state.update(new JSONObject("{\"NaviManeuverType\":7,\"NaviRemainDistance\":52}"), 7256);
+        checkClusterTurn(bridge, state, BoxModel.CCPW, 7256, ClusterNaviIcons.ID_ROUNDABOUT_EXIT);
+        state.update(new JSONObject("{\"NaviManeuverType\":2,\"NaviOrderTypeNew\":3}"), 7306);
+        state.update(new JSONObject("{\"NaviRemainDistance\":500}"), 7316);
+        state.update(new JSONObject("{\"NaviRemainDistance\":490}"), 7406);
+        checkClusterTurn(bridge, state, BoxModel.CCPW, 7406, 22);
     }
 
     private static void testStraightAfterPreviousTurn() throws Exception {

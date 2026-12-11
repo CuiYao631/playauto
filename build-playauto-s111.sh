@@ -8,7 +8,7 @@ fi
 
 project_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 "$project_dir/build-apk.sh"
-apk="$project_dir/build/s111/PlayAuto-S111.apk"
+apk="$project_dir/build/s111/AppleCarplay-S111.apk"
 if [ "$#" -eq 1 ] && ! [ "$apk" -ef "$1" ]; then
     mkdir -p "$(dirname -- "$1")"
     cp "$apk" "$1"

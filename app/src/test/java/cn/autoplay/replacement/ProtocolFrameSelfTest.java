@@ -12,6 +12,16 @@ public final class ProtocolFrameSelfTest {
     public static void main(String[] args) throws Exception {
         testLegacyEncodeAndDecode();
         testCryptHeaderRecognition();
+        byte[] plain = new byte[]{1, 2, 3, 4};
+        byte[] frame = ProtocolFrame.encode(1, plain, true, 12345);
+        ProtocolFrame.Header encrypted = ProtocolFrame.decodeHeader(frame, 0, 32);
+        check(encrypted.isCryptFrame() && Arrays.equals(plain, ProtocolFrame.decodePayload(
+                encrypted, Arrays.copyOfRange(frame, 16, frame.length), 12345)), "encrypted OPEN round trip");
+        for (int command : new int[]{6, 7, 170}) {
+            byte[] data = command == 170 ? new byte[0] : plain;
+            check(Arrays.equals(ProtocolFrame.encodeLegacy(command, data),
+                    ProtocolFrame.encode(command, data, true, 12345)), "plain USB frame exception");
+        }
         testCarPlayOpenPayload();
         testVideoFrameParsing();
         testDashboardFrameParsing();
@@ -26,7 +36,11 @@ public final class ProtocolFrameSelfTest {
         testVendorKeys();
         testHeadlightNightMode();
         testBoxFirmwarePayload();
-        testAutoConnectByBluetoothAddress();
+        testPairedDevices();
+        check(!BoxProtocolSession.autoConnectTimedOut(true, 7999), "wait for initial box response");
+        check(BoxProtocolSession.autoConnectTimedOut(true, 8000), "retry an unanswered request");
+        check(!BoxProtocolSession.autoConnectTimedOut(false, 8000), "protect active handshake");
+        check(BoxProtocolSession.autoConnectTimedOut(false, 30000), "recover a stalled handshake");
         testManualDisconnectFrame();
         testSteeringKeyCodeParsing();
         testFrameRateNormalization();
@@ -563,21 +577,6 @@ public final class ProtocolFrameSelfTest {
         check(empty.text().contains("等待盒子上报导航数据"), "fresh navigation shows waiting text");
         check(empty.maneuver() == Maneuver.STRAIGHT, "fresh navigation defaults to straight");
 
-        // 悬浮窗调试行：未下发必须显示 -1，不能美化成 0 或空
-        String fresh = empty.rawLine();
-        check(fresh.contains("转向=-1"), "raw line keeps -1 turn code");
-        check(fresh.contains("机动=-1"), "raw line keeps -1 maneuver type");
-        check(fresh.contains("距离=-1"), "raw line keeps -1 distance");
-        check(fresh.contains("角度=-1"), "raw line keeps -1 angle");
-        check(fresh.contains("侧=-1"), "raw line keeps -1 side");
-        check(!fresh.contains("转向=0"), "raw line does not fake a turn code");
-
-        // 悬浮窗调试行的图标摘要：实车样本 OrderTypeNew=8 / ManeuverType=4 → 17 直行
-        check("17 直行".equals(ClusterNaviIcons.summary(17)), "summary 17 直行");
-        check("17 直行".equals(ClusterNaviIcons.summary(
-                ClusterNaviBridge.iconIdFor(8, 4))), "summary of 8/4 is 17 直行");
-        check(ClusterNaviIcons.summary(-1).contains("不在表内"), "summary of -1 is unknown");
-
         // NaviOrderTypeNew 映射：高德转向图标编号（样本来自真机 42/200 实抓）
         check(Maneuver.fromOrderTypeNew(1) == Maneuver.STRAIGHT, "1 直行");
         check(Maneuver.fromOrderTypeNew(2) == Maneuver.LEFT, "2 左转");
@@ -753,8 +752,8 @@ public final class ProtocolFrameSelfTest {
         check(VideoOptions.normalizeFrameRate(35) == 30, "35 collapses to 30");
         check(VideoOptions.normalizeFrameRate(25) == 30, "25 collapses to 30");
         check(VideoOptions.normalizeFrameRate(20) == 30, "20 collapses to 30");
-        check(VideoOptions.normalizeFrameRate(0) == 30, "unset collapses to default 30");
-        check(VideoOptions.normalizeFrameRate(-1) == 30, "negative collapses to default");
+        check(VideoOptions.normalizeFrameRate(0) == 30, "unset resolves to default 30");
+        check(VideoOptions.normalizeFrameRate(-1) == 30, "negative resolves to default");
         // 归一化后的值必须能通过 effectiveFrameRate 校验
         for (int raw : new int[]{20, 25, 30, 35, 40, 45, 50, 55, 60}) {
             int normalized = VideoOptions.normalizeFrameRate(raw);
@@ -933,7 +932,7 @@ public final class ProtocolFrameSelfTest {
                 "vendor VR short press sends home");
     }
 
-    private static void testAutoConnectByBluetoothAddress() {
+    private static void testPairedDevices() {
         // MAC 校验：17 字符 AA:BB:CC:DD:EE:FF
         check(BoxProtocolSession.isValidBluetoothMac("AA:BB:CC:DD:EE:FF"), "uppercase mac accepted");
         check(BoxProtocolSession.isValidBluetoothMac("aa:bb:cc:dd:ee:ff"), "lowercase mac accepted");
@@ -947,26 +946,6 @@ public final class ProtocolFrameSelfTest {
         check(!BoxProtocolSession.isValidBluetoothMac(null), "null mac rejected");
         // 名字里恰好含 17 字符的行不能被当成 MAC
         check(!BoxProtocolSession.isValidBluetoothMac("iPhone 15 Pro Max"), "device name rejected");
-
-        // cmd 17 负载：17 字节 ASCII，大写
-        byte[] payload = BoxProtocolSession.createAutoConnectAddressPayload("aa:bb:cc:dd:ee:ff");
-        check(payload.length == 17, "auto-connect payload is 17 bytes");
-        String decoded = new String(payload, StandardCharsets.US_ASCII);
-        check(decoded.equals("AA:BB:CC:DD:EE:FF"), "auto-connect payload is uppercased ascii");
-
-        // 用户用 '-' 输入时统一规范化成 ':'
-        byte[] hyphenPayload = BoxProtocolSession.createAutoConnectAddressPayload("aa-bb-cc-dd-ee-ff");
-        check(new String(hyphenPayload, StandardCharsets.US_ASCII).equals("AA:BB:CC:DD:EE:FF"),
-                "hyphen mac normalized to colon form");
-
-        // 非法地址必须拒绝，不能把脏数据写进 USB
-        boolean threw = false;
-        try {
-            BoxProtocolSession.createAutoConnectAddressPayload("not-a-mac");
-        } catch (IllegalArgumentException expected) {
-            threw = true;
-        }
-        check(threw, "invalid mac throws");
 
         // cmd 18 负载解析：每行「17 字符 MAC + 名字」，结尾 \0
         String raw = "AA:BB:CC:DD:EE:FFiPhone 15\n"
@@ -1176,12 +1155,7 @@ public final class ProtocolFrameSelfTest {
     }
 
     private static void testOriginalVideoOptions() {
-        check(VideoOptions.DEFAULT_FPS == 30, "original regular default is 30fps");
-        check(VideoOptions.defaultFrameRate("Freescale-SABRESD-MX6DQ-4.4.2(19)", "") == 60,
-                "original Freescale default override is retained");
-        check(VideoOptions.defaultFrameRate("", "HUAWEI-ICHU-X1EV-ICHU-X1EV-10(29)") == 60,
-                "original Huawei default override is retained");
-        check(VideoOptions.defaultFrameRate("generic", "generic") == 30, "generic original frame rate");
+        check(VideoOptions.DEFAULT_FPS == 30, "default frame rate is 30fps");
         check(Arrays.equals(VideoOptions.FRAME_RATES, new int[]{60, 55, 50, 45, 40, 35, 30, 25, 20}),
                 "original main-screen frame-rate choices");
         for (int rate : VideoOptions.FRAME_RATES) {
@@ -1344,7 +1318,7 @@ public final class ProtocolFrameSelfTest {
         ByteBuffer open = ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN);
         check(open.getInt(0) == 1920, "open width");
         check(open.getInt(4) == 1080, "open height");
-        check(open.getInt(8) == 30, "original default open frame rate");
+        check(open.getInt(8) == 30, "default open frame rate reaches the box");
         check(open.getInt(20) == 255, "box version code");
         check(open.getInt(24) == 2, "CarPlay mode");
         check(BoxOpenRequest.versionCodeFallback("2021.12.22.1647CMP") == 255, "P firmware fallback");

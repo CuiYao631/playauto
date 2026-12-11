@@ -71,6 +71,7 @@ final class ClusterNaviIcons {
     /** 环岛第 1 出口；之后每档 +4（235/239/243…）。 */
     static final int ID_ROUNDABOUT_EXIT_1 = 235;
     static final int ID_ROUNDABOUT_ENTRY = 327;
+    static final int ID_ROUNDABOUT_EXIT = 331;
 
     /** 47 项，顺序与规范 §6 一致。 */
     static final List<Icon> ALL = Collections.unmodifiableList(Arrays.asList(
@@ -103,7 +104,7 @@ final class ClusterNaviIcons {
             new Icon(ID_ROUNDABOUT_ENTRY, 0x35, 0x00, "驶入环岛", true),
             new Icon(328, 0x36, 0x00, "即将到达途经点", true),
             new Icon(330, 0xFF, 0x01, "驶入环岛（右舵）", false, RHD),
-            new Icon(331, 0xFF, 0x04, "前方出口驶出环岛", true),
+            new Icon(ID_ROUNDABOUT_EXIT, 0xFF, 0x04, "前方出口驶出环岛", true),
             new Icon(ID_KEEP_STRAIGHT, 0x10, 0x03, "沿当前道路长距离直行", true),
             new Icon(ID_APPROACH_DESTINATION, 0xFF, 0x0F, "即将到达目的地", true),
             new Icon(334, 0xFF, 0x05, "环岛第 1 出口驶出（右舵）", false, RHD),
@@ -159,15 +160,6 @@ final class ClusterNaviIcons {
     /** 该 ID 是否适合在左舵车仪表上显示。 */
     static boolean selectable(Icon icon) {
         return icon != null && icon.excluded == null;
-    }
-
-    /** 紧凑摘要 {@code "17 直行"}，用于副屏悬浮窗调试行（一行放得下）。 */
-    static String summary(int id) {
-        Icon icon = find(id);
-        if (icon == null) {
-            return id + " 不在表内";
-        }
-        return icon.id + " " + icon.label;
     }
 
     /** 供界面显示的一行摘要：{@code "左转（ID 27，0x13/0x00）"}。 */

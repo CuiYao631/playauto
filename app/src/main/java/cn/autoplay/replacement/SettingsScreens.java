@@ -62,9 +62,6 @@ final class SettingsScreens {
     private TextView overlayPermissionStatus;
     private TextView steeringLog;
     private LinearLayout steeringLogCard;
-    private TextView navigationLog;
-    private TextView navCaptureLog;
-    private TextView dashboardStatus;
     private TextView boxBluetoothName;
     private TextView boxWifiName;
     private TextView boxModelValue;
@@ -132,7 +129,7 @@ final class SettingsScreens {
             infoRow("帧率", "25fps（软解，与原版一致）");
         } else {
             valueChoiceRow("帧率", "frame_rate", rateLabels, rates,
-                    VideoOptions.normalizeFrameRate(VideoPreferences.defaultFrameRate()),
+                    VideoOptions.DEFAULT_FPS,
                     host::onVideoSettingsChanged);
         }
         // 只保留「跟随手机」与「大灯联动」，偏好值沿用 2 / 3。
@@ -141,11 +138,13 @@ final class SettingsScreens {
         if (prefs().getInt("decoder_mode", VideoOptions.HARDWARE) == VideoOptions.SOFTWARE) {
             infoRow("显示大小（投屏 DPI）", "160（软解，与原版一致）");
         } else {
-            boolean legacyDpi = prefs().getInt("screen_dpi", 0) == 320;
+            int savedDpi = prefs().getInt("screen_dpi", 0);
+            boolean legacyDpi = savedDpi == 240 || savedDpi == 320;
             valueChoiceRow("显示大小（投屏 DPI）", "screen_dpi",
-                    legacyDpi ? new String[]{"自动", "120", "160", "240", "320（已保存）"}
-                            : new String[]{"自动", "120", "160", "240"},
-                    legacyDpi ? new int[]{0, 120, 160, 240, 320} : new int[]{0, 120, 160, 240},
+                    legacyDpi ? new String[]{"自适应", "120", "140", "160", "180", "200", savedDpi + "（已保存）"}
+                            : new String[]{"自适应", "120", "140", "160", "180", "200"},
+                    legacyDpi ? new int[]{0, 120, 140, 160, 180, 200, savedDpi}
+                            : new int[]{0, 120, 140, 160, 180, 200},
                     0, host::onBoxSettingsChanged);
         }
         valueChoiceRow("解码方式", "decoder_mode", new String[]{"软解（原版 OpenH264）", "硬解"},
@@ -157,10 +156,7 @@ final class SettingsScreens {
                 host::onSecondaryScreenChanged, host::showSecondaryScreenHelp);
         segmentedRow("副屏大小", new String[]{"小", "中", "大"},
                 SecondaryScreenOverlay.PREF_SCALE, 1, host::onSecondaryScreenScaleChanged);
-        toggleRow("副屏显示原始数据", SecondaryScreenOverlay.PREF_DEBUG, false,
-                value -> host.refreshSecondaryScreenDebug(),
-                host::showSecondaryScreenDebugHelp);
-        navigationRow("仪表导航调试", host::showNavigationLog);
+        navigationRow("仪表导航调试", host::showNavigationTest);
 
         useSecondColumn();
         section("个性化");
@@ -169,9 +165,7 @@ final class SettingsScreens {
         segmentedRow("OEM按钮设置", new String[]{"软件", "主页"},
                 MainActivity.PREF_OEM_ICON_ACTION, MainActivity.OEM_ICON_ACTION_APP, null);
         segmentedRow("主题", new String[]{"跟随系统", "浅色", "深色"}, "theme_mode", 2, host::refreshTheme);
-        section("车控");
         navigationRow("方控学习", host::showSteeringLearning);
-        toggleRow("后台控制（媒体按键）", "background_control", false, value -> host.updateBackgroundControl());
 
         section("其他");
         navigationRow("更多设置", host::showMore);
@@ -279,7 +273,6 @@ final class SettingsScreens {
         useSecondColumn();
         section("连接管理");
         navigationRow("断开当前连接的手机", host::onManualDisconnectTapped);
-        navigationRow("指定回连手机", host::showAutoConnectDevicePicker);
         navigationRow("删除已配对手机", host::showPairedDeviceRemoval);
 
         return page;
@@ -304,14 +297,11 @@ final class SettingsScreens {
         overlayRow.setOnClickListener(view -> host.openOverlayPermission());
         addRow(overlayRow);
         updateOverlayPermissionStatus();
-        toggleRow("开机自动启动", BootStartReceiver.PREFERENCE, false,
+        toggleRow("开机自动启动", BootStartReceiver.PREFERENCE, true,
                 host::onBootAutoStartChanged, host::showBootAutoStartHelp);
 
         useSecondColumn();
         section("交互与音频");
-        toggleRow("后台连接", ConnectionService.PREFERENCE, true,
-                host::onBackgroundConnectionChanged, host::showBackgroundConnectionHelp);
-        toggleRow("触控回传", "touch_enabled", true, host::onTouchEnabledChanged);
         sliderRow("麦克风增益", 30, "mic_gain_db", 0, "dB", host::onMicGainChanged);
         sliderRow("媒体播放增益", 100, "audio_output_gain", 100, "%", host::onOutputGainChanged);
         choiceRow("媒体延迟", "media_delay_choice",
@@ -320,18 +310,13 @@ final class SettingsScreens {
                     prefs().edit().putInt("media_delay", delays[prefs().getInt("media_delay_choice", 0)]).apply();
                     host.onBoxSettingsChanged();
                 });
-        toggleRow("自动播放音乐", "auto_play_music", false, value -> host.onBoxSettingsChanged());
-        toggleRow("音频通道（盒子传输模式）", "audio_transfer", false, value -> host.onBoxSettingsChanged());
-        toggleRow("电话音频属性（蓝牙通话）", "use_bt_phone", false, value -> host.onBoxSettingsChanged());
-        navigationRow("音频调试", this::audioDebugDialog);
+        toggleRow("自动播放音乐", ConnectionService.PREF_AUTO_PLAY_MUSIC, true,
+                value -> host.onBoxSettingsChanged());
         sliderRow("导航/提示音期间媒体音量", 100, "navigation_media_gain", 100, "%",
                 host::onNavigationGainChanged);
 
         list = primaryColumn;
         section("调试");
-        toggleRow("盒子指令日志窗口", BoxLogOverlay.PREF_ENABLED, false,
-                host::onBoxLogOverlayChanged, host::showBoxLogOverlayHelp);
-        navigationRow("清空盒子指令日志", host::clearBoxCommandLog);
         navigationRow("导出诊断日志", host::exportDiagnosticLog);
         navigationRow("导出导航日志", host::exportNavigationLog);
 
@@ -356,6 +341,10 @@ final class SettingsScreens {
 
     View advancedPage() {
         LinearLayout page = newPage("高级功能", null, null, host::showMore);
+        section("盒子指令日志");
+        toggleRow("盒子指令日志窗口", BoxLogOverlay.PREF_ENABLED, false,
+                host::onBoxLogOverlayChanged, host::showBoxLogOverlayHelp);
+        navigationRow("清空盒子指令日志", host::clearBoxCommandLog);
         section("Root 授权状态");
         LinearLayout rootCard = Ui.card(host);
         advancedRootStatus = Ui.text(host, "", 14, Ui.TEXT, false);
@@ -460,60 +449,8 @@ final class SettingsScreens {
         for (Runnable refresh : voiceStatusRefreshers) refresh.run();
     }
 
-    View navigationPage() {
-        LinearLayout page = newPage("仪表导航", "导出", host::exportNavigationLog, host::showSettings);
-        TextView help = Ui.text(host, "开始连接手机后自动将连接状态、导航数据和仪表报文保存为日志文件。"
-                + "点右上角「导出」，可保存 TXT 到文件或 U 盘，也可直接上传日志。",
-                13, Ui.TEXT_SECONDARY, false);
-        help.setPadding(dp(8), dp(16), dp(8), dp(12));
-        list.addView(help);
-        dashboardStatus = Ui.text(host, "", 14, Ui.TEXT, false);
-        dashboardStatus.setTypeface(android.graphics.Typeface.MONOSPACE);
-        dashboardStatus.setTextIsSelectable(true);
-        LinearLayout statusCard = Ui.card(host);
-        statusCard.setPadding(dp(14), dp(12), dp(14), dp(12));
-        statusCard.addView(dashboardStatus);
-        list.addView(statusCard);
-        navigationLog = Ui.text(host, "", 13, Ui.TEXT, false);
-        navigationLog.setTypeface(android.graphics.Typeface.MONOSPACE);
-        navigationLog.setTextIsSelectable(true);
-        navigationLog.setPadding(dp(12), dp(12), dp(12), dp(12));
-        ScrollView logScroll = new ScrollView(host);
-        logScroll.setBackground(Ui.outlined(host, Ui.BACKGROUND, 12, Ui.DIVIDER));
-        logScroll.addView(navigationLog);
-        LinearLayout.LayoutParams logParams = new LinearLayout.LayoutParams(-1, dp(240));
-        logParams.topMargin = dp(8);
-        list.addView(logScroll, logParams);
-        updateNavigationLog();
-
-        section("导航对照日志（盒子 JSON ↔ 仪表报文）");
-        TextView captureHelp = Ui.text(host,
-                "页面显示最近收到的导航 JSON 和仪表报文，最新在前。导出的 TXT 按时间顺序包含已保存的日志。",
-                13, Ui.TEXT_SECONDARY, false);
-        captureHelp.setPadding(dp(8), dp(4), dp(8), dp(12));
-        list.addView(captureHelp);
-        navCaptureLog = Ui.text(host, "", 13, Ui.TEXT, false);
-        navCaptureLog.setTypeface(android.graphics.Typeface.MONOSPACE);
-        navCaptureLog.setTextIsSelectable(true);
-        navCaptureLog.setPadding(dp(12), dp(12), dp(12), dp(12));
-        ScrollView captureScroll = new ScrollView(host);
-        captureScroll.setBackground(Ui.outlined(host, Ui.BACKGROUND, 12, Ui.DIVIDER));
-        captureScroll.addView(navCaptureLog);
-        list.addView(captureScroll, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(320)));
-
-        Button clearLogs = Ui.button(host, "清空页面日志", false);
-        clearLogs.setOnClickListener(view -> {
-            // 两份一起清，否则用户会疑惑「清空了怎么还有内容」
-            host.clearNavigationLog();
-            host.clearNavCaptureLog();
-            updateNavigationLog();
-        });
-        LinearLayout.LayoutParams clearParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        clearParams.topMargin = dp(12);
-        list.addView(clearLogs, clearParams);
-
+    View navigationTestPage() {
+        LinearLayout page = newPage("仪表导航调试", null, null, host::showSettings);
         buildClusterNaviDebugSection();
         return page;
     }
@@ -528,7 +465,7 @@ final class SettingsScreens {
     private void buildClusterNaviDebugSection() {
         section("仪表手动测试");
         TextView warning = Ui.text(host, "仅在车辆停稳时测试。这是向原车仪表投送导航，"
-                + "与上面的副屏记录无关，也不需要连接盒子。\n"
+                + "无需连接盒子。\n"
                 + "顺序必须是 ① 开始 → ②③ 发送 → ④ 结束；只发 ② 不发 ③ 仪表不会更新。\n"
                 + "广播提交不代表仪表已接收，实际效果请观察仪表。", 13, Ui.TEXT_SECONDARY, false);
         warning.setPadding(dp(8), dp(12), dp(8), dp(12));
@@ -812,12 +749,6 @@ final class SettingsScreens {
         android.util.Log.i("AutoPlayClusterNavi", "页面销毁，已发送仪表导航结束");
     }
 
-    void updateNavigationLog() {
-        if (navigationLog != null) navigationLog.setText(host.navigationLogText());
-        if (navCaptureLog != null) navCaptureLog.setText(host.navCaptureLogText());
-        if (dashboardStatus != null) dashboardStatus.setText(host.dashboardText());
-    }
-
     View environmentPage() {
         LinearLayout page = newPage("运行环境检测", "重新检测",
                 host::showEnvironmentCheck, host::showSettings);
@@ -882,8 +813,6 @@ final class SettingsScreens {
         steeringHint = null;
         steeringLog = null;
         steeringLogCard = null;
-        navigationLog = null;
-        navCaptureLog = null;
         // 仪表调试的视图引用随页面重建失效，状态机本身（clusterNavi）要保留
         clusterNaviStatus = null;
         clusterNaviIconValue = null;
@@ -1260,18 +1189,6 @@ final class SettingsScreens {
         return value;
     }
 
-    private void audioDebugDialog() {
-        new AlertDialog.Builder(host).setTitle("音频调试")
-                .setItems(new String[]{"播放车机测试音", "播放手机音乐", "暂停手机音乐", "下一曲", "上一曲"},
-                        (dialog, which) -> {
-                            if (which == 0) {
-                                host.playTestTone();
-                            } else {
-                                host.sendMediaCommand(new int[]{0, 201, 202, 204, 205}[which]);
-                            }
-                        }).setNegativeButton("关闭", null).show();
-    }
-
     View steeringPage() {
         SteeringProtocol.migrate(prefs());
         String[] steeringLabels = STEERING_LABELS.clone();
@@ -1287,13 +1204,6 @@ final class SettingsScreens {
                 15, Ui.TEXT, true);
         steeringHint.setPadding(dp(8), dp(8), dp(8), dp(8));
         list.addView(steeringHint);
-        TextView help = Ui.text(host,
-                SteeringProtocol.vendorEnabled(prefs())
-                        ? "长安 CS35Plus：支持 Android 按键和厂家 NEXT / PRE / VR / MAIN 广播。MAIN 为触摸按钮，按下即可学习；其他键按下并松开。\n\n语音键（VR）默认单击返回主页、长按唤醒 Siri，按住满 0.8 秒立即触发，无需松手。其他厂家键仅支持单击。\n\n同一 Android 按键可同时拥有单击与长按：短按一次学习单击，按住 0.8 秒学习长按。主页、返回控制手机投屏，不会阻止车机原有动作。"
-                        : "默认协议：仅支持 Android 按键。\n\n同一按键可同时拥有单击与长按：短按一次学习单击，按住 0.8 秒学习长按。使用时按住满 0.8 秒立即触发长按，无需松手。两种协议的学习绑定独立保存。",
-                13, Ui.TEXT_SECONDARY, false);
-        help.setPadding(dp(8), 0, dp(8), dp(8));
-        list.addView(help);
         int columns = host.getResources().getConfiguration().orientation
                 == android.content.res.Configuration.ORIENTATION_LANDSCAPE ? 3 : 2;
         LinearLayout tileRow = null;

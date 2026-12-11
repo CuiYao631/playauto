@@ -118,8 +118,10 @@ sed -e 's|@mipmap/playauto_launcher|@mipmap/playauto_s111|g' \
     "$APP_DIR/AndroidManifest.xml" > "$S111_STAGE/AndroidManifest.xml"
 cp "$PROJECT_DIR/tools/s111/playauto_s111.png" "$S111_STAGE/res/mipmap-mdpi/"
 
-package_apk "$APP_DIR/AndroidManifest.xml" "$OUT_DIR" "$OUT_DIR/AutoPlayReplacement-debug.apk"
-package_apk "$S111_STAGE/AndroidManifest.xml" "$S111_STAGE" "$S111_STAGE/PlayAuto-S111.apk" \
+STANDARD_APK="$OUT_DIR/AppleCarplay-Release.apk"
+S111_APK="$S111_DIR/AppleCarplay-S111.apk"
+package_apk "$APP_DIR/AndroidManifest.xml" "$OUT_DIR" "$STANDARD_APK"
+package_apk "$S111_STAGE/AndroidManifest.xml" "$S111_STAGE" "$S111_STAGE/AppleCarplay-S111.apk" \
     --auto-add-overlay -S "$S111_STAGE/res"
-mv -f "$S111_STAGE/PlayAuto-S111.apk" "$S111_DIR/PlayAuto-S111.apk"
-printf 'Built: %s\n' "$OUT_DIR/AutoPlayReplacement-debug.apk" "$S111_DIR/PlayAuto-S111.apk"
+mv -f "$S111_STAGE/AppleCarplay-S111.apk" "$S111_APK"
+printf 'Built: %s\n' "$STANDARD_APK" "$S111_APK"

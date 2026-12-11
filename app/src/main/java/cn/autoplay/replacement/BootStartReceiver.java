@@ -26,7 +26,7 @@ public final class BootStartReceiver extends BroadcastReceiver {
             return;
         }
         if (!context.getSharedPreferences("MainActivity", Context.MODE_PRIVATE)
-                .getBoolean(PREFERENCE, false)) {
+                .getBoolean(PREFERENCE, true)) {
             Log.i(TAG, "Boot auto-start disabled");
             return;
         }

@@ -572,7 +572,7 @@ sequenceDiagram
 `Listener.onBoxCommand(command, payloadLength, value)`，`value` 是命令中有意义的整数
 （`3` 阶段、`8` 子命令、`2` 手机类型、`177/187` 进度与状态），其余为 `-1`。
 `ConnectionService` 把它整理成下面格式存入 200 条环形缓冲，由
-`BoxLogOverlay` 悬浮窗显示（设置 → 更多设置 → 调试）：
+`BoxLogOverlay` 悬浮窗显示（设置 → 更多设置 → 高级功能 → 盒子指令日志）：
 
 ```
 12:34:56.789  3  CMD_PHASE  4 B  值=8

@@ -4,7 +4,10 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 
-import cn.manstep.phonemirrorBox.BoxInterface.BoxCore;
+import javax.crypto.Cipher;
+import javax.crypto.spec.IvParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
+import java.security.GeneralSecurityException;
 
 public final class ProtocolFrame {
     public static final int HEADER_SIZE = 16;
@@ -22,38 +25,30 @@ public final class ProtocolFrame {
     }
 
     public static byte[] encode(int command, byte[] payload, boolean crypt, int nonce) throws IOException {
-        if (!crypt) {
-            return encodeLegacy(command, payload);
-        }
-        requireNativeCrypt();
-        byte[] encryptedPayload = payload.clone();
-        BoxCore.stCheck(true, encryptedPayload, nonce, encryptedPayload);
-        return encodeWithMagic(command, encryptedPayload, CRYPT_MAGIC);
+        if (!crypt || payload.length == 0 || command == 6 || command == 7) return encodeLegacy(command, payload);
+        return encodeWithMagic(command, transform(Cipher.ENCRYPT_MODE, payload, nonce), CRYPT_MAGIC);
     }
 
     public static byte[] decodePayload(Header header, byte[] payload, int nonce) throws IOException {
-        if (!header.isCryptFrame()) {
-            return payload.clone();
-        }
-        requireNativeCrypt();
-        byte[] encryptedInput = payload.clone();
-        byte[] decodedOutput = payload.clone();
-        BoxCore.stCheck(false, encryptedInput, nonce, decodedOutput);
-        return decodedOutput;
+        return header.isCryptFrame() ? transform(Cipher.DECRYPT_MODE, payload, nonce) : payload.clone();
     }
 
-    /**
-     * 加密帧必须走 {@code libnx1}，而该库在重签名构建里会直接崩溃（见 {@link CryptoSupport}）。
-     *
-     * <p>这里做最后一道防线：探测结论为不可用时直接抛出带说明的异常，
-     * 交给会话层按「不支持加密」处理，绝不在主进程里调用 native。
-     */
-    private static void requireNativeCrypt() throws IOException {
-        if (!BoxCore.isAvailable()) {
-            throw new IOException("libnx1 未加载，无法处理加密帧");
+    private static byte[] transform(int mode, byte[] payload, int nonce) throws IOException {
+        byte[] key = new byte[16];
+        for (int i = 0; i < key.length; i++) {
+            key[i] = (byte) "SkBRDy3gmrw1ieH0".charAt((nonce + i) & 15);
         }
-        if (!CryptoSupport.isUsable()) {
-            throw new IOException("原生加密库不可用（应用签名与原版不一致），已跳过加密");
+        byte[] iv = new byte[16];
+        iv[1] = (byte) nonce;
+        iv[4] = (byte) (nonce >>> 8);
+        iv[9] = (byte) (nonce >>> 16);
+        iv[12] = (byte) (nonce >>> 24);
+        try {
+            Cipher cipher = Cipher.getInstance("AES/CFB/NoPadding");
+            cipher.init(mode, new SecretKeySpec(key, "AES"), new IvParameterSpec(iv));
+            return cipher.doFinal(payload);
+        } catch (GeneralSecurityException exception) {
+            throw new IOException("USB 协议加解密失败", exception);
         }
     }
 

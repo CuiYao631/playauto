@@ -33,7 +33,7 @@ import java.util.List;
 
 /** Owns the USB session and audio independently of the projection Activity. */
 public final class ConnectionService extends Service {
-    static final String PREFERENCE = "background_connection";
+    static final String PREF_AUTO_PLAY_MUSIC = "auto_play_music";
     /**
      * 相邻两条**不同 Action** 的仪表广播之间要留的间隔。
      *
@@ -49,7 +49,6 @@ public final class ConnectionService extends Service {
     private static final int NOTIFICATION_ID = 1002;
 
     interface Client {
-        default void onNavigationLogChanged() { }
         default void onHostUiRequested() { }
         default void onBoxCommandLogChanged() { }
         void onConnectionState();
@@ -168,7 +167,6 @@ public final class ConnectionService extends Service {
         mediaSession = MediaControls.create(this);
         refreshSettings();
         // 提前在 :crypto-probe 进程探测 libnx1 是否可用，避免主进程调用时被 native 直接杀进程
-        CryptoSupport.install(this);
         IntentFilter filter = new IntentFilter(USB_PERMISSION);
         filter.addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED);
         filter.addAction(UsbManager.ACTION_USB_DEVICE_DETACHED);
@@ -187,11 +185,7 @@ public final class ConnectionService extends Service {
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         started = true;
-        if (prefs().getBoolean(PREFERENCE, true)) {
-            promoteToForeground();
-        } else {
-            updateBackgroundPolicy();
-        }
+        promoteToForeground();
         // 日志窗口只与设置开关有关，未连接时也要按上次状态恢复
         updateBoxLogOverlay();
         // USB permission and the phone session must be re-established after process death.
@@ -243,32 +237,20 @@ public final class ConnectionService extends Service {
     BoxProtocolSession getSession() { return session; }
 
     void updateBackgroundPolicy() {
-        if (!prefs().getBoolean(PREFERENCE, true)) {
-            if (foreground) {
-                stopForeground(true);
-                foreground = false;
-                microphoneForeground = false;
+        if (connection == null || !clientVisible) return;
+        if (!started) {
+            Intent intent = new Intent(this, ConnectionService.class);
+            try {
+                if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent);
+                else startService(intent);
+                started = true;
+            } catch (SecurityException | IllegalStateException exception) {
+                Log.e(TAG, "Cannot start connection service", exception);
+                setBoxStatus("盒子：后台连接启动失败：" + exception.getMessage());
+                return;
             }
-            if (wakeLock.isHeld()) wakeLock.release();
-            if (started) {
-                stopSelf();
-                started = false;
-            }
-        } else if (connection != null && clientVisible) {
-            if (!started) {
-                Intent intent = new Intent(this, ConnectionService.class);
-                try {
-                    if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent);
-                    else startService(intent);
-                    started = true;
-                } catch (SecurityException | IllegalStateException exception) {
-                    Log.e(TAG, "Cannot start connection service", exception);
-                    setBoxStatus("盒子：后台连接启动失败：" + exception.getMessage());
-                    return;
-                }
-            }
-            promoteToForeground();
         }
+        promoteToForeground();
     }
 
     private void promoteToForeground() {
@@ -447,7 +429,7 @@ public final class ConnectionService extends Service {
         text.append("\n系统授权：").append(usbPermissionDiagnostic);
         text.append("\n旧系统授权：").append(legacyUsbPermissionDiagnostic);
         text.append("\n").append(rootUsbPermissionDiagnostic);
-        text.append("\n原生加密库：").append(CryptoSupport.describe());
+        text.append("\nUSB 协议加密：AES/CFB/NoPadding");
         if (!diagnosticLog.isEmpty()) {
             text.append("\n\n非致命问题（不影响连接）：");
             for (String line : diagnosticLog) text.append("\n  ").append(line);
@@ -532,7 +514,7 @@ public final class ConnectionService extends Service {
 
     static boolean isTarget(UsbDevice device) {
         return device.getVendorId() == 0x1314
-                && (device.getProductId() == 0x1520 || device.getProductId() == 0x1521);
+                && device.getInterfaceCount() <= 3;
     }
 
     private void openDevice(UsbDevice device) {
@@ -591,7 +573,6 @@ public final class ConnectionService extends Service {
         int epoch = ++generation;
         // 调试日志：分隔不同会话，并开始每秒汇总高频帧计数
         handler.removeCallbacks(boxFrameFlush);
-        dashboardSubtypesSeen.clear();
         appendBoxCommandLine(boxLogTime.format(new java.util.Date()) + "  —— 新会话 ——");
         handler.postDelayed(boxFrameFlush, 1000);
         AudioPlayback sessionPlayback = playback;
@@ -677,6 +658,7 @@ public final class ConnectionService extends Service {
             @Override public void onLinkState(boolean plugged, boolean bluetooth, boolean wifi) {
                 dispatch(epoch, () -> {
                     if (plugged && !phonePlugged) {
+                        applyAudioGains(prefs());
                         clearNavigationState("手机已连接，等待盒子上报导航数据");
                     }
                     if ((!phonePlugged && plugged) || (!bluetoothLinked && bluetooth)
@@ -777,11 +759,7 @@ public final class ConnectionService extends Service {
                     }
                     navCaptureJson = null;
                     pushDashboardText();
-                    // 防抖：3 秒内没有新的导航数据才真正清空，避免 2/0 交替导致闪烁
-                    handler.removeCallbacks(dashboardTextRefresh);
-                    handler.postDelayed(dashboardTextRefresh,
-                            NavigationText.CLEAR_DEBOUNCE_MS + 200);
-                    if (client != null) client.onNavigationLogChanged();
+                    scheduleNavigationClear(now);
                 });
             }
             @Override public void onHostUiRequested() {
@@ -852,21 +830,7 @@ public final class ConnectionService extends Service {
         return current.rebootBox();
     }
 
-    /**
-     * 点名让盒子回连某台已配对手机（{@code CMD_AUTO_CONN_BT_ADDR} 17）。
-     *
-     * @param mac 形如 {@code AA:BB:CC:DD:EE:FF} 的蓝牙地址
-     */
-    boolean autoConnectToDevice(String mac) {
-        BoxProtocolSession current = session;
-        if (current == null) {
-            setBoxStatus("盒子：未连接，无法指定回连手机");
-            return false;
-        }
-        return current.requestAutoConnectTo(mac);
-    }
-
-    /** 盒子上报的已配对手机列表，界面用于「指定回连手机」的选择。 */
+    /** 盒子上报的已配对手机列表，供配对设备管理使用。 */
     java.util.List<BoxProtocolSession.PairedDevice> pairedDevices() {
         BoxProtocolSession current = session;
         if (current == null) {
@@ -892,7 +856,7 @@ public final class ConnectionService extends Service {
     /**
      * 要求盒子断开当前连接的手机（{@code CMD_MANUAL_DISCONNECT} 15）。
      *
-     * <p>与「指定回连手机」互逆：17 是把某台手机连上，15 是把当前手机踢掉。
+     * 通过命令 15 断开当前手机。
      */
     boolean manualDisconnectPhone() {
         BoxProtocolSession current = session;
@@ -934,14 +898,10 @@ public final class ConnectionService extends Service {
                     notifyClient();
                 }
 
-                @Override public void onLayoutChanged(int widthPx, int heightPx) {
-                    publishNaviScreenInfo(widthPx, heightPx);
-                }
             });
         }
         if (!secondaryScreen.isShowing()) {
             secondaryScreen.show();
-            secondaryScreen.notifyLayout();
         }
         // 窗口刚显示时把当前导航/歌词文字补上
         pushDashboardText();
@@ -954,26 +914,10 @@ public final class ConnectionService extends Service {
         }
     }
 
-    /** 把副屏尺寸同步给盒子（{@code CMD_BOX_SETTINGS} 25 的 naviScreenInfo）。 */
-    private void publishNaviScreenInfo(int widthPx, int heightPx) {
-        BoxProtocolSession current = session;
-        if (current == null || widthPx <= 0 || heightPx <= 0) {
-            return;
-        }
-        SharedPreferences preferences = prefs();
-        current.sendNaviScreenInfo(widthPx, heightPx,
-                VideoPreferences.frameRate(preferences),
-                VideoPreferences.dpi(preferences, width, height));
-    }
 
     /** 设置页切换副屏开关后调用。 */
     void refreshSecondaryScreen() {
         updateSecondaryScreen();
-    }
-
-    /** 设置页切换「副屏显示原始数据」后调用，立即重刷文字层。 */
-    void refreshSecondaryScreenDebug() {
-        pushDashboardText();
     }
 
     /** 设置页切换副屏大小档位后调用；手动拖动缩放过的宽度会被预设覆盖。 */
@@ -1002,15 +946,19 @@ public final class ConnectionService extends Service {
         }, "autoplay-car-logo-prepare").start();
     }
 
+    private void applyAudioGains(SharedPreferences prefs) {
+        playback.setOutputGain(prefs.getInt("audio_output_gain", 100) / 100f);
+        playback.setNavigationMediaGain(prefs.getInt("navigation_media_gain", 100) / 100f);
+        capture.setGainDb(prefs.getInt("mic_gain_db", 0));
+    }
+
     void refreshSettings() {
         SharedPreferences prefs = prefs();
         boolean headlightLinked = prefs.getInt("night_mode", 2) == 3;
         if (headlightLinked) headlightNightMode.start();
         else headlightNightMode.stop();
         reportHeadlightState(headlightLinked);
-        playback.setOutputGain(prefs.getInt("audio_output_gain", 100) / 100f);
-        playback.setNavigationMediaGain(prefs.getInt("navigation_media_gain", 100) / 100f);
-        capture.setGainDb(prefs.getInt("mic_gain_db", 0));
+        applyAudioGains(prefs);
         updateMediaSession();
         BoxProtocolSession current = session;
         if (current == null) return;
@@ -1018,9 +966,9 @@ public final class ConnectionService extends Service {
         current.setAutoConnectEnabled(true);
         current.setNightMode(currentNightSetting());
         current.setMicSource(0);
-        current.setAutoPlayMusic(prefs.getBoolean("auto_play_music", false));
+        current.setAutoPlayMusic(prefs.getBoolean(PREF_AUTO_PLAY_MUSIC, true));
         current.setRebootAfterUpgrade(prefs.getBoolean("reboot_after_upgrade", true));
-        // 副屏窗口与协议无关，连接建立后按开关恢复；尺寸变化会回调 naviScreenInfo。
+        // 副屏窗口与协议无关，连接建立后按开关恢复。
         updateSecondaryScreen();
         // 调试日志窗口同样按开关恢复，不依赖连接状态
         updateBoxLogOverlay();
@@ -1029,12 +977,12 @@ public final class ConnectionService extends Service {
         settings.add(BoxSetting.integer("drivePosition", 0));
         if (prefs.contains("media_delay")) settings.add(BoxSetting.integer("mediaDelay", prefs.getInt("media_delay", 0)));
         if (prefs.contains("dock_position")) settings.add(BoxSetting.integer("DockPosition", prefs.getInt("dock_position", 0)));
-        settings.add(BoxSetting.screenDpi(VideoPreferences.dpi(prefs, width, height)));
+        current.setScreenDpi(VideoPreferences.dpi(prefs, width, height));
         if (prefs.contains("box_bt_name")) settings.add(BoxSetting.name(true, prefs.getString("box_bt_name", "")));
         if (prefs.contains("box_wifi_name")) settings.add(BoxSetting.name(false, prefs.getString("box_wifi_name", "")));
         if (prefs.contains("wifi_band")) settings.add(BoxSetting.wifiBand(prefs.getInt("wifi_band", 1) == 1));
-        if (prefs.contains("audio_transfer")) settings.add(BoxSetting.audioTransfer(prefs.getBoolean("audio_transfer", false)));
-        if (prefs.contains("use_bt_phone")) settings.add(BoxSetting.integer("UseBTPhone", prefs.getBoolean("use_bt_phone", false) ? 1 : 0));
+        settings.add(BoxSetting.audioTransfer(false));
+        settings.add(BoxSetting.integer("UseBTPhone", 0));
         current.setBoxSettings(settings);
     }
 
@@ -1144,8 +1092,7 @@ public final class ConnectionService extends Service {
     }
 
     void updateMediaSession() {
-        if (mediaSession != null) mediaSession.setActive(phonePlugged
-                && prefs().getBoolean("background_control", false));
+        if (mediaSession != null) mediaSession.setActive(phonePlugged);
     }
 
     private void setBoxStatus(String status) {
@@ -1206,10 +1153,6 @@ public final class ConnectionService extends Service {
     private final java.text.SimpleDateFormat boxLogTime =
             new java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.ROOT);
     private final Runnable boxFrameFlush = this::flushBoxFrameCounts;
-    /** 本次会话收到的 cmd 42 子类型（去重，保持到达顺序）。只在主线程读写。 */
-    private final java.util.LinkedHashSet<Integer> dashboardSubtypesSeen =
-            new java.util.LinkedHashSet<>();
-
     /**
      * 记录一条盒子→主机命令。
      *
@@ -1231,45 +1174,7 @@ public final class ConnectionService extends Service {
                 break;
         }
         // 时间格式化与环形缓冲都只在主线程做（SimpleDateFormat 非线程安全）
-        handler.post(() -> {
-            if (command == 42 && value >= 0) {
-                dashboardSubtypesSeen.add(value);
-                if (client != null) client.onNavigationLogChanged();
-            }
-            appendBoxCommandLine(formatBoxCommand(command, payloadLength, value));
-        });
-    }
-
-    /** 本次会话已收到的 cmd 42 子类型，用于诊断「只有歌词没有导航」。 */
-    String dashboardSubtypeSummary() {
-        if (dashboardSubtypesSeen.isEmpty()) {
-            return "尚未收到 CMD 42 数据";
-        }
-        StringBuilder text = new StringBuilder("已收到 CMD 42 子类型：");
-        boolean first = true;
-        for (Integer subtype : dashboardSubtypesSeen) {
-            if (!first) text.append("、");
-            first = false;
-            text.append(subtype).append('（').append(dashboardSubtypeName(subtype)).append('）');
-        }
-        if (!dashboardSubtypesSeen.contains(200)) {
-            text.append("\n没有 200（导航）：盒子只在手机处于真实路线引导、"
-                    + "且车机屏幕显示导航时才会下发");
-        }
-        return text.toString();
-    }
-
-    private static String dashboardSubtypeName(int subtype) {
-        switch (subtype) {
-            case 1: return "媒体/歌词";
-            case 2: return "封面";
-            case 3: return "封面";
-            case 100: return "来电";
-            case 200: return "导航";
-            case 202: return "原始";
-            case 203: return "原始";
-            default: return "未知";
-        }
+        handler.post(() -> appendBoxCommandLine(formatBoxCommand(command, payloadLength, value)));
     }
 
     private String formatBoxCommand(int command, int payloadLength, int value) {
@@ -1502,25 +1407,20 @@ public final class ConnectionService extends Service {
      * 要落在这个防抖回调上，光靠新数据包到达是等不到的（盒子停了就再也没有包）。
      */
     private final Runnable dashboardTextRefresh = () -> {
+        long now = System.currentTimeMillis();
+        publishToCluster(now);
         pushDashboardText();
-        publishToCluster(System.currentTimeMillis());
+        scheduleNavigationClear(now);
     };
+
+    private void scheduleNavigationClear(long now) {
+        handler.removeCallbacks(dashboardTextRefresh);
+        if (navigationText.endPending()) {
+            handler.postDelayed(dashboardTextRefresh, navigationText.endClearDelay(now));
+        }
+    }
     /** 上一次推送到副屏的文字摘要，只在变化时记日志。 */
     private String lastDashboardTextLog = "";
-
-    String navigationText() {
-        return navigationText.text();
-    }
-
-    /** 媒体/歌词文字，供设置页展示。 */
-    String mediaText() {
-        return mediaText.text();
-    }
-
-    /** 转向原始字段与解析结果，供设置页对照车机屏幕排查图标问题。 */
-    String maneuverDebugText() {
-        return navigationText.debugLine();
-    }
 
     private void clearNavigationState(String message) {
         // 盒子断开或换了一轮手机会话：先把仪表上的导航收掉，避免永远停在最后一个图标
@@ -1553,7 +1453,6 @@ public final class ConnectionService extends Service {
         navCaptureArmed = true;
         appendNavigationLog("连接", "开始连接手机"
                 + (boxVersion == null ? "" : "，盒子固件 " + boxVersion));
-        if (client != null) client.onNavigationLogChanged();
     }
 
     private void stopNavCapture(String reason) {
@@ -1561,7 +1460,6 @@ public final class ConnectionService extends Service {
         finishClusterNavi();
         appendNavigationLog("连接", reason);
         navCaptureArmed = false;
-        if (client != null) client.onNavigationLogChanged();
     }
 
     private void appendNavigationLog(String label, String text) {
@@ -1576,7 +1474,7 @@ public final class ConnectionService extends Service {
         });
     }
 
-    /** 页面显示 JSON 与报文对照，文件另外记录盒子发来的原始内容。 */
+    /** 记录盒子 JSON 和仪表报文的对照，供诊断和导出。 */
     private void recordNavCapture(String boxJson, java.util.List<ClusterNavi.Message> messages) {
         if (!navCaptureArmed || (boxJson == null && (messages == null || messages.isEmpty()))) return;
         StringBuilder text = new StringBuilder();
@@ -1586,8 +1484,15 @@ public final class ConnectionService extends Service {
         if (messages == null || messages.isEmpty()) {
             text.append("\n仪表：（本拍无广播）");
         } else {
-            text.append("\n仪表：").append(ClusterNaviBridge.iconIdFor(navigationText, boxModel()))
-                    .append(" ← ").append(maneuverSummary());
+            text.append("\n仪表：");
+            for (ClusterNavi.Message message : messages) {
+                Object icon = message.extras.get("navigation_id");
+                if (icon != null) {
+                    text.append(icon).append(" ← ");
+                    break;
+                }
+            }
+            text.append(maneuverSummary());
             for (ClusterNavi.Message message : messages) {
                 text.append("\n    ").append(ClusterNavi.summary(message));
             }
@@ -1597,8 +1502,6 @@ public final class ConnectionService extends Service {
             appendNavigationLog("仪表报文", text.toString());
         }
         while (navCaptureLog.size() > MAX_NAV_CAPTURE_LOG) navCaptureLog.removeLast();
-        // 日志页面开着时立刻刷新，关着就只在打开时读一次
-        if (client != null) client.onNavigationLogChanged();
     }
 
     /** 当前解析出的转向 + 图标，带进对照日志，便于和盒子原始字段比对。 */
@@ -1625,11 +1528,6 @@ public final class ConnectionService extends Service {
         return text.toString();
     }
 
-    void clearNavCaptureLog() {
-        navCaptureLog.clear();
-        if (client != null) client.onNavigationLogChanged();
-    }
-
     private void updateNavigationText(org.json.JSONObject data) {
         long now = System.currentTimeMillis();
         startNavCapture();
@@ -1639,13 +1537,7 @@ public final class ConnectionService extends Service {
         pushDashboardText();
         publishToCluster(now);
         navCaptureJson = null;
-        if (navigationText.endPending()) {
-            // 盒子进入结束态后再次刷新一次，让防抖后的清空真正生效
-            handler.removeCallbacks(dashboardTextRefresh);
-            handler.postDelayed(dashboardTextRefresh,
-                    NavigationText.CLEAR_DEBOUNCE_MS + 200);
-        }
-        if (client != null) client.onNavigationLogChanged();
+        scheduleNavigationClear(now);
     }
 
     /** 把当前导航状态同步给原车仪表（①②③④ 由 {@link ClusterNaviBridge} 决定）。 */
@@ -1730,8 +1622,6 @@ public final class ConnectionService extends Service {
     private void updateMediaText(org.json.JSONObject data) {
         mediaText.update(data);
         pushDashboardText();
-        // 设置页的「仪表导航」也展示歌词，复用导航日志的刷新回调
-        if (client != null) client.onNavigationLogChanged();
     }
 
     /**
@@ -1750,25 +1640,16 @@ public final class ConnectionService extends Service {
         String secondary = showNav ? navigationText.secondaryLine() : "";
         Maneuver maneuver = showNav ? navigationText.maneuver() : Maneuver.STRAIGHT;
         String lyric = mediaText.lyricLine();
-        // 调试行不受 showNav 影响：导航没内容时更要看到原始值才能判断
-        String debug = "";
-        if (prefs().getBoolean(SecondaryScreenOverlay.PREF_DEBUG, false)) {
-            int iconId = ClusterNaviBridge.iconIdFor(navigationText, boxModel());
-            debug = navigationText.rawLine()
-                    + "\n解析=" + navigationText.maneuver().label()
-                    + " → 图标=" + ClusterNaviIcons.summary(iconId);
-        }
-        overlay.setDashboardText(primary, secondary, maneuver, showNav, lyric, debug);
-        logDashboardText(primary, secondary, maneuver, showNav, lyric, debug);
+        overlay.setDashboardText(primary, secondary, maneuver, showNav, lyric);
+        logDashboardText(primary, secondary, maneuver, showNav, lyric);
     }
 
     /** 副屏文字只在内容变化时记一条日志，便于不截图也能确认上屏内容。 */
     private void logDashboardText(String primary, String secondary, Maneuver maneuver,
-            boolean showNav, String lyric, String debug) {
+            boolean showNav, String lyric) {
         String snapshot = (showNav ? primary + " | " + secondary + " | 图标 "
                 + maneuver.label() : "<无导航>") + " ｜ 歌词："
-                + (lyric.isEmpty() ? "<无>" : lyric)
-                + (debug.isEmpty() ? "" : " ｜ 原始：" + debug.replace('\n', ' '));
+                + (lyric.isEmpty() ? "<无>" : lyric);
         if (snapshot.equals(lastDashboardTextLog)) {
             return;
         }
@@ -1786,18 +1667,12 @@ public final class ConnectionService extends Service {
         return text.toString();
     }
 
-    void clearNavigationLog() {
-        navigationLog.clear();
-        if (client != null) client.onNavigationLogChanged();
-    }
-
     private void recordNavigationData(String data) {
         if (navCaptureArmed) appendNavigationLog("盒子", data);
         String time = new java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.ROOT)
                 .format(new java.util.Date());
         navigationLog.addFirst(time + "\n" + data);
         while (navigationLog.size() > 50) navigationLog.removeLast();
-        if (client != null) client.onNavigationLogChanged();
     }
 
     private void notifyClient() {

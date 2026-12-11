@@ -44,13 +44,10 @@ public final class ConnectionServiceInstrumentation extends Instrumentation {
     @Override public void onStart() {
         Bundle result = new Bundle();
         Context context = getTargetContext();
-        SharedPreferences prefs = context.getSharedPreferences("MainActivity", Context.MODE_PRIVATE);
-        boolean hadPreference = prefs.contains(ConnectionService.PREFERENCE);
-        boolean previous = prefs.getBoolean(ConnectionService.PREFERENCE, true);
+        Intent serviceIntent = new Intent(context, ConnectionService.class);
         try {
             require(Build.VERSION.SDK_INT >= 28 && Build.VERSION.SDK_INT <= 33,
                     "Hardware-free foreground test requires API 28-33; API 34+ needs a real USB grant");
-            prefs.edit().putBoolean(ConnectionService.PREFERENCE, true).commit();
             Activity activity = launchActivity();
             testOriginalVideoPreferences();
             testThemeTransitionBackground((MainActivity) activity);
@@ -106,7 +103,6 @@ public final class ConnectionServiceInstrumentation extends Instrumentation {
             audio.close();
             assertions++;
 
-            Intent serviceIntent = new Intent(context, ConnectionService.class);
             context.startForegroundService(serviceIntent);
             awaitService(true, true);
             unbindObserver();
@@ -123,11 +119,7 @@ public final class ConnectionServiceInstrumentation extends Instrumentation {
             Activity replacement = launchActivity();
             bindObserver();
             require(observed == original, "Recreated Activity must reuse the same service");
-            runOnMainSync(() -> {
-                prefs.edit().putBoolean(ConnectionService.PREFERENCE, false).commit();
-                observed.updateBackgroundPolicy();
-            });
-            awaitService(true, false);
+            require(context.stopService(serviceIntent), "Stop the test-started service");
             unbindObserver();
             runOnMainSync(replacement::finish);
             waitForIdleSync();
@@ -140,13 +132,7 @@ public final class ConnectionServiceInstrumentation extends Instrumentation {
             result.putString("failure", android.util.Log.getStackTraceString(failure));
         } finally {
             unbindObserver();
-            SharedPreferences.Editor editor = prefs.edit();
-            if (hadPreference) editor.putBoolean(ConnectionService.PREFERENCE, previous);
-            else editor.remove(ConnectionService.PREFERENCE);
-            editor.commit();
-            runOnMainSync(() -> {
-                if (observed != null) observed.updateBackgroundPolicy();
-            });
+            context.stopService(serviceIntent);
         }
         finish(result.getBoolean("lifecycle_passed", false) ? Activity.RESULT_OK : Activity.RESULT_CANCELED, result);
     }
@@ -515,8 +501,8 @@ public final class ConnectionServiceInstrumentation extends Instrumentation {
         try {
             VideoPreferences.migrate(prefs);
             require(prefs.getInt("decoder_mode", VideoOptions.HARDWARE) == VideoOptions.HARDWARE
-                            && VideoPreferences.frameRate(prefs) == VideoPreferences.defaultFrameRate(),
-                    "Fresh display defaults must match original hardware and device frame rate");
+                            && VideoPreferences.frameRate(prefs) == 30,
+                    "Fresh settings use hardware decoding at 30fps");
             prefs.edit().remove("original_video_options_v1").putInt("decoder_mode", 2)
                     .putInt("frame_rate", 1).putInt("screen_dpi", 3).commit();
             VideoPreferences.migrate(prefs);
@@ -1199,12 +1185,12 @@ public final class ConnectionServiceInstrumentation extends Instrumentation {
                 require(!containsText(activity.getWindow().getDecorView(), "申请 Root 权限"),
                         "Locked advanced navigation must not bypass version taps");
                 activity.showSettings();
-                for (int i = 0; i < 3; i++) activity.onVersionTapped();
+                for (int i = 0; i < 5; i++) activity.onVersionTapped();
                 require(!activity.advancedFeaturesUnlocked(),
-                        "Three version taps must not unlock advanced features");
+                        "Five version taps must not unlock advanced features");
                 activity.onVersionTapped();
                 require(activity.advancedFeaturesUnlocked(),
-                        "Four consecutive version taps must unlock advanced features");
+                        "Six consecutive version taps must unlock advanced features");
                 activity.showMore();
                 require(containsText(activity.getWindow().getDecorView(), "高级功能"),
                         "More settings must offer advanced navigation after unlocking");

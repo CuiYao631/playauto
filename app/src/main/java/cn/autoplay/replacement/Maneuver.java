@@ -120,6 +120,12 @@ enum Maneuver {
         return UNKNOWN;
     }
 
+    static Maneuver directionalRamp(int orderTypeNew, int maneuverType) {
+        if (orderTypeNew < 20 || orderTypeNew > 22) return UNKNOWN;
+        Maneuver direction = fromManeuverType(maneuverType);
+        return direction == KEEP_LEFT || direction == KEEP_RIGHT ? direction : UNKNOWN;
+    }
+
     /**
      * 由 {@code NaviManeuverType} 映射（第二级降级，仅在 {@code NaviOrderTypeNew}
      * 无效时使用）。
@@ -127,7 +133,7 @@ enum Maneuver {
      * <p>该字段的语义<b>未实抓确认</b>。2026-11-24 样本里 {@code 48} 与 Apple
      * {@code CPManeuverType.SharpRightTurn} 吻合（实际右后），{@code 1} 与
      * {@code LeftTurn} 吻合（实际左转），但 {@code 4} 对应 {@code UTurn}，完整掉头字段组合由
-     * {@link NavigationText#isConfirmedUTurn()} 识别。单独用该字段降级时只采用
+     * {@link NavigationText#isUTurnInstruction()} 识别。单独用该字段降级时只采用
      * 「方向明确、且与实抓样本不冲突」的取值，其余一律 {@link #UNKNOWN}，
      * 让调用方继续降级到转向角/左右侧。
      *

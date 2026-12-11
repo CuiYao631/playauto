@@ -31,7 +31,7 @@ AutoPlay 车载盒子 Android 应用，提供 CarPlay 投屏、音频播放和�
 
 ### 导航日志上传
 
-在 **设置 → 仪表导航调试 → 导出** 中选择 **保存到文件** 或 **上传日志**。
+在 **设置 → 更多设置 → 导出导航日志** 中选择 **保存到文件** 或 **上传日志**。
 点 **上传日志** 即打包并上传已保存的 TXT。通用版和 S111 版都使用
 `app/src/main/res/raw/navigation_upload_endpoint.txt` 中的凭证接口地址。
 目前预置 `http://82.157.174.100:8088/navigation-log/token`，只有这一接口使用 HTTP。
@@ -83,9 +83,9 @@ gradle assembleDebug        # APK: app/build/outputs/apk/debug/
 ./build-apk.sh              # 一次构建通用版和 S111 版
 ```
 
-输出文件为 `build/manual/AutoPlayReplacement-debug.apk` 和
-`build/s111/PlayAuto-S111.apk`。两份 APK 使用同一套代码和签名，S111 版打包专用桌面图标。
-也可用 `./build-playauto-s111.sh /path/to/PlayAuto-S111.apk` 构建并将 S111 版复制到指定路径。
+输出文件为 `build/manual/AppleCarplay-Release.apk` 和
+`build/s111/AppleCarplay-S111.apk`。两份 APK 使用同一套代码和签名，S111 版打包专用桌面图标。
+也可用 `./build-playauto-s111.sh /path/to/AppleCarplay-S111.apk` 构建并将 S111 版复制到指定路径。
 
 `build-apk.sh` 会为每次构建生成：
 

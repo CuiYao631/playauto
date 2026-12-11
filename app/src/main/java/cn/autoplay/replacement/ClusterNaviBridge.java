@@ -16,7 +16,7 @@ import java.util.List;
  *   <li><b>每次都先补 ①</b>：车机仪表可能刚上电/刚重启，错过最初那次 ① 就永远不显示。
  *       ① 是幂等的状态设置，重复发无副作用。</li>
  *   <li><b>节流</b>：盒子每约 0.5 s 一条增量包，逐包转发会在车总线上刷屏。
- *       这里限制到 {@link #MIN_INTERVAL_MS}，且内容没变就不发；进入或完成目的地引导时立即下发。</li>
+ *       这里限制到 {@link #MIN_INTERVAL_MS}，且内容没变就不发；环岛和目的地引导的图标切换立即下发。</li>
  *   <li><b>②③ 成对</b>：规范 §4.1 明确只发 ② 仪表不会更新，所以
  *       {@link #onNavigationUpdate} 永远同时产出 ② 和 ③。</li>
  *   <li><b>④ 必须先发 {@code NAVIGATION_STOPPED}</b>：只发结束状态不会清图标。</li>
@@ -30,6 +30,7 @@ import java.util.List;
 final class ClusterNaviBridge {
     /** 常规下发的最短间隔。 */
     static final long MIN_INTERVAL_MS = 1000L;
+    private static final int ARRIVAL_ICON_MAX_METERS = 100;
 
     private final ClusterNavi navi;
 
@@ -40,6 +41,8 @@ final class ClusterNaviBridge {
     private int lastRemainSeconds = -1;
     private String lastRoad = "";
     private long lastSentAt;
+    private int lastGuidanceIconId = -1;
+    private int lastGuidanceDistance = -1;
 
     ClusterNaviBridge(ClusterNavi navi) {
         this.navi = navi;
@@ -58,6 +61,7 @@ final class ClusterNaviBridge {
         lastRemainSeconds = -1;
         lastRoad = "";
         lastSentAt = 0L;
+        lastGuidanceIconId = lastGuidanceDistance = -1;
     }
 
     /**
@@ -77,11 +81,23 @@ final class ClusterNaviBridge {
         int iconId = resolvedIconId(text, boxModel);
         // 转向距离未下发时不能编一个出来：盒子是增量包，某些包只带剩余里程/时间。
         // 没有已知的转向距离就只发 ①，等真实值到了再补 ②③。
-        int turnDistance = iconId == ClusterNaviIcons.ID_APPROACH_DESTINATION
-                ? text.approachingDestinationDistance() : text.turnDistance();
-        boolean destinationReached = iconId == ClusterNaviIcons.ID_ARRIVE
-                && text.isArrivalInstruction() && (text.endPending() || text.destinationDistance() == 0);
-        if (destinationReached) turnDistance = 0;
+        int approachDistance = text.approachingDestinationDistance();
+        int turnDistance = approachDistance > 0 ? approachDistance : text.turnDistance();
+        boolean destinationReached = text.destinationReached();
+        boolean retainGuidance = iconId == ClusterNaviIcons.ID_CLEAR
+                && text.isArrivalInstruction() && !text.endPending();
+        if (retainGuidance) {
+            // 终点还远时保留上一条实际下发的指引。
+            iconId = lastGuidanceIconId >= 0 ? lastGuidanceIconId : ClusterNaviIcons.ID_KEEP_STRAIGHT;
+            if (lastGuidanceDistance >= 0) turnDistance = lastGuidanceDistance;
+        }
+        if (destinationReached || text.isReplanning()) {
+            turnDistance = 0;
+            lastGuidanceIconId = lastGuidanceDistance = -1;
+        } else if (!retainGuidance && (text.isRoundaboutExitInstruction()
+                || iconId == ClusterNaviIcons.ID_ROUNDABOUT_EXIT)) {
+            turnDistance = text.roundaboutExitDistance();
+        }
         if (turnDistance < 0) {
             turnDistance = lastDistance;
         }
@@ -98,10 +114,17 @@ final class ClusterNaviBridge {
                 || remainMeters != lastRemainMeters
                 || remainSeconds != lastRemainSeconds
                 || !road.equals(lastRoad);
-        boolean enteringArrival = distance >= 0
-                && (iconId == ClusterNaviIcons.ID_ARRIVE || iconId == ClusterNaviIcons.ID_APPROACH_DESTINATION)
+        boolean urgentIconChange = distance >= 0
+                && (iconId == ClusterNaviIcons.ID_ARRIVE
+                        || iconId == ClusterNaviIcons.ID_CLEAR
+                        || iconId == ClusterNaviIcons.ID_UTURN_LEFT
+                        || iconId == ClusterNaviIcons.ID_ROUNDABOUT_ENTRY
+                        || iconId == ClusterNaviIcons.ID_ROUNDABOUT_EXIT
+                        || lastIconId == ClusterNaviIcons.ID_ARRIVE
+                        || text.isRoundaboutExitInstruction()
+                        || lastIconId == ClusterNaviIcons.ID_ROUNDABOUT_EXIT)
                 && (lastIconId != iconId || lastDistance < 0);
-        if (!changed || (!enteringArrival && now - lastSentAt < MIN_INTERVAL_MS)) {
+        if (!changed || (!destinationReached && !urgentIconChange && now - lastSentAt < MIN_INTERVAL_MS)) {
             return Collections.emptyList();
         }
 
@@ -110,6 +133,10 @@ final class ClusterNaviBridge {
         messages.addAll(navi.start(true));
         if (distance >= 0 && iconId >= 0) {
             messages.addAll(navi.turn(iconId, distance));
+            if (!retainGuidance && iconId != ClusterNaviIcons.ID_CLEAR && iconId != ClusterNaviIcons.ID_ARRIVE) {
+                lastGuidanceIconId = iconId;
+                lastGuidanceDistance = distance;
+            }
         }
         messages.addAll(navi.flush(remainMeters, remainSeconds,
                 remainText(remainSeconds), 0, road, ""));
@@ -139,6 +166,7 @@ final class ClusterNaviBridge {
         lastRemainSeconds = -1;
         lastRoad = "";
         lastSentAt = 0L;
+        lastGuidanceIconId = lastGuidanceDistance = -1;
         return messages;
     }
 
@@ -163,23 +191,37 @@ final class ClusterNaviBridge {
     }
 
     private static int resolvedIconId(NavigationText text, BoxModel boxModel) {
-        if (text.approachingDestinationDistance() > 0) return ClusterNaviIcons.ID_APPROACH_DESTINATION;
-        if (text.isArrivalInstruction()) return ClusterNaviIcons.ID_ARRIVE;
-        int exit = text.roundaboutExit();
-        if (exit > 0) {
-            return exit <= 10 ? ClusterNaviIcons.ID_ROUNDABOUT_EXIT_1 + (exit - 1) * 4 : -1;
+        if (text.destinationReached() && text.hasContent()) return ClusterNaviIcons.ID_ARRIVE;
+        if (text.isReplanning()) return ClusterNaviIcons.ID_CLEAR;
+        if (!text.endPending() && text.isHoldingRoundaboutExit()) {
+            return ClusterNaviIcons.ID_ROUNDABOUT_EXIT;
         }
-        if (text.isLongRoundaboutApproach()) return ClusterNaviIcons.ID_KEEP_STRAIGHT;
+        if (text.isArrivalInstruction()) {
+            int distance = text.approachingDestinationDistance();
+            return distance > 0 && distance <= ARRIVAL_ICON_MAX_METERS
+                    ? ClusterNaviIcons.ID_ARRIVE : ClusterNaviIcons.ID_CLEAR;
+        }
+        if (text.isRoundaboutExitInstruction()) {
+            int exit = text.roundaboutExitNumber();
+            return exit > 0 && text.roundaboutExitDistance() > 0
+                    ? ClusterNaviIcons.ID_ROUNDABOUT_EXIT_1 + (exit - 1) * 4
+                    : ClusterNaviIcons.ID_ROUNDABOUT_EXIT;
+        }
+        if (text.shouldDeferRoundaboutEntry()) return ClusterNaviIcons.ID_KEEP_STRAIGHT;
         if (text.isRoundaboutEntryInstruction()) return ClusterNaviIcons.ID_ROUNDABOUT_ENTRY;
-        int iconId = text.isConfirmedUTurn() ? ClusterNaviIcons.ID_UTURN_LEFT
-                : iconIdFor(text.orderTypeNew(), text.maneuverType());
+        if (text.isUTurnInstruction()) {
+            return text.isWithinUTurnPreview() ? ClusterNaviIcons.ID_UTURN_LEFT : ClusterNaviIcons.ID_KEEP_STRAIGHT;
+        }
+        if (text.isLeftForwardInstruction()) return ClusterNaviIcons.ID_KEEP_LEFT;
+        int iconId = iconIdFor(text.orderTypeNew(), text.maneuverType());
         if (iconId < 0) {
             Maneuver maneuver = text.resolvedManeuver();
             if (maneuver == Maneuver.UNKNOWN) return -1;
             iconId = iconIdForManeuver(maneuver);
         }
-        // CCPW and unknown firmware use the existing mapping; CCPA reverses the basic turn pair.
-        if (boxModel == BoxModel.CCPA) {
+        if (iconId == ClusterNaviIcons.ID_ARRIVE) return ClusterNaviIcons.ID_CLEAR;
+        // 已识别的 CCPA 和 CCPW 都按仪表图标表发送基础左右转。
+        if (boxModel == BoxModel.CCPA || boxModel == BoxModel.CCPW) {
             if (iconId == ClusterNaviIcons.ID_LEFT) return ClusterNaviIcons.ID_RIGHT;
             if (iconId == ClusterNaviIcons.ID_RIGHT) return ClusterNaviIcons.ID_LEFT;
         }
@@ -194,6 +236,9 @@ final class ClusterNaviBridge {
      */
     static int iconIdFor(int orderTypeNew, int maneuverType) {
         if (orderTypeNew > 0) {
+            // 匝道编号本身不区分左右，盒子另用机动类型给出靠左或靠右。
+            Maneuver rampDirection = Maneuver.directionalRamp(orderTypeNew, maneuverType);
+            if (rampDirection != Maneuver.UNKNOWN) return iconIdForManeuver(rampDirection);
             int byOrderType = iconIdForOrderType(orderTypeNew);
             if (byOrderType == ClusterNaviIcons.ID_STRAIGHT && maneuverType == 5) {
                 return ClusterNaviIcons.ID_KEEP_STRAIGHT;
@@ -256,7 +301,7 @@ final class ClusterNaviBridge {
      *
      * <p>两套编号不是同一个空间：盒子给的是手机导航的转向类型（1~72），
      * 仪表要的是原车映射表里的 {@code GAODE ID}（见 {@link ClusterNaviIcons}）。
-     * 这里使用 CCPW 的默认映射；CCPA 的左右转差异在最终选择图标时处理。
+     * 这里保留旧版对照表；已识别盒子的左右转在最终选择图标时处理。
      *
      * @return 表内可显示的 ID；{@code -1} 表示该编号本身不带方向
      *         （{@code 52~72} 复杂路口、{@code 999}、表外取值），调用方应降级到

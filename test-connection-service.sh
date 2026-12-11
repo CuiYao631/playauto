@@ -32,7 +32,7 @@ jar --create --file "$OUT/tests.jar" -C "$OUT/classes" .
 "$TOOLS/zipalign" -f 4 "$OUT/base.apk" "$OUT/aligned.apk"
 "$TOOLS/apksigner" sign --ks "$PROJECT_DIR/build/debug.keystore" --ks-key-alias androiddebugkey \
     --ks-pass pass:android --key-pass pass:android --out "$OUT/tests.apk" "$OUT/aligned.apk"
-adb -s "$SERIAL" install -r "$MAIN/AutoPlayReplacement-debug.apk"
+adb -s "$SERIAL" install -r "$MAIN/AppleCarplay-Release.apk"
 adb -s "$SERIAL" install -r "$OUT/tests.apk"
 adb -s "$SERIAL" shell am instrument -w \
     "cn.autoplay.replacement.tests/cn.autoplay.replacement.$RUNNER" > "$OUT/result.txt"

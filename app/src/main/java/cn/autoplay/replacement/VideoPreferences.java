@@ -28,7 +28,8 @@ final class VideoPreferences {
         Object frameRate = saved.get("frame_rate");
         if (frameRate != null) {
             int previous = frameRate instanceof Integer ? (Integer) frameRate : VideoOptions.DEFAULT_FPS;
-            int selected = VideoOptions.normalizeFrameRate(previous);
+            int selected = previous == 0 || previous == 1
+                    ? VideoOptions.migrateFrameRate(previous) : VideoOptions.normalizeFrameRate(previous);
             if (!Integer.valueOf(selected).equals(frameRate)) editor.putInt("frame_rate", selected);
         }
         Object size = saved.get("video_size");
@@ -50,7 +51,10 @@ final class VideoPreferences {
         }
         switch (value) {
             case 120:
+            case 140:
             case 160:
+            case 180:
+            case 200:
             case 240:
             case 320:
                 return value;
@@ -62,16 +66,7 @@ final class VideoPreferences {
     static int frameRate(SharedPreferences prefs) {
         return VideoOptions.effectiveFrameRate(prefs.getInt("decoder_mode", VideoOptions.HARDWARE),
                 VideoOptions.normalizeFrameRate(
-                        prefs.getInt("frame_rate", defaultFrameRate())));
-    }
-
-    static int defaultFrameRate() {
-        String device = android.os.Build.MANUFACTURER + "-" + android.os.Build.MODEL + "-"
-                + android.os.Build.VERSION.RELEASE + "(" + android.os.Build.VERSION.SDK_INT + ")";
-        String product = android.os.Build.MANUFACTURER + "-" + android.os.Build.MODEL + "-"
-                + android.os.Build.PRODUCT + "-" + android.os.Build.VERSION.RELEASE
-                + "(" + android.os.Build.VERSION.SDK_INT + ")";
-        return VideoOptions.defaultFrameRate(device, product);
+                        prefs.getInt("frame_rate", VideoOptions.DEFAULT_FPS)));
     }
 
     static int dpi(SharedPreferences prefs, int width, int height) {

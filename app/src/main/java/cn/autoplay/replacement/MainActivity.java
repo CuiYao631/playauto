@@ -31,7 +31,6 @@ import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
-import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -52,10 +51,10 @@ import java.util.ArrayList;
 import java.util.List;
 
 public final class MainActivity extends Activity {
-    private static final int CONNECTION_BAR_BACKGROUND = 0xFF0A0A0B;
-    private static final int CONNECTION_BAR_BORDER = 0xFF282A2E;
+    private static final int CONNECTION_BAR_BACKGROUND = 0xF508090A;
+    private static final int CONNECTION_BAR_BORDER = 0x38FFFFFF;
     private static final int CONNECTION_BAR_TEXT = 0xFFF5F5F6;
-    private static final int CONNECTION_BAR_CONTROL = 0xFF202124;
+    private static final int CONNECTION_BAR_CONTROL = 0xFF131416;
     private static final int CONNECTION_BAR_ICON = 0xFFD2D5DA;
     private static final int CONNECTION_BAR_RIPPLE = 0x33FFFFFF;
     private static final int CONNECTION_BAR_IDLE = 0xFF999CA2;
@@ -66,7 +65,6 @@ public final class MainActivity extends Activity {
     private static final int REQUEST_RECORD_AUDIO = 701;
     private static final int REQUEST_ENV_MICROPHONE = 702;
     private static final int REQUEST_BOOT_NOTIFICATIONS = 703;
-    private static final int REQUEST_CONNECTION_NOTIFICATIONS = 704;
     private static final int REQUEST_INSTALL_PACKAGE = 705;
     private static final int REQUEST_EXPORT_NAVIGATION_LOG = 706;
     private static final int REQUEST_HOME_IMAGE_DISCONNECTED = 707;
@@ -164,9 +162,6 @@ public final class MainActivity extends Activity {
     private Ui.StatusText connectionStatus;
     private Ui.StatusText phoneStatus;
     private HomeArtwork stagePicture;
-    private Button stageConnectPhone;
-    private View stageRebootBox;
-    private BoxProtocolSession.PairedDevice stageConnectTarget;
     private Widgets.Spinner stageSpinner;
     private TextView stagePrompt;
     private View stagePromptDot;
@@ -184,12 +179,10 @@ public final class MainActivity extends Activity {
     private int insetBottom;
     private int insetLeft;
     private int insetRight;
-    private boolean touchEnabled = true;
     private BoxProtocolSession protocolSession;
     private H264SurfaceRenderer videoRenderer;
     private boolean videoStarted;
     private boolean projectionMode;
-    private android.media.ToneGenerator testTone;
     private ConnectionService connectionService;
     private boolean serviceBound;
     private boolean activityVisible;
@@ -290,9 +283,6 @@ public final class MainActivity extends Activity {
     private UpgradeProgressPage appUpdatePage;
     private String appUpdateFailure = "";
     private final ConnectionService.Client connectionClient = new ConnectionService.Client() {
-        @Override public void onNavigationLogChanged() {
-            screens.updateNavigationLog();
-        }
         @Override public void onHostUiRequested() {
             boolean carHome = getPreferences(MODE_PRIVATE).getInt(PREF_OEM_ICON_ACTION,
                     OEM_ICON_ACTION_APP) == OEM_ICON_ACTION_HOME;
@@ -328,7 +318,6 @@ public final class MainActivity extends Activity {
         }
         @Override public void onConnectionState() {
             screens.updateBoxNames();
-            screens.updateNavigationLog();
             if (screens != null) screens.updateAdvancedStatus();
             ConnectionService service = connectionService;
             if (service == null) return;
@@ -407,7 +396,6 @@ public final class MainActivity extends Activity {
         VideoPreferences.migrate(getPreferences(MODE_PRIVATE));
         usbManager = (UsbManager) getSystemService(Context.USB_SERVICE);
         applyKeepScreenOn(getPreferences(MODE_PRIVATE).getBoolean("keep_screen_on", true));
-        touchEnabled = getPreferences(MODE_PRIVATE).getBoolean("touch_enabled", true);
         carLogoOptions = loadCarLogoOptions();
         selectedCarLogo = findCarLogo(getPreferences(MODE_PRIVATE)
             .getString("CarPlayOEMIconPath", CarLogoUpload.DEFAULT_PATH));
@@ -492,10 +480,6 @@ public final class MainActivity extends Activity {
         cancelProjectionFrameWait();
         steeringPress.reset();
         vendorPress.reset();
-        if (testTone != null) {
-            testTone.release();
-            testTone = null;
-        }
         if (connectionService != null) {
             connectionService.detach(connectionClient);
             connectionService = null;
@@ -568,13 +552,6 @@ public final class MainActivity extends Activity {
             }
             return;
         }
-        if (requestCode == REQUEST_CONNECTION_NOTIFICATIONS) {
-            if (grantResults.length == 0 || grantResults[0] != PackageManager.PERMISSION_GRANTED) {
-                Toast.makeText(this, "通知未授权，后台服务仍可运行，但通知栏可能不显示连接提示",
-                        Toast.LENGTH_LONG).show();
-            }
-            return;
-        }
         if (requestCode == REQUEST_BOOT_NOTIFICATIONS) {
             if (grantResults.length == 0 || grantResults[0] != PackageManager.PERMISSION_GRANTED) {
                 Toast.makeText(this, "通知权限未授予；若系统禁止开机弹出界面，将无法显示启动通知",
@@ -624,7 +601,7 @@ public final class MainActivity extends Activity {
             @Override
             public void onTouchData(byte[] touchData) {
                 BoxProtocolSession currentSession = protocolSession;
-                if (touchEnabled && currentSession != null) {
+                if (currentSession != null) {
                     currentSession.sendTouchFrame(touchData);
                 }
             }
@@ -667,9 +644,12 @@ public final class MainActivity extends Activity {
 
         if (stagePicture == null) {
             stagePicture = new HomeArtwork(this);
-            stagePicture.setOnClickListener(view -> {
-                if (hostPageRequested && phonePlugged) resumeProjection(true);
+            stagePicture.setOnClickListener(view -> onCarPlayTapped());
+            stagePicture.setOnLongClickListener(view -> {
+                if (protocolSession != null && protocolSession.isProtocolReady()) onRebootBoxTapped();
+                return true;
             });
+            stagePicture.setLongClickable(false);
         } else if (stagePicture.getParent() instanceof ViewGroup) {
             ((ViewGroup) stagePicture.getParent()).removeView(stagePicture);
         }
@@ -678,7 +658,7 @@ public final class MainActivity extends Activity {
 
         LinearLayout connectionBar = new LinearLayout(this);
         connectionBar.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        connectionBar.setBackground(Ui.outlined(this, CONNECTION_BAR_BACKGROUND, 16, CONNECTION_BAR_BORDER));
+        connectionBar.setBackground(Ui.outlined(this, CONNECTION_BAR_BACKGROUND, 22, CONNECTION_BAR_BORDER));
         connectionBar.setPadding(dp(6), dp(6), dp(8), dp(6));
         // Keep touches on the status bar from activating the artwork underneath.
         connectionBar.setOnTouchListener((view, event) -> true);
@@ -686,38 +666,26 @@ public final class MainActivity extends Activity {
         LinearLayout connectionState = new LinearLayout(this);
         connectionState.setGravity(android.view.Gravity.CENTER_VERTICAL);
         connectionState.setMinimumHeight(dp(48));
-        connectionState.setPadding(dp(14), dp(4), dp(12), dp(4));
+        connectionState.setPadding(dp(wideHero ? 18 : 12), 0, dp(12), 0);
+        FrameLayout indicator = new FrameLayout(this);
+        LinearLayout.LayoutParams indicatorParams = new LinearLayout.LayoutParams(dp(20), dp(20));
+        indicatorParams.rightMargin = dp(12);
+        connectionState.addView(indicator, indicatorParams);
         stagePromptDot = new View(this);
-        stagePromptDot.setBackground(Ui.oval(CONNECTION_BAR_IDLE, dp(8)));
-        LinearLayout.LayoutParams dotParams = new LinearLayout.LayoutParams(dp(8), dp(8));
-        dotParams.rightMargin = dp(12);
-        connectionState.addView(stagePromptDot, dotParams);
+        stagePromptDot.setBackground(Ui.oval(CONNECTION_BAR_IDLE, dp(14)));
+        indicator.addView(stagePromptDot, new FrameLayout.LayoutParams(dp(14), dp(14),
+                android.view.Gravity.CENTER));
         stagePrompt = Ui.text(this, "", wideHero ? 17 : 14, CONNECTION_BAR_TEXT, true);
-        stagePrompt.setMaxLines(2);
+        stagePrompt.setSingleLine(true);
         stagePrompt.setEllipsize(android.text.TextUtils.TruncateAt.END);
         stagePrompt.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         connectionState.addView(stagePrompt, new LinearLayout.LayoutParams(0, -2, 1));
         stageSpinner = new Widgets.Spinner(this, CONNECTION_BAR_CONNECTING, CONNECTION_BAR_CONTROL);
         stageSpinner.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        LinearLayout.LayoutParams spinnerParams = new LinearLayout.LayoutParams(dp(18), dp(18));
-        spinnerParams.leftMargin = dp(8);
-        connectionState.addView(stageSpinner, spinnerParams);
+        indicator.addView(stageSpinner, new FrameLayout.LayoutParams(dp(20), dp(20),
+                android.view.Gravity.CENTER));
         connectionBar.addView(connectionState, new LinearLayout.LayoutParams(0, -2, 1));
 
-        stageConnectPhone = Ui.button(this, "连接手机", CONNECTION_BAR_TEXT,
-                CONNECTION_BAR_CONTROL, CONNECTION_BAR_RIPPLE);
-        stageConnectPhone.setMaxWidth(dp(Math.min(300, Math.max(100, configuration.screenWidthDp / 2))));
-        stageConnectPhone.setSingleLine(true);
-        stageConnectPhone.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        stageConnectPhone.setOnClickListener(view -> requestPhoneConnection());
-        LinearLayout.LayoutParams connectParams = new LinearLayout.LayoutParams(-2, -2);
-        connectParams.rightMargin = dp(8);
-        connectionBar.addView(stageConnectPhone, connectParams);
-
-        stageRebootBox = homeActionIcon(Widgets.LinkIcon.RESTART, "重启盒子", this::onRebootBoxTapped);
-        LinearLayout.LayoutParams rebootParams = new LinearLayout.LayoutParams(dp(48), dp(48));
-        rebootParams.rightMargin = dp(8);
-        connectionBar.addView(stageRebootBox, rebootParams);
         connectionBar.addView(homeActionIcon(Widgets.LinkIcon.GEAR, "设置", this::showSettings),
                 new LinearLayout.LayoutParams(dp(48), dp(48)));
         FrameLayout.LayoutParams barParams = new FrameLayout.LayoutParams(
@@ -744,7 +712,7 @@ public final class MainActivity extends Activity {
     private View homeActionIcon(int kind, String label, Runnable action) {
         View icon = new Widgets.LinkIcon(this, kind, CONNECTION_BAR_ICON);
         icon.setBackground(Ui.ripple(CONNECTION_BAR_RIPPLE,
-                Ui.outlined(this, CONNECTION_BAR_CONTROL, 12, CONNECTION_BAR_BORDER), null));
+                Ui.outlined(this, CONNECTION_BAR_CONTROL, 18, 0x18FFFFFF), null));
         icon.setContentDescription(label);
         if (Build.VERSION.SDK_INT >= 26) icon.setTooltipText(label);
         icon.setFocusable(true);
@@ -789,9 +757,7 @@ public final class MainActivity extends Activity {
         int phone = phoneStatus.getState();
         BoxProtocolSession current = protocolSession;
         boolean boxConnected = current != null && current.isProtocolReady();
-        if (boxConnected && (box == Ui.STATE_WAIT || box == Ui.STATE_IDLE)) {
-            box = Ui.STATE_OK;
-        }
+        boolean deviceReady = boxConnected || box == Ui.STATE_OK;
         String phoneName = current == null ? "" : current.connectedPhoneName();
         boolean canResume = hostPageRequested && phonePlugged;
         boolean phoneReady = phonePlugged && (canResume || videoStarted
@@ -800,65 +766,50 @@ public final class MainActivity extends Activity {
         int dotColor = CONNECTION_BAR_IDLE;
         boolean connecting = false;
         if (phonePlugged && videoError != null) {
-            prompt = canResume ? "投屏失败，点击图片重试" : "投屏失败，可在设置中切换解码方式";
+            prompt = "投屏失败";
             dotColor = CONNECTION_BAR_WARNING;
         } else if (phoneReady) {
-            prompt = phoneName.isEmpty() ? "手机已连接" : "已连接 · " + phoneName;
+            prompt = phoneName.isEmpty() ? "手机已连接" : "手机已连接 · " + phoneName;
             dotColor = CONNECTION_BAR_CONNECTED;
-        } else if (box == Ui.STATE_ERROR) {
+        } else if (!deviceReady && box == Ui.STATE_ERROR) {
             prompt = "设备连接失败";
             dotColor = CONNECTION_BAR_ERROR;
-        } else if (phone == Ui.STATE_ERROR) {
+        } else if (deviceReady && phone == Ui.STATE_ERROR) {
             prompt = "手机连接失败";
             dotColor = CONNECTION_BAR_ERROR;
         } else if (phonePlugged || bluetoothLinked || wifiLinked
-                || (box == Ui.STATE_OK && phone == Ui.STATE_WAIT)) {
-            prompt = phoneName.isEmpty() ? "正在连接手机" : "正在连接 · " + phoneName;
+                || (deviceReady && phone == Ui.STATE_WAIT)) {
+            String connectingName = current == null ? "" : current.connectingPhoneName();
+            prompt = connectingName.isEmpty() ? "正在连接手机" : "正在连接 " + connectingName;
             dotColor = CONNECTION_BAR_CONNECTING;
             connecting = true;
+        } else if (deviceReady) {
+            prompt = "等待手机连接";
         } else if (box == Ui.STATE_WAIT) {
             prompt = "正在连接设备";
             dotColor = CONNECTION_BAR_WARNING;
             connecting = true;
         } else {
-            prompt = box == Ui.STATE_IDLE ? "设备未连接" : "等待手机连接";
+            prompt = "设备未连接";
         }
         stagePicture.setBoxConnected(boxConnected);
-        stagePicture.setContentDescription(canResume ? "返回 CarPlay 投屏" : "CarPlay 主页");
-        stagePicture.setClickable(canResume);
-        stagePicture.setFocusable(canResume);
+        stagePicture.setStatusText(prompt);
+        boolean actionable = phonePlugged || boxConnected;
+        stagePicture.setContentDescription(phonePlugged ? "返回 CarPlay 投屏"
+                : boxConnected ? "回连手机" : "CarPlay 主页");
+        stagePicture.setClickable(actionable);
+        stagePicture.setFocusable(actionable);
         stageSpinner.setVisibility(connecting ? View.VISIBLE : View.GONE);
-        stageRebootBox.setVisibility(boxConnected ? View.VISIBLE : View.GONE);
-        stageConnectTarget = current == null ? null : current.discoveredPhone();
-        stageConnectPhone.setVisibility(stageConnectTarget == null ? View.GONE : View.VISIBLE);
-        if (stageConnectTarget != null) {
-            stageConnectPhone.setText("连接 " + stageConnectTarget.getName());
-        }
-        boolean canConnect = stageConnectTarget != null && current.canRequestPhoneConnection();
-        stageConnectPhone.setEnabled(canConnect);
-        stageConnectPhone.setAlpha(canConnect ? 1f : 0.45f);
+        stagePicture.setLongClickable(boxConnected);
         stagePrompt.setText(prompt);
-        ((android.graphics.drawable.GradientDrawable) stagePromptDot.getBackground()).setColor(dotColor);
+        stagePromptDot.setVisibility(connecting ? View.INVISIBLE : View.VISIBLE);
+        android.graphics.drawable.GradientDrawable lamp =
+                (android.graphics.drawable.GradientDrawable) stagePromptDot.getBackground();
+        lamp.setColor(dotColor);
+        lamp.setStroke(dp(3), android.graphics.Color.rgb(android.graphics.Color.red(dotColor) / 3,
+                android.graphics.Color.green(dotColor) / 3, android.graphics.Color.blue(dotColor) / 3));
         if (screens != null) screens.updateConnectionStatus(bluetoothLinked, wifiLinked);
-        updateBackgroundControl();
-    }
-
-    private void requestPhoneConnection() {
-        BoxProtocolSession current = protocolSession;
-        BoxProtocolSession.PairedDevice target = stageConnectTarget;
-        if (current == null || target == null) return;
-        boolean queued = current.requestPhoneConnection(target, sent -> runOnUiThread(() -> {
-            if (isFinishing() || isDestroyed() || protocolSession != current) return;
-            updateStage();
-            if (!phonePlugged) {
-                Toast.makeText(this, sent ? "已请求连接 " + target.getName() : "连接指令未送达，请重试",
-                        Toast.LENGTH_SHORT).show();
-            }
-        }));
-        updateStage();
-        if (!queued && !phonePlugged) {
-            Toast.makeText(this, "暂时无法请求连接，请稍后重试", Toast.LENGTH_SHORT).show();
-        }
+        if (connectionService != null) connectionService.updateMediaSession();
     }
 
     void showConnectionDetails() {
@@ -1000,6 +951,25 @@ public final class MainActivity extends Activity {
         settingsVisible = false;
         setContentView(rootPage);
         fadeIn(rootPage);
+    }
+
+    private void onCarPlayTapped() {
+        if (phonePlugged) {
+            resumeProjection(true);
+            return;
+        }
+        BoxProtocolSession current = protocolSession;
+        if (current == null || !current.isProtocolReady()) return;
+        BoxProtocolSession.PairedDevice target = current.manualReconnectTarget();
+        String message;
+        if (target == null) {
+            message = "暂时无法确定要回连的手机";
+        } else if (current.connectPairedPhone(target.getMac())) {
+            message = "已请求连接 " + target;
+        } else {
+            message = "设备状态已变化";
+        }
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
     }
 
     private void resumeProjection(boolean requestKeyFrame) {
@@ -1232,7 +1202,7 @@ public final class MainActivity extends Activity {
         long now = android.os.SystemClock.uptimeMillis();
         if (now - lastVersionTapMs > 3000) versionTapCount = 0;
         lastVersionTapMs = now;
-        if (++versionTapCount >= 4) {
+        if (++versionTapCount >= 6) {
             advancedUnlocked = true;
             versionTapCount = 0;
             Toast.makeText(this, "高级功能已开启，本次运行有效", Toast.LENGTH_SHORT).show();
@@ -1276,29 +1246,6 @@ public final class MainActivity extends Activity {
                         + "歌词依赖 CarPlay NowPlaying。没有数据时窗口会停在「等待盒子画面」。")
                 .setPositiveButton("知道了", null)
                 .show();
-    }
-
-    void showSecondaryScreenDebugHelp() {
-        new AlertDialog.Builder(this)
-                .setTitle("副屏显示原始数据")
-                .setMessage("在副屏悬浮窗的导航条下面多显示一行盒子原始字段："
-                        + "\n\n转向 = NaviOrderTypeNew（高德转向编号）"
-                        + "\n距离 = NaviRemainDistance（米）"
-                        + "\n角度 = NaviTurnAngle"
-                        + "\n侧 = NaviTurnSide"
-                        + "\n\n-1 表示这一包没有下发该字段——盒子只发变化字段，"
-                        + "所以「-1」和「下发了 0」是两回事，这里按原值显示不做美化。"
-                        + "\n\n开启后即使当前没有导航内容，导航条也会显示，"
-                        + "这样能区分「盒子没发数据」和「发了但值是 -1」。"
-                        + "\n\n仅用于调试图标映射，平时请关闭。")
-                .setPositiveButton("知道了", null)
-                .show();
-    }
-
-    /** 设置页切换「副屏显示原始数据」后立即刷新悬浮窗。 */
-    void refreshSecondaryScreenDebug() {
-        ConnectionService service = connectionService;
-        if (service != null) service.refreshSecondaryScreenDebug();
     }
 
     // ---- 盒子指令日志窗口 ----
@@ -1356,7 +1303,7 @@ public final class MainActivity extends Activity {
     void showSteeringLearning() {
         showSettingsPageOf(PAGE_STEERING);
     }
-    void showNavigationLog() {
+    void showNavigationTest() {
         showSettingsPageOf(PAGE_NAVIGATION);
     }
 
@@ -1366,50 +1313,12 @@ public final class MainActivity extends Activity {
         return service == null ? null : service.clusterNavi();
     }
 
-    String navigationLogText() {
-        return connectionService == null ? "连接服务尚未就绪，等待连接…"
-                : connectionService.navigationLogText();
-    }
-
-    /** 导航对照日志：盒子原始 JSON ↔ 实际发往仪表的报文。 */
-    String navCaptureLogText() {
-        return connectionService == null ? "连接服务尚未就绪，等待连接…"
-                : connectionService.navCaptureLogText();
-    }
-
-    void clearNavCaptureLog() {
-        if (connectionService == null) {
-            Toast.makeText(this, "连接服务尚未就绪", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        connectionService.clearNavCaptureLog();
-    }
-
-    /** 「仪表导航」页顶部的当前状态：导航文字 + 歌词 + 子类型诊断。 */
-    String dashboardText() {
-        ConnectionService service = connectionService;
-        if (service == null) {
-            return "连接服务尚未就绪，等待连接…";
-        }
-        return service.navigationText() + "\n" + service.maneuverDebugText()
-                + "\n\n歌词\n" + service.mediaText()
-                + "\n\n" + service.dashboardSubtypeSummary();
-    }
-
     String boxNameText(boolean bluetooth) {
         if (connectionService == null || connectionService.getSession() == null) {
             return "未连接盒子";
         }
         String name = bluetooth ? connectionService.boxBluetoothName : connectionService.boxWifiName;
         return name == null ? "尚未收到盒子上报" : name;
-    }
-
-    void clearNavigationLog() {
-        if (connectionService == null) {
-            Toast.makeText(this, "连接服务尚未就绪", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        connectionService.clearNavigationLog();
     }
 
     // ---- 导出日志 ----
@@ -1468,7 +1377,7 @@ public final class MainActivity extends Activity {
                 },
                 () -> {
                     String report = diagnosticReport();
-                    startLogUpload("诊断日志", "playauto-diagnostic-", output -> {
+                    startLogUpload("诊断日志", "Diagnostic", output -> {
                         output.write(report.getBytes(StandardCharsets.UTF_8));
                         return true;
                     });
@@ -1588,7 +1497,7 @@ public final class MainActivity extends Activity {
     }
 
     private void startNavigationUpload() {
-        startLogUpload("导航日志", "playauto-nav-", this::writeNavigationSnapshot);
+        startLogUpload("导航日志", "Navigation", this::writeNavigationSnapshot);
     }
 
     private boolean writeNavigationSnapshot(OutputStream output) throws IOException {
@@ -1598,7 +1507,7 @@ public final class MainActivity extends Activity {
         return true;
     }
 
-    private void startLogUpload(String title, String filePrefix, LogFileExport.Snapshot source) {
+    private void startLogUpload(String title, String logKind, LogFileExport.Snapshot source) {
         if (logUploadInProgress) {
             Toast.makeText(this, "正在上传日志", Toast.LENGTH_SHORT).show();
             return;
@@ -1617,41 +1526,47 @@ public final class MainActivity extends Activity {
             Toast.makeText(this, "当前版本暂未接通日志上传", Toast.LENGTH_LONG).show();
             return;
         }
+        BoxModel model = BoxModel.fromFirmwareVersion(boxVersion);
+        String filename = "Apple-Carplay-Log-" + logKind + "-"
+                + model.name() + "-" + exportStamp() + ".txt";
         logUploadInProgress = true;
         NavigationLogFile.IO.execute(() -> {
-            File snapshot = null;
+            File directory = new File(getCacheDir(), "upload-" + java.util.UUID.randomUUID());
+            File snapshot = new File(directory, filename);
             try {
-                snapshot = File.createTempFile(filePrefix, ".txt", getCacheDir());
+                if (!directory.mkdir()) throw new IOException("无法创建日志上传目录");
                 boolean hasData;
                 try (OutputStream output = new FileOutputStream(snapshot)) {
                     hasData = source.writeTo(output);
                 }
                 if (!hasData) {
                     snapshot.delete();
+                    directory.delete();
                     finishLogUpload("暂无已保存的" + title);
                     return;
                 }
                 if (snapshot.length() > NavigationLogUpload.MAX_UPLOAD_BYTES) {
                     snapshot.delete();
+                    directory.delete();
                     finishLogUpload(title + "超过上传大小上限，请保存到文件");
                     return;
                 }
-                File log = snapshot;
-                String filename = filePrefix + exportStamp() + ".txt";
                 AsyncTask.THREAD_POOL_EXECUTOR.execute(() -> {
                     try {
-                        String key = NavigationLogUpload.upload(endpoint, log, filename);
+                        String key = NavigationLogUpload.upload(endpoint, snapshot);
                         Log.i("AutoPlay", title + "已上传：" + key);
                         finishLogUpload(title + "已上传到七牛云");
                     } catch (IOException | RuntimeException exception) {
                         Log.w("AutoPlay", title + "上传失败", exception);
                         finishLogUpload("上传失败，请检查网络后重试");
                     } finally {
-                        log.delete();
+                        snapshot.delete();
+                        directory.delete();
                     }
                 });
             } catch (IOException | RuntimeException exception) {
-                if (snapshot != null) snapshot.delete();
+                snapshot.delete();
+                directory.delete();
                 finishLogUpload("无法打包" + title);
             }
         });
@@ -1790,7 +1705,7 @@ public final class MainActivity extends Activity {
         } else if (page == PAGE_ENVIRONMENT) {
             view = screens.environmentPage();
         } else if (page == PAGE_NAVIGATION) {
-            view = screens.navigationPage();
+            view = screens.navigationTestPage();
         } else if (page == PAGE_STEERING) {
             view = screens.steeringPage();
         } else if (page == PAGE_ABOUT) {
@@ -2547,27 +2462,6 @@ public final class MainActivity extends Activity {
                         : "已切换渲染方式，等待下一关键帧", Toast.LENGTH_LONG).show();
     }
 
-    void sendMediaCommand(int command) {
-        if (protocolSession == null || !protocolSession.sendMediaCommand(command)) {
-            Toast.makeText(this, "手机尚未连接，无法发送媒体控制命令", Toast.LENGTH_LONG).show();
-        }
-    }
-
-    void updateBackgroundControl() {
-        if (connectionService != null) connectionService.updateMediaSession();
-    }
-
-    void onBackgroundConnectionChanged(boolean enabled) {
-        if (connectionService != null) connectionService.updateBackgroundPolicy();
-        if (enabled && Build.VERSION.SDK_INT >= 33
-                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQUEST_CONNECTION_NOTIFICATIONS);
-        }
-        Toast.makeText(this, enabled
-                ? "后台连接已开启；连接盒子后显示常驻通知，请允许车机后台运行"
-                : "后台连接已关闭，退出页面后不再保证保持连接", Toast.LENGTH_LONG).show();
-    }
-
     void showRebootAfterUpgradeHelp() {
         new AlertDialog.Builder(this)
                 .setTitle("升级成功后重启盒子")
@@ -2605,7 +2499,7 @@ public final class MainActivity extends Activity {
      * 主动断开当前连接的手机（{@code CMD_MANUAL_DISCONNECT} 15）。
      *
      * <p>零负载命令，由盒子执行断开。断开后协议层会压制自动回连一段时间，
-     * 避免「刚断开又被自动连接拉回来」；需要恢复时用「指定回连手机」点名即可提前解除。
+     * 避免「刚断开又被自动连接拉回来」。
      */
     void onManualDisconnectTapped() {
         ConnectionService service = connectionService;
@@ -2619,52 +2513,12 @@ public final class MainActivity extends Activity {
                         + "\n\n断开后 "
                         + (BoxProtocolSession.MANUAL_DISCONNECT_COOLDOWN_MS / 1000)
                         + " 秒内不会自动回连，避免刚断开又被连上。"
-                        + "盒子再次发现手机时，可点主页的连接按钮，也可在设置里指定回连手机。")
+                        + "等待期结束后，盒子会自动尝试回连。")
                 .setPositiveButton("断开", (dialog, which) -> {
                     boolean sent = service.manualDisconnectPhone();
                     Toast.makeText(this, sent
                             ? "已要求盒子断开手机，等待手机退出"
                             : "断开指令未送达，请检查盒子连接",
-                            Toast.LENGTH_LONG).show();
-                })
-                .setNegativeButton("取消", null)
-                .show();
-    }
-
-    /**
-     * 选择「点名回连」的手机（{@code CMD_AUTO_CONN_BT_ADDR} 17）。
-     *
-     * <p>列表来自盒子 {@code CMD_BLUETOOTH_PAIR_LIST}(18) 的上报。与「自动连接」
-     * 不同：自动连接用 {@code 8/1002} 让盒子自己挑，多台已配对手机时可能挑错。
-     */
-    void showAutoConnectDevicePicker() {
-        ConnectionService service = connectionService;
-        if (service == null) {
-            Toast.makeText(this, "请先连接盒子", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        java.util.List<BoxProtocolSession.PairedDevice> devices = service.pairedDevices();
-        if (devices.isEmpty()) {
-            new AlertDialog.Builder(this)
-                    .setTitle("指定回连手机")
-                    .setMessage("盒子还没有上报已配对手机列表。请确认手机上已完成过一次"
-                            + "与盒子蓝牙的配对，然后重新插拔盒子。")
-                    .setPositiveButton("知道了", null)
-                    .show();
-            return;
-        }
-        String[] labels = new String[devices.size()];
-        for (int index = 0; index < devices.size(); index++) {
-            labels[index] = devices.get(index).toString();
-        }
-        new AlertDialog.Builder(this)
-                .setTitle("指定回连手机")
-                .setItems(labels, (dialog, which) -> {
-                    BoxProtocolSession.PairedDevice device = devices.get(which);
-                    boolean sent = service.autoConnectToDevice(device.getMac());
-                    Toast.makeText(this, sent
-                            ? "已请求盒子回连 " + device
-                            : "指定回连指令未送达，请检查盒子连接",
                             Toast.LENGTH_LONG).show();
                 })
                 .setNegativeButton("取消", null)
@@ -2717,33 +2571,6 @@ public final class MainActivity extends Activity {
                 })
                 .setNegativeButton("取消", null)
                 .show();
-    }
-
-    void showBackgroundConnectionHelp() {
-        new AlertDialog.Builder(this)
-                .setTitle("后台连接")
-                .setMessage("默认开启。连接盒子后，前台服务通过常驻通知维持连接和音频；"
-                        + "切换到其他应用或重新打开页面时，不主动断开盒子。返回后恢复投屏画面。"
-                        + "\n\n请在车机的电池管理中允许 PlayAuto 后台运行。"
-                        + "需要后台通话或语音时，请先在 PlayAuto 内授予麦克风权限。"
-                        + "\n\n没有连接盒子时不启动常驻服务。拔线、断电、系统强行停止或终止进程仍会断开连接。")
-                .setPositiveButton("知道了", null)
-                .show();
-    }
-
-    void playTestTone() {
-        if (testTone != null) {
-            testTone.release();
-        }
-        try {
-            testTone = new android.media.ToneGenerator(android.media.AudioManager.STREAM_MUSIC, 30);
-            if (!testTone.startTone(android.media.ToneGenerator.TONE_PROP_BEEP, 350)) {
-                Toast.makeText(this, "无法播放测试音，请检查音频输出", Toast.LENGTH_LONG).show();
-            }
-        } catch (RuntimeException exception) {
-            android.util.Log.e("AutoPlay", "Failed to play test tone", exception);
-            Toast.makeText(this, "测试音失败：" + exception.getMessage(), Toast.LENGTH_LONG).show();
-        }
     }
 
     void onNavigationBarChanged() {
@@ -2866,10 +2693,6 @@ public final class MainActivity extends Activity {
         refreshConnectionSettings();
     }
 
-    void onTouchEnabledChanged(boolean enabled) {
-        touchEnabled = enabled;
-    }
-
     void onKeepScreenOnChanged(boolean enabled) {
         applyKeepScreenOn(enabled);
     }
@@ -2884,7 +2707,6 @@ public final class MainActivity extends Activity {
     void restoreDefaults() {
         getPreferences(MODE_PRIVATE).edit().clear().apply();
         cancelBootNotification();
-        touchEnabled = true;
         applyKeepScreenOn(true);
         if (connectionService != null) {
             connectionService.refreshSettings();

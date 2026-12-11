@@ -64,11 +64,21 @@ final class DefaultHomeArtwork {
         apple.close();
     }
 
-    void draw(Canvas canvas, int width, int height, int contentHeight, boolean boxConnected) {
+    private float tileScale(int width, int height, int contentHeight) {
+        return Math.min(0.90f * Math.min(width / 860f, height / 540f), contentHeight / tile.height());
+    }
+
+    boolean containsIcon(float x, float y, int width, int height, int contentHeight) {
+        float size = tile.width() * tileScale(width, height, contentHeight);
+        float left = width * 0.10f;
+        float top = (contentHeight - size) / 2;
+        return x >= left && x <= left + size && y >= top && y <= top + size;
+    }
+
+    void draw(Canvas canvas, int width, int height, int contentHeight, String statusText) {
         drawTexture(canvas, width, height);
 
-        float scale = 0.90f * Math.min(width / 860f, height / 540f);
-        scale = Math.min(scale, contentHeight / tile.height());
+        float scale = tileScale(width, height, contentHeight);
         canvas.save();
         canvas.translate(width * 0.10f, (contentHeight - tile.height() * scale) / 2);
         canvas.scale(scale, scale);
@@ -100,7 +110,7 @@ final class DefaultHomeArtwork {
         paint.setColor(0xFF8A9AAD);
         paint.setTypeface(SUBTITLE_FONT);
         paint.setTextSize(22);
-        canvas.drawText(boxConnected ? "等待手机连接" : "请将设备插入车机 USB 接口", 220, 146, paint);
+        canvas.drawText(statusText, 220, 146, paint);
         canvas.restore();
     }
 

@@ -8,7 +8,7 @@ public final class BoxOpenRequest {
     static final int DEFAULT_FRAME_RATE = VideoOptions.DEFAULT_FPS;
     static final int VIDEO_MODE = 5;
     static final int TRANSFER_SIZE = 16384;
-    static final int DEFAULT_BOX_VERSION_CODE = 17;
+    static final int DEFAULT_BOX_VERSION_CODE = 2;
     static final int CARPLAY_MODE = 2;
     static final int PAYLOAD_SIZE = 28;
 

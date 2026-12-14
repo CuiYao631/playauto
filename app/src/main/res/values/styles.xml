@@ -1,11 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="AppTheme" parent="android:Theme.Holo.Light.NoActionBar">
-        <item name="android:windowBackground">#EDF3FA</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowShowWallpaper">true</item>
         <item name="android:alertDialogTheme">@style/AppDialog</item>
     </style>
     <style name="AppThemeDark" parent="android:Theme.Holo.NoActionBar">
-        <item name="android:windowBackground">#000000</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowShowWallpaper">true</item>
         <item name="android:alertDialogTheme">@style/AppDialogDark</item>
     </style>
     <style name="AppDialog" parent="android:Theme.Holo.Light.Dialog">

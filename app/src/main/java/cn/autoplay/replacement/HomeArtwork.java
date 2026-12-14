@@ -1,41 +1,18 @@
 package cn.autoplay.replacement;
 
 import android.content.Context;
-import android.graphics.Bitmap;
 import android.graphics.Canvas;
-import android.graphics.Color;
-import android.widget.ImageView;
+import android.view.View;
 
 /** Home artwork for the two device connection states. */
-final class HomeArtwork extends ImageView {
-    private final DefaultHomeArtwork defaults = new DefaultHomeArtwork();
-    private HomeImageStore.Slot slot;
+final class HomeArtwork extends View {
+    private final DefaultHomeArtwork defaults;
     private int contentBottom;
     private String statusText = "设备未连接";
 
     HomeArtwork(Context context) {
         super(context);
-        setScaleType(ScaleType.FIT_CENTER);
-        setBackgroundColor(Color.BLACK);
-        setBoxConnected(false);
-    }
-
-    void setBoxConnected(boolean connected) {
-        HomeImageStore.Slot next = connected ? HomeImageStore.Slot.CONNECTED : HomeImageStore.Slot.DISCONNECTED;
-        if (slot != next) {
-            slot = next;
-            replaceImage(slot, HomeImageStore.loadCustom(getContext(), slot));
-        }
-    }
-
-    void replaceImage(HomeImageStore.Slot changedSlot, Bitmap custom) {
-        if (slot != changedSlot) return;
-        if (custom == null) {
-            setImageDrawable(null);
-        } else {
-            setImageBitmap(custom);
-        }
-        invalidate();
+        defaults = new DefaultHomeArtwork();
     }
 
     void setStatusText(String text) {
@@ -54,7 +31,7 @@ final class HomeArtwork extends ImageView {
 
     @Override
     public boolean onTouchEvent(android.view.MotionEvent event) {
-        if (getDrawable() == null && event.getActionMasked() == android.view.MotionEvent.ACTION_DOWN
+        if (event.getActionMasked() == android.view.MotionEvent.ACTION_DOWN
                 && !defaults.containsIcon(event.getX(), event.getY(), getWidth(), getHeight(), artworkHeight())) {
             return false;
         }
@@ -67,10 +44,6 @@ final class HomeArtwork extends ImageView {
 
     @Override
     protected void onDraw(Canvas canvas) {
-        if (getDrawable() == null) {
-            defaults.draw(canvas, getWidth(), getHeight(), artworkHeight(), statusText);
-        } else {
-            super.onDraw(canvas);
-        }
+        defaults.draw(canvas, getWidth(), getHeight(), artworkHeight(), statusText);
     }
 }

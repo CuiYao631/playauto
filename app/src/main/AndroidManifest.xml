@@ -23,6 +23,7 @@
 
     <queries>
         <package android:name="com.speedsoftware.rootexplorer" />
+        <package android:name="com.incall.apps.usercenter" />
         <package android:name="com.car.cs75_voice" />
         <package android:name="com.iflytek.cutefly.speechclient" />
     </queries>

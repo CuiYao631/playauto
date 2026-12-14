@@ -20,76 +20,31 @@ final class Ui {
     static final int STATE_WAIT = 2;
     static final int STATE_ERROR = 3;
 
-    // Palette is swapped by applyTheme(); views read it when they are built.
-    static int BACKGROUND;
-    static int CARD;
-    static int TEXT;
-    static int TEXT_SECONDARY;
-    static int TEXT_DISABLED;
-    static int ACCENT;
-    static int ACCENT_SOFT;
-    static int CONTROL;
-    static int CONTROL_BORDER;
-    static int ON_ACCENT;
-    static int DIVIDER;
-    static int WARNING;
-    static int ERROR;
-    static int IDLE;
-    static int HIGHLIGHT;
-    static int SUCCESS;
-    static int RIPPLE;
-    static int BG_TOP;
-    static int BG_BOTTOM;
-
-    static {
-        applyTheme(false);
-    }
+    static final int BACKGROUND = 0xFF101B28;
+    static final int CARD = android.graphics.Color.TRANSPARENT;
+    static final int TEXT = 0xFFEAF3FF;
+    static final int TEXT_SECONDARY = 0xFFB0C6DC;
+    static final int ACCENT = 0xFFFFA451;
+    static final int ACCENT_SOFT = 0x663D5064;
+    static final int CONTROL = 0xFF203348;
+    static final int CONTROL_BORDER = 0xFF50677B;
+    static final int ON_ACCENT = 0xFF101B28;
+    static final int DIVIDER = 0x664D708A;
+    static final int WARNING = 0xFFFBC471;
+    static final int ERROR = 0xFFFF929E;
+    static final int IDLE = 0xFF909090;
+    static final int TEXT_DISABLED = 0xFF909090;
+    static final int SUCCESS = 0xFF67DCB2;
+    static final int HIGHLIGHT = 0xFF68DAFE;
+    static final int RIPPLE = 0x22FFFFFF;
+    static final int BG_TOP = 0xFF101C29;
+    static final int BG_BOTTOM = 0xFF101C29;
 
     private Ui() {
     }
 
-    static void applyTheme(boolean dark) {
-        if (dark) {
-            BACKGROUND = 0xFF080808;
-            CARD = 0xFF131417;
-            TEXT = 0xFFF5F5F5;
-            TEXT_SECONDARY = 0xFFB3B3B3;
-            ACCENT = 0xFF80B8FF;
-            ACCENT_SOFT = 0xFF242424;
-            CONTROL = 0xFF202226;
-            CONTROL_BORDER = 0xFF3D3D3D;
-            ON_ACCENT = 0xFF080808;
-            DIVIDER = 0xFF2B2D32;
-            WARNING = 0xFFFBC471;
-            ERROR = 0xFFFF929E;
-            IDLE = 0xFF909090;
-            TEXT_DISABLED = 0xFF909090;
-            SUCCESS = 0xFF67DCB2;
-            HIGHLIGHT = 0xFF68DAFE;
-            RIPPLE = 0x22FFFFFF;
-            BG_TOP = 0xFF000000;
-            BG_BOTTOM = 0xFF000000;
-        } else {
-            BACKGROUND = 0xFFEDF3FA;
-            CARD = 0xFFFFFFFF;
-            TEXT = 0xFF10223A;
-            TEXT_SECONDARY = 0xFF53637B;
-            TEXT_DISABLED = 0xFF637792;
-            ACCENT = 0xFF175ABA;
-            ACCENT_SOFT = 0xFFE3EEFF;
-            CONTROL = 0xFFE5EFFC;
-            CONTROL_BORDER = 0xFFAFC6E6;
-            ON_ACCENT = 0xFFFFFFFF;
-            DIVIDER = 0xFFDDE6F1;
-            WARNING = 0xFFB45309;
-            ERROR = 0xFFB42318;
-            IDLE = 0xFF637792;
-            SUCCESS = 0xFF13785D;
-            HIGHLIGHT = 0xFF176B9D;
-            RIPPLE = 0x14000000;
-            BG_TOP = 0xFFF5F9FE;
-            BG_BOTTOM = 0xFFE7EFF9;
-        }
+    static Drawable wallpaperTint() {
+        return new ColorDrawable(0x7807111D);
     }
 
     static GradientDrawable pageBackground() {
@@ -140,13 +95,13 @@ final class Ui {
 
     static void surfaceButton(View view) {
         Context context = view.getContext();
-        view.setBackground(ripple(RIPPLE, outlined(context, CONTROL, 14, DIVIDER), null));
+        view.setBackground(ripple(RIPPLE, outlined(context, CONTROL, 4, DIVIDER), null));
     }
 
     static LinearLayout card(Context context) {
         LinearLayout card = new LinearLayout(context);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(outlined(context, CARD, 18, DIVIDER));
+        card.setBackground(rounded(CARD, 0));
         if (Build.VERSION.SDK_INT >= 21) {
             card.setClipToOutline(true);
             card.setElevation(0);
@@ -180,7 +135,7 @@ final class Ui {
         Button button = new Button(context);
         button.setText(label);
         button.setAllCaps(false);
-        button.setTextSize(14 * fontScale(context));
+        button.setTextSize(17 * fontScale(context));
         button.setTypeface(Typeface.DEFAULT_BOLD);
         button.setTextColor(textColor);
         if (Build.VERSION.SDK_INT >= 21) button.setStateListAnimator(null);
@@ -190,7 +145,7 @@ final class Ui {
         button.setMinimumWidth(0);
         button.setPadding(dp(context, 16), dp(context, 10), dp(context, 16), dp(context, 10));
         button.setBackground(ripple(rippleColor,
-                rounded(fill, dp(context, 12)), null));
+                rounded(fill, dp(context, 4)), null));
         return button;
     }
 

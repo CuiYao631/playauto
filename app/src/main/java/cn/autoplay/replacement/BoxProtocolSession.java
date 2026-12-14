@@ -521,7 +521,9 @@ public final class BoxProtocolSession implements AutoCloseable {
 
     private volatile int callState;
 
-
+    boolean hasActiveCall() {
+        return callState != 0;
+    }
 
     private void sendMicSource() {
         int source = micSourceSetting;

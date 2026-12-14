@@ -932,10 +932,9 @@ public final class ConnectionService extends Service {
     void syncCarLogo() {
         BoxProtocolSession current = session;
         if (current == null) return;
-        String path = prefs().getString("CarPlayOEMIconPath", CarLogoUpload.DEFAULT_PATH);
         new Thread(() -> {
             try {
-                CarLogoUpload.send(this, current, path);
+                CarLogoUpload.send(this, current, CarLogoUpload.DEFAULT_PATH);
             } catch (IOException | org.json.JSONException exception) {
                 Log.e(TAG, "Cannot upload car logo", exception);
                 Log.e(TAG, "读取或上传汽车图标失败", exception);

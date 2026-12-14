@@ -267,6 +267,8 @@ public final class BoxProtocolSession implements AutoCloseable {
     private final Listener listener;
     private volatile boolean closed;
     private volatile boolean cryptEnabled;
+    private volatile long earlyCryptDeadline;
+    private int earlyCryptFrames;
     private volatile boolean phoneWorking;
     private volatile boolean bluetoothConnected;
     private volatile boolean wifiConnected;
@@ -586,6 +588,14 @@ public final class BoxProtocolSession implements AutoCloseable {
             String boxSoftwareVersion = "";
             openTimer.scheduleAtFixedRate(() -> {
                 if (closed || openReplyReceived) return;
+                // Android USB 读取可能一直阻塞，超时由独立的握手定时器处理。
+                long deadline = earlyCryptDeadline;
+                if (deadline != 0 && SystemClock.elapsedRealtime() >= deadline && !cryptEnabled) {
+                    publishDiagnostic("等待 CMD 240 超时，重新建立 USB 会话");
+                    close();
+                    if (listener != null) listener.onSessionEnded();
+                    return;
+                }
                 try {
                     sendOpenSequence();
                 } catch (IOException ex) {
@@ -596,6 +606,7 @@ public final class BoxProtocolSession implements AutoCloseable {
                 Packet packet;
                 try {
                     packet = readPacket();
+                    if (packet == null) continue;
                 } catch (SocketTimeoutException timeout) {
                     continue;
                 }
@@ -606,6 +617,11 @@ public final class BoxProtocolSession implements AutoCloseable {
 
                 if (packet.command == CMD_ENABLE_CRYPT) {
                     cryptEnabled = true;
+                    if (earlyCryptFrames > 0) {
+                        publishDiagnostic("CMD 240 已确认，握手期间跳过加密帧 " + earlyCryptFrames + " 个");
+                        earlyCryptFrames = 0;
+                        earlyCryptDeadline = 0;
+                    }
                     publishDiagnostic("收到 CMD 240，USB 加密已启用");
                 } else if (packet.command == CMD_OPEN) {
                     if (packet.payload.length == 0) {
@@ -616,7 +632,6 @@ public final class BoxProtocolSession implements AutoCloseable {
                         publish("收到长度异常的 CMD_OPEN 响应：" + packet.payload.length + " 字节");
                         continue;
                     }
-                    openReplyReceived = true;
                     ByteBuffer open = ByteBuffer.wrap(packet.payload).order(ByteOrder.LITTLE_ENDIAN);
                     int boxWidth = open.getInt(0);
                     int boxHeight = open.getInt(4);
@@ -627,11 +642,13 @@ public final class BoxProtocolSession implements AutoCloseable {
                         publish("车机盒返回的显示参数无效");
                         continue;
                     }
+                    if (!cryptEnabled && earlyCryptFrames > 0) continue;
                     if (boxVersion == 0 || (!cryptEnabled && boxSoftwareVersion.compareTo("2024.07.08.0000") > 0)) {
                         publish("盒子未通过 OPEN 版本或加密检查");
                         return;
                     }
                     if (protocolReady) continue;
+                    openReplyReceived = true;
                     activeBoxVersionCode = boxVersion;
                     protocolReady = true;
                     startHeartbeat();
@@ -2081,10 +2098,16 @@ public final class BoxProtocolSession implements AutoCloseable {
                 protocolReady ? 3000 : OPEN_RETRY_INTERVAL_MS);
         ProtocolFrame.Header header = ProtocolFrame.decodeHeader(headerBytes, 0, MAX_PAYLOAD_SIZE);
         byte[] payload = readFully(header.getPayloadLength(), 10000);
-        if (header.isCryptFrame()) {
-            if (!cryptEnabled) {
-                throw new IOException("收到加密帧，但尚未收到 CMD 240 确认");
+        // 先读完整帧再跳过，避免旧会话残留数据破坏下一帧的边界。
+        if (header.isCryptFrame() && !cryptEnabled && header.getCommand() != CMD_ENABLE_CRYPT) {
+            if (protocolReady) throw new IOException("会话中收到未协商的加密帧");
+            if (++earlyCryptFrames == 1) {
+                earlyCryptDeadline = SystemClock.elapsedRealtime() + 5L * OPEN_RETRY_INTERVAL_MS;
+                publishDiagnostic("握手期间提前收到加密帧 CMD " + header.getCommand() + "，等待 CMD 240");
             }
+            return null;
+        }
+        if (header.isCryptFrame()) {
             payload = ProtocolFrame.decodePayload(header, payload, nonce);
         }
         return new Packet(header.getCommand(), payload);

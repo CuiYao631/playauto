@@ -49,6 +49,8 @@ public final class ConnectionService extends Service {
     private static final int NOTIFICATION_ID = 1002;
 
     interface Client {
+        default void recordVendorKey(String key, String phase, boolean ordered, boolean noAbort) {}
+        default boolean handleVendorKey(String key, String phase, boolean press, long now) { return false; }
         default void onHostUiRequested() { }
         default void onBoxCommandLogChanged() { }
         void onConnectionState();
@@ -114,6 +116,94 @@ public final class ConnectionService extends Service {
         return getSharedPreferences("MainActivity", MODE_PRIVATE);
     }
 
+    static final String VENDOR_KEY_ACTION = "com.coagent.intent.action.KEY_CHANGED";
+    private final VendorKeys vendorKeys = new VendorKeys();
+    private final BroadcastReceiver vendorKeyReceiver =
+            new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            if (destroyed || !VENDOR_KEY_ACTION.equals(intent.getAction())) return;
+            if (!SteeringProtocol.vendorEnabled(prefs())) return;
+            boolean ordered = isOrderedBroadcast();
+            boolean noAbort = (intent.getFlags() & Intent.FLAG_RECEIVER_NO_ABORT) != 0;
+            android.util.Log.i("AutoPlayKeys", "vendor_broadcast ordered=" + ordered
+                    + " visible=" + clientVisible + " noAbort=" + noAbort + " intercepted=false");
+            Client observer = clientVisible ? client : null;
+            android.os.Bundle extras = intent.getExtras();
+            Object code = extras == null ? null : extras.get("Key_code");
+            Object state = extras == null ? null : extras.get("Key_state");
+            if (!(code instanceof String) || !(state instanceof String)) {
+                android.util.Log.w("AutoPlayKeys", "vendor_broadcast invalid Key_code/Key_state");
+                if (observer != null) observer.recordVendorKey("无效字段",
+                        "Key_code / Key_state 必须为字符串", ordered, noAbort);
+                return;
+            }
+            String key = (String) code;
+            String phase = (String) state;
+            if (observer != null) observer.recordVendorKey(key, phase, ordered, noAbort);
+            if (!VendorKeys.supported(key) || !VendorKeys.stateSupported(phase)) {
+                android.util.Log.w("AutoPlayKeys", "Unsupported vendor key or state; ignored");
+                return;
+            }
+            SharedPreferences prefs = prefs();
+            long now = android.os.SystemClock.elapsedRealtime();
+            boolean press = vendorKeys.press(key, phase, now);
+            if (observer != null && observer.handleVendorKey(key, phase, press, now)) return;
+
+            int single = SteeringProtocol.vendorCommand(prefs, key, false);
+            int held = SteeringProtocol.vendorCommand(prefs, key, true);
+            if (VendorKeys.supportsLongPress(key) && held >= 0) {
+                // 语音键：DOWN 不立即执行，满 800ms 自动触发长按；UP 时未触发过长按才走单击
+                if (press) {
+                    handler.removeCallbacks(vendorLongPressTask);
+                    vendorPress.begin(key, single, held, now);
+                    handler.postDelayed(vendorLongPressTask, SteeringProtocol.LONG_PRESS_MS);
+                } else if ("UP".equals(phase)) {
+                    handler.removeCallbacks(vendorLongPressTask);
+                    if (vendorPress.isPressed(key)) {
+                        boolean longFired = vendorPress.isLongFired();
+                        long heldMs = vendorPress.heldMs(now);
+                        int action = vendorPress.finish(now);
+                        android.util.Log.i("AutoPlayKeys", "vendor_dispatch key=" + key
+                                + " held=" + heldMs + "ms longFired=" + longFired
+                                + " action=" + action);
+                        if (action >= 0 && phonePlugged) {
+                            sendSteeringCommand(action, "vendor");
+                        }
+                    }
+                }
+                return;
+            }
+            if (press && single >= 0 && phonePlugged) {
+                sendSteeringCommand(single, "vendor");
+            }
+        }
+    };
+
+    /** 厂家语音键的长按状态机，与 Android 按键互不干扰。 */
+    private final SteeringProtocol.PressState vendorPress = new SteeringProtocol.PressState();
+    /** 厂家语音键：按住满 800ms 立即触发长按（唤醒 Siri）。 */
+    private final Runnable vendorLongPressTask = () -> {
+        if (!vendorPress.isPressed()) {
+            return;
+        }
+        long now = android.os.SystemClock.elapsedRealtime();
+        int action = vendorPress.longActionIfDue(now);
+        if (action < 0) {
+            return;
+        }
+        android.util.Log.i("AutoPlayKeys", "vendor_long_press_fired key=" + vendorPress.pressedKey()
+                + " action=" + action + " held=" + vendorPress.heldMs(now) + "ms");
+        if (phonePlugged) {
+            sendSteeringCommand(action, "vendor");
+        }
+    };
+
+    void resetVendorKeys() {
+        handler.removeCallbacks(vendorLongPressTask);
+        vendorPress.reset();
+        vendorKeys.reset();
+    }
+
     private final BroadcastReceiver usbReceiver = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
             UsbDevice device = Build.VERSION.SDK_INT >= 33
@@ -171,6 +261,8 @@ public final class ConnectionService extends Service {
         filter.addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED);
         filter.addAction(UsbManager.ACTION_USB_DEVICE_DETACHED);
         AndroidCompat.registerReceiver(this, usbReceiver, filter, false);
+        // One receiver across foreground/background transitions, including a held VR key.
+        AndroidCompat.registerReceiver(this, vendorKeyReceiver, new IntentFilter(VENDOR_KEY_ACTION), true);
         Log.i(TAG, "Connection service created");
     }
 
@@ -668,6 +760,7 @@ public final class ConnectionService extends Service {
                             && (phonePlugged || bluetoothLinked || wifiLinked)) {
                         stopNavCapture("手机链路已断开");
                     }
+                    if (phonePlugged != plugged) resetVendorKeys();
                     phonePlugged = plugged;
                     bluetoothLinked = bluetooth;
                     wifiLinked = wifi;
@@ -1700,6 +1793,7 @@ public final class ConnectionService extends Service {
         // 断开后副屏会停在最后一帧，先收起；重连时按开关自动恢复。
         hideSecondaryScreen();
         if (wakeLock.isHeld()) wakeLock.release();
+        resetVendorKeys();
         phonePlugged = bluetoothLinked = wifiLinked = false;
         boxVersion = null;
         boxUuid = null;
@@ -1719,6 +1813,7 @@ public final class ConnectionService extends Service {
         client = null;
         headlightNightMode.stop();
         handler.removeCallbacksAndMessages(null);
+        unregisterReceiver(vendorKeyReceiver);
         unregisterReceiver(usbReceiver);
         closeConnection();
         SecondaryScreenOverlay overlay = secondaryScreen;

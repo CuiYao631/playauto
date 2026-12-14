@@ -909,7 +909,7 @@ public final class ConnectionServiceInstrumentation extends Instrumentation {
             logField.setAccessible(true);
             TextView log = (TextView) logField.get(screens);
             java.util.concurrent.CountDownLatch delivered = new java.util.concurrent.CountDownLatch(1);
-            getTargetContext().sendOrderedBroadcast(new Intent(MainActivity.VENDOR_KEY_ACTION)
+            getTargetContext().sendOrderedBroadcast(new Intent(ConnectionService.VENDOR_KEY_ACTION)
                             .setPackage(getTargetContext().getPackageName())
                             .putExtra("Key_code", "NEXT").putExtra("Key_state", "UP"),
                     null, new android.content.BroadcastReceiver() {
@@ -928,7 +928,7 @@ public final class ConnectionServiceInstrumentation extends Instrumentation {
                             && log.getText().toString().contains("禁止中止标记：否")
                             && log.getText().toString().contains("当前行为：仅检测，不拦截"),
                     "Ordered broadcast must expose its real delivery type without claiming interception");
-            getTargetContext().sendBroadcast(new Intent(MainActivity.VENDOR_KEY_ACTION)
+            getTargetContext().sendBroadcast(new Intent(ConnectionService.VENDOR_KEY_ACTION)
                     .setPackage(getTargetContext().getPackageName())
                     .putExtra("Key_code", "DIAGNOSTIC").putExtra("Key_state", "NONE"));
             long diagnosticDeadline = SystemClock.elapsedRealtime() + 3000;
@@ -940,7 +940,7 @@ public final class ConnectionServiceInstrumentation extends Instrumentation {
             require(log.getText().toString().contains("广播类型：普通广播"),
                     "Unordered vendor broadcast must be identified as ordinary");
             CountDownLatch noAbortDelivered = new CountDownLatch(1);
-            getTargetContext().sendOrderedBroadcast(new Intent(MainActivity.VENDOR_KEY_ACTION)
+            getTargetContext().sendOrderedBroadcast(new Intent(ConnectionService.VENDOR_KEY_ACTION)
                             .setPackage(getTargetContext().getPackageName())
                             .addFlags(Intent.FLAG_RECEIVER_NO_ABORT)
                             .putExtra("Key_code", "DIAGNOSTIC").putExtra("Key_state", "NONE"),
@@ -1376,7 +1376,7 @@ public final class ConnectionServiceInstrumentation extends Instrumentation {
 
     private void sendVendorBroadcast(String code, String state) throws InterruptedException {
         CountDownLatch delivered = new CountDownLatch(1);
-        getTargetContext().sendOrderedBroadcast(new Intent(MainActivity.VENDOR_KEY_ACTION)
+        getTargetContext().sendOrderedBroadcast(new Intent(ConnectionService.VENDOR_KEY_ACTION)
                         .setPackage(getTargetContext().getPackageName())
                         .putExtra("Key_code", code).putExtra("Key_state", state),
                 null, new android.content.BroadcastReceiver() {

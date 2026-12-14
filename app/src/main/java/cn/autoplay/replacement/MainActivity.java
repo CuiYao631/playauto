@@ -64,70 +64,6 @@ public final class MainActivity extends Activity {
     private static boolean advancedUnlocked;
     private int versionTapCount;
     private long lastVersionTapMs;
-    static final String VENDOR_KEY_ACTION = "com.coagent.intent.action.KEY_CHANGED";
-    private boolean vendorKeysRegistered;
-    private final VendorKeys vendorKeys = new VendorKeys();
-    private final android.content.BroadcastReceiver vendorKeyReceiver =
-            new android.content.BroadcastReceiver() {
-        @Override public void onReceive(Context context, Intent intent) {
-            if (!activityVisible || !VENDOR_KEY_ACTION.equals(intent.getAction())) return;
-            if (!SteeringProtocol.vendorEnabled(getPreferences(MODE_PRIVATE))) return;
-            boolean ordered = isOrderedBroadcast();
-            boolean noAbort = (intent.getFlags() & Intent.FLAG_RECEIVER_NO_ABORT) != 0;
-            android.util.Log.i("AutoPlayKeys", "vendor_broadcast ordered=" + ordered
-                    + " noAbort=" + noAbort + " intercepted=false");
-            boolean learningPage = settingsVisible && settingsPage == PAGE_STEERING;
-            Bundle extras = intent.getExtras();
-            Object code = extras == null ? null : extras.get("Key_code");
-            Object state = extras == null ? null : extras.get("Key_state");
-            if (!(code instanceof String) || !(state instanceof String)) {
-                android.util.Log.w("AutoPlayKeys", "vendor_broadcast invalid Key_code/Key_state");
-                if (learningPage) screens.recordVendorKey("无效字段",
-                        "Key_code / Key_state 必须为字符串", ordered, noAbort);
-                return;
-            }
-            String key = (String) code;
-            String phase = (String) state;
-            if (learningPage) screens.recordVendorKey(key, phase, ordered, noAbort);
-            if (!VendorKeys.supported(key) || !VendorKeys.stateSupported(phase)) {
-                android.util.Log.w("AutoPlayKeys", "Unsupported vendor key or state; ignored");
-                return;
-            }
-            android.content.SharedPreferences prefs = getPreferences(MODE_PRIVATE);
-            long now = android.os.SystemClock.elapsedRealtime();
-            boolean press = vendorKeys.press(key, phase, now);
-            if (learningPage && screens.handleVendorKey(key, phase, press, now)) return;
-
-            int single = SteeringProtocol.vendorCommand(prefs, key, false);
-            int held = SteeringProtocol.vendorCommand(prefs, key, true);
-            if (VendorKeys.supportsLongPress(key) && held >= 0) {
-                // 语音键：DOWN 不立即执行，满 800ms 自动触发长按；UP 时未触发过长按才走单击
-                if (press) {
-                    uiHandler.removeCallbacks(vendorLongPressTask);
-                    vendorPress.begin(key, single, held, now);
-                    uiHandler.postDelayed(vendorLongPressTask, SteeringProtocol.LONG_PRESS_MS);
-                } else if ("UP".equals(phase)) {
-                    uiHandler.removeCallbacks(vendorLongPressTask);
-                    if (vendorPress.isPressed(key)) {
-                        boolean longFired = vendorPress.isLongFired();
-                        long heldMs = vendorPress.heldMs(now);
-                        int action = vendorPress.finish(now);
-                        android.util.Log.i("AutoPlayKeys", "vendor_dispatch key=" + key
-                                + " held=" + heldMs + "ms longFired=" + longFired
-                                + " action=" + action);
-                        if (action >= 0 && phonePlugged && connectionService != null) {
-                            connectionService.sendSteeringCommand(action, "vendor");
-                        }
-                    }
-                }
-                return;
-            }
-            if (press && single >= 0 && phonePlugged && connectionService != null) {
-                connectionService.sendSteeringCommand(single, "vendor");
-            }
-        }
-    };
-
     private UsbManager usbManager;
     private LinearLayout rootPage;
     private Ui.StatusText connectionStatus;
@@ -177,8 +113,6 @@ public final class MainActivity extends Activity {
     private String videoError;
     /** 已绑定长按的按键状态机：按住满 800ms 立即触发长按，无需等松手。 */
     private final SteeringProtocol.PressState steeringPress = new SteeringProtocol.PressState();
-    /** 厂家语音键的长按状态机，与 Android 按键互不干扰。 */
-    private final SteeringProtocol.PressState vendorPress = new SteeringProtocol.PressState();
     /** 按住满 800ms 立即触发长按。 */
     private final Runnable steeringLongPressTask = () -> {
         if (!steeringPress.isPressed()) {
@@ -195,23 +129,6 @@ public final class MainActivity extends Activity {
             connectionService.sendSteeringCommand(action, "android");
         }
     };
-    /** 厂家语音键：按住满 800ms 立即触发长按（唤醒 Siri）。 */
-    private final Runnable vendorLongPressTask = () -> {
-        if (!vendorPress.isPressed()) {
-            return;
-        }
-        long now = android.os.SystemClock.elapsedRealtime();
-        int action = vendorPress.longActionIfDue(now);
-        if (action < 0) {
-            return;
-        }
-        android.util.Log.i("AutoPlayKeys", "vendor_long_press_fired key=" + vendorPress.pressedKey()
-                + " action=" + action + " held=" + vendorPress.heldMs(now) + "ms");
-        if (phonePlugged && connectionService != null) {
-            connectionService.sendSteeringCommand(action, "vendor");
-        }
-    };
-
     // ---- 升级页面状态（盒子固件 / 软件更新共用同一套页面样式） ----
     private static final int FIRMWARE_IDLE = 0;
     private static final int FIRMWARE_UPGRADING = 1;
@@ -252,6 +169,18 @@ public final class MainActivity extends Activity {
     private UpgradeProgressPage appUpdatePage;
     private String appUpdateFailure = "";
     private final ConnectionService.Client connectionClient = new ConnectionService.Client() {
+        private boolean learningKeys() {
+            return activityVisible && settingsVisible && settingsPage == PAGE_STEERING;
+        }
+
+        @Override public void recordVendorKey(String key, String phase, boolean ordered, boolean noAbort) {
+            if (learningKeys()) screens.recordVendorKey(key, phase, ordered, noAbort);
+        }
+
+        @Override public boolean handleVendorKey(String key, String phase, boolean press, long now) {
+            return learningKeys() && screens.handleVendorKey(key, phase, press, now);
+        }
+
         @Override public void onHostUiRequested() {
             boolean carHome = getPreferences(MODE_PRIVATE).getInt(PREF_OEM_ICON_ACTION,
                     OEM_ICON_ACTION_APP) == OEM_ICON_ACTION_HOME;
@@ -400,9 +329,6 @@ public final class MainActivity extends Activity {
         activityVisible = true;
         if (screens != null) screens.updateOverlayPermissionStatus();
         if (screens != null) screens.updateAdvancedStatus();
-        android.content.IntentFilter vendorFilter = new android.content.IntentFilter(VENDOR_KEY_ACTION);
-        AndroidCompat.registerReceiver(this, vendorKeyReceiver, vendorFilter, true);
-        vendorKeysRegistered = true;
         resumeOemHomeIfReady();
         if (connectionService != null) connectionService.setClientVisible(true);
         if (waitingForProjectionFrame) startProjectionFrameTimeout();
@@ -416,15 +342,8 @@ public final class MainActivity extends Activity {
         activityVisible = false;
         uiHandler.removeCallbacks(projectionFrameTimeout);
         videoDisplayUpdate.cancel();
-        vendorKeys.reset();
         uiHandler.removeCallbacks(steeringLongPressTask);
-        uiHandler.removeCallbacks(vendorLongPressTask);
         steeringPress.reset();
-        vendorPress.reset();
-        if (vendorKeysRegistered) {
-            unregisterReceiver(vendorKeyReceiver);
-            vendorKeysRegistered = false;
-        }
         if (screens != null) screens.cancelSteeringLearning();
         if (connectionService != null) connectionService.setClientVisible(false);
         super.onPause();
@@ -438,11 +357,9 @@ public final class MainActivity extends Activity {
             screens.releaseClusterNavi();
         }
         uiHandler.removeCallbacks(steeringLongPressTask);
-        uiHandler.removeCallbacks(vendorLongPressTask);
         videoDisplayUpdate.cancel();
         cancelProjectionFrameWait();
         steeringPress.reset();
-        vendorPress.reset();
         if (connectionService != null) {
             connectionService.detach(connectionClient);
             connectionService = null;
@@ -710,7 +627,7 @@ public final class MainActivity extends Activity {
             prompt = phoneName.isEmpty() ? "手机已连接" : "手机已连接 · " + phoneName;
             dotColor = Ui.SUCCESS;
         } else if (!deviceReady && box == Ui.STATE_ERROR) {
-            prompt = "设备连接失败";
+            prompt = "CarPlay初始化失败";
             dotColor = Ui.ERROR;
         } else if (deviceReady && phone == Ui.STATE_ERROR) {
             prompt = "手机连接失败";
@@ -724,11 +641,11 @@ public final class MainActivity extends Activity {
         } else if (deviceReady) {
             prompt = "等待手机连接";
         } else if (box == Ui.STATE_WAIT) {
-            prompt = "正在连接设备";
+            prompt = "CarPlay初始化中";
             dotColor = Ui.WARNING;
             connecting = true;
         } else {
-            prompt = "设备未连接";
+            prompt = "CarPlay未初始化";
         }
         stagePicture.setStatusText(prompt);
         boolean actionable = phonePlugged || boxConnected;
@@ -2231,7 +2148,7 @@ public final class MainActivity extends Activity {
 
     void onSteeringProtocolChanged() {
         screens.cancelSteeringLearning();
-        vendorKeys.reset();
+        if (connectionService != null) connectionService.resetVendorKeys();
         screens.clearSteeringLog();
         showSteeringLearning();
     }

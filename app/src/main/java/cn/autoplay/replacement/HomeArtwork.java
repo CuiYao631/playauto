@@ -8,7 +8,7 @@ import android.view.View;
 final class HomeArtwork extends View {
     private final DefaultHomeArtwork defaults;
     private int contentBottom;
-    private String statusText = "设备未连接";
+    private String statusText = "CarPlay未初始化";
 
     HomeArtwork(Context context) {
         super(context);

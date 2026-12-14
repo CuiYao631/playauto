@@ -1,6 +1,8 @@
 package cn.autoplay.replacement;
 
 import android.graphics.Canvas;
+import android.graphics.LinearGradient;
+import android.graphics.Shader;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
@@ -8,7 +10,9 @@ import android.graphics.Typeface;
 
 /** Built-in CarPlay home artwork. */
 final class DefaultHomeArtwork {
-    private final RectF ring = new RectF(21, 21, 163, 163);
+    private final RectF ring = new RectF(28, 22, 168, 162);
+    private final Shader silver = new LinearGradient(0, 12, 0, 172,
+            new int[]{0xFFF1F1F1, 0xFFCACACA, 0xFF898989}, null, Shader.TileMode.CLAMP);
     private final Path play = new Path();
     private static final Typeface TITLE_FONT = Typeface.create("sans-serif", Typeface.BOLD);
     private static final Typeface SUBTITLE_FONT = Typeface.create("sans-serif", Typeface.NORMAL);
@@ -18,9 +22,9 @@ final class DefaultHomeArtwork {
     private final RectF tile = new RectF(0, 0, 184, 184);
 
     DefaultHomeArtwork() {
-        play.moveTo(79, 64);
-        play.lineTo(123, 92);
-        play.lineTo(79, 120);
+        play.moveTo(82, 63);
+        play.lineTo(132, 92);
+        play.lineTo(82, 121);
         play.close();
 
         apple.moveTo(747.4f, 535.7f);
@@ -61,14 +65,16 @@ final class DefaultHomeArtwork {
         canvas.translate(width * 0.10f, (contentHeight - tile.height() * scale) / 2);
         canvas.scale(scale, scale);
 
-        paint.setColor(0xFFE2E7EE);
+        paint.setShader(silver);
         paint.setStyle(Paint.Style.STROKE);
         paint.setStrokeCap(Paint.Cap.ROUND);
         paint.setStrokeJoin(Paint.Join.ROUND);
-        paint.setStrokeWidth(8);
-        canvas.drawArc(ring, 38, 284, false, paint);
+        paint.setStrokeWidth(20);
+        canvas.drawArc(ring, 36, 288, false, paint);
         paint.setStrokeWidth(6);
+        paint.setStyle(Paint.Style.FILL_AND_STROKE);
         canvas.drawPath(play, paint);
+        paint.setShader(null);
         paint.setStyle(Paint.Style.FILL);
 
         paint.setColor(Ui.TEXT);

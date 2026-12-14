@@ -1,7 +1,7 @@
 {
-  "version": "2026.12.14.0957",
-  "versionCode": 26121409,
-  "url": "https://github.com/CuiYao631/playauto/releases/download/v2026.12.14.0957/AppleCarplay-Release.apk",
-  "notes": "fix bug\n",
-  "urlS111": "https://github.com/CuiYao631/playauto/releases/download/v2026.12.14.0957/AppleCarplay-S111.apk"
+  "version": "2026.12.14.1512",
+  "versionCode": 26121415,
+  "url": "https://github.com/CuiYao631/playauto/releases/download/v2026.12.14.1512/AppleCarplay-Release.apk",
+  "notes": "优化 CarPlay USB 握手时序和蓝牙提前断开后的自动回连\n",
+  "urlS111": "https://github.com/CuiYao631/playauto/releases/download/v2026.12.14.1512/AppleCarplay-S111.apk"
 }

@@ -92,6 +92,9 @@ public final class BoxProtocolSession implements AutoCloseable {
     private static final int OPEN_RETRY_INTERVAL_MS = 1000;
     private volatile int screenDpi = 160;
     private volatile boolean openReplyReceived;
+    private long lastOpenSequenceAt = -1;
+    private volatile long protocolReadyAt;
+    private volatile boolean firmwareReported;
 
     void setScreenDpi(int dpi) {
         if (screenDpi == dpi) return;
@@ -280,6 +283,8 @@ public final class BoxProtocolSession implements AutoCloseable {
     private static final long AUTO_CONNECT_PROGRESS_TIMEOUT_MS = 30_000L;
     private volatile long lastConnectProgressAt;
     private volatile boolean awaitingBoxResponse;
+    // 仅记录 CMD 2 前真实的蓝牙断开边沿，正常投屏后的 1008 不启动快速重试。
+    private volatile long earlyBluetoothDropAt = -1;
     private volatile boolean autoConnectRequested;
     private final AtomicBoolean autoConnectPending = new AtomicBoolean();
     private volatile boolean autoConnectRetried;
@@ -586,7 +591,7 @@ public final class BoxProtocolSession implements AutoCloseable {
         try {
             nonce = nextNonce();
             String boxSoftwareVersion = "";
-            openTimer.scheduleAtFixedRate(() -> {
+            openTimer.scheduleWithFixedDelay(() -> {
                 if (closed || openReplyReceived) return;
                 // Android USB 读取可能一直阻塞，超时由独立的握手定时器处理。
                 long deadline = earlyCryptDeadline;
@@ -597,7 +602,7 @@ public final class BoxProtocolSession implements AutoCloseable {
                     return;
                 }
                 try {
-                    sendOpenSequence();
+                    sendOpenSequence(false);
                 } catch (IOException ex) {
                     if (!closed) publishDiagnostic("USB 握手发送失败：" + ex.getMessage());
                 }
@@ -625,7 +630,7 @@ public final class BoxProtocolSession implements AutoCloseable {
                     publishDiagnostic("收到 CMD 240，USB 加密已启用");
                 } else if (packet.command == CMD_OPEN) {
                     if (packet.payload.length == 0) {
-                        sendOpenSequence();
+                        sendOpenSequence(true);
                         continue;
                     }
                     if (packet.payload.length != BoxOpenRequest.PAYLOAD_SIZE) {
@@ -650,6 +655,7 @@ public final class BoxProtocolSession implements AutoCloseable {
                     if (protocolReady) continue;
                     openReplyReceived = true;
                     activeBoxVersionCode = boxVersion;
+                    protocolReadyAt = SystemClock.elapsedRealtime();
                     protocolReady = true;
                     startHeartbeat();
                     applyRuntimeConfig();
@@ -665,6 +671,8 @@ public final class BoxProtocolSession implements AutoCloseable {
                     if (listener != null) {
                         listener.onBoxVersion(boxSoftwareVersion);
                     }
+                    firmwareReported = !boxSoftwareVersion.trim().isEmpty();
+                    maybeAutoConnect();
                 } else if (packet.command == CMD_PLUG) {
                     handlePhonePlug(packet.payload);
                 } else if (packet.command == CMD_PHASE) {
@@ -678,6 +686,7 @@ public final class BoxProtocolSession implements AutoCloseable {
                     publishDiagnostic("CMD_PLUG_OUT：盒子报告手机断开，原因码=" + reason
                             + "，负载长度=" + packet.payload.length + "，上一阶段=" + phonePhase
                             + "，Wi-Fi=" + wifiConnected);
+                    earlyBluetoothDropAt = -1;
                     phoneWorking = false;
                     phonePhase = -1;
                     phoneName = "";
@@ -774,13 +783,29 @@ public final class BoxProtocolSession implements AutoCloseable {
         return ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(value).array();
     }
 
-    private synchronized void sendOpenSequence() throws IOException {
+    static boolean shouldSendOpen(boolean boxRequest, boolean replied, long last, long now) {
+        // 定时器可能在等待写锁时已收到确认。盒子仍可主动要求重新初始化。
+        if (boxRequest) return true;
+        return !replied && (last < 0 || now - last >= OPEN_RETRY_INTERVAL_MS);
+    }
+
+    private synchronized void sendOpenSequence(boolean boxRequest) throws IOException {
+        if (closed) return;
+        long now = SystemClock.elapsedRealtime();
+        String source = boxRequest ? "盒子空 OPEN" : "握手定时器";
+        if (!shouldSendOpen(boxRequest, openReplyReceived, lastOpenSequenceAt, now)) {
+            Log.i(TAG, "跳过重复握手：" + source + "，间隔=" + (now - lastOpenSequenceAt) + "ms");
+            return;
+        }
+        Log.i(TAG, "开始 USB 握手：" + source);
+
         byte[] pid = ("{\"pid\":" + android.os.Process.myPid() + "}").getBytes(java.nio.charset.StandardCharsets.UTF_8);
         writeFrame(ProtocolFrame.encode(160, pid, cryptEnabled, nonce));
         writeFrame(ProtocolFrame.encode(CMD_ENABLE_CRYPT, leInt(nonce), cryptEnabled, nonce));
         uploadFile("/tmp/screen_dpi\0", leInt(screenDpi));
         uploadFile("/etc/android_work_mode\0", leInt(1));
         sendOpen(cryptEnabled, activeBoxVersionCode);
+        lastOpenSequenceAt = now;
     }
 
     private synchronized void sendOpen(boolean encrypt, int boxVersionCode) throws IOException {
@@ -1203,6 +1228,7 @@ public final class BoxProtocolSession implements AutoCloseable {
         phoneType = data.getInt(0);
 
         phonePlugged = true;
+        earlyBluetoothDropAt = -1;
         callState = 0;
         wifiConnected = payload.length == 8 && data.getInt(4) == 1;
         // 手机类型决定链路（CarPlay / Android Auto / HiCar…），
@@ -1606,13 +1632,22 @@ public final class BoxProtocolSession implements AutoCloseable {
                 requestBluetoothOnlineList();
             }
         } else if (subcommand == 1007) {
-            if (!bluetoothConnected) noteConnectProgress();
-            bluetoothConnected = true;
+            synchronized (this) {
+                if (!bluetoothConnected) noteConnectProgress();
+                bluetoothConnected = true;
+                earlyBluetoothDropAt = -1;
+            }
             publishLinkState();
             publishPhoneStatus("车机蓝牙已连接");
         } else if (subcommand == 1008) {
             // 盒子报告蓝牙链路状态；无线投屏也可能正在切换到 Wi-Fi。
-            bluetoothConnected = false;
+            synchronized (this) {
+                if (bluetoothConnected && !phonePlugged && !phoneWorking && autoConnectRequested) {
+                    earlyBluetoothDropAt = SystemClock.elapsedRealtime();
+                    publishDiagnostic("CMD 2 前蓝牙断开，等待手机接入，Wi-Fi=" + wifiConnected);
+                }
+                bluetoothConnected = false;
+            }
             publishLinkState();
             publishPhoneStatus("车机蓝牙已断开");
         } else if (subcommand == 1009) {
@@ -1657,10 +1692,12 @@ public final class BoxProtocolSession implements AutoCloseable {
     /** 在线列表用于刷新主页的命名连接按钮，查询本身不启动回连。 */
     private synchronized void queryBluetoothOnlineListIfDue() {
         if ((!phoneDiscoveryVisible && !autoConnectEnabled) || closed || !protocolReady || phonePlugged || phoneWorking
-                || pairedDevices.isEmpty()) {
+                || pairedDevices.isEmpty() || autoConnectPending.get() || bluetoothConnected) {
             return;
         }
         long now = SystemClock.elapsedRealtime();
+        // 避开接入初期，长时间搜索时仍可刷新手动回连的设备名称。
+        if (autoConnectRequested && now - lastConnectProgressAt < 8000L) return;
         long nextQuery = nextBluetoothOnlineQueryAt;
         if (now < nextQuery) return;
         nextBluetoothOnlineQueryAt = now + BLUETOOTH_ONLINE_QUERY_INTERVAL_MS;
@@ -1844,6 +1881,8 @@ public final class BoxProtocolSession implements AutoCloseable {
             try {
                 byte[] address = mac.getBytes(java.nio.charset.StandardCharsets.US_ASCII);
                 writeFrame(ProtocolFrame.encode(CMD_CONNECT_BY_BT_ADDRESS, address, cryptEnabled, nonce));
+                earlyBluetoothDropAt = -1;
+                noteConnectProgress();
                 publishDiagnostic("已按用户选择发送手机回连请求");
                 return true;
             } catch (IOException exception) {
@@ -1949,9 +1988,21 @@ public final class BoxProtocolSession implements AutoCloseable {
         return elapsed >= (awaitingResponse ? 8000L : AUTO_CONNECT_PROGRESS_TIMEOUT_MS);
     }
 
+    static boolean earlyHandoffStalled(long dropAt, long progressAt, long now,
+            boolean bluetooth, boolean plugged, boolean working) {
+        return dropAt >= 0 && !bluetooth && !plugged && !working
+                && now - Math.max(dropAt, progressAt) >= 8000L;
+    }
+
     private synchronized void tickAutoConnect() {
+        long now = SystemClock.elapsedRealtime();
+        boolean stalled = earlyHandoffStalled(earlyBluetoothDropAt, lastConnectProgressAt,
+                now, bluetoothConnected, phonePlugged, phoneWorking);
         if (autoConnectRequested && !phonePlugged && !phoneWorking && !bluetoothConnected
-                && autoConnectTimedOut(awaitingBoxResponse, SystemClock.elapsedRealtime() - lastConnectProgressAt)) {
+                && !autoConnectSuppressed()
+                && (stalled || autoConnectTimedOut(awaitingBoxResponse, now - lastConnectProgressAt))) {
+            if (stalled) publishDiagnostic("蓝牙断开后未收到 CMD 2，准备重试回连");
+            earlyBluetoothDropAt = -1;
             autoConnectRequested = false;
             autoConnectRetried = true;
         }
@@ -1960,6 +2011,7 @@ public final class BoxProtocolSession implements AutoCloseable {
 
     private boolean canAutoConnect() {
         return protocolReady && boxSupportsAutoConnect && autoConnectEnabled
+                && firmwareReadyForConnect(firmwareReported, SystemClock.elapsedRealtime() - protocolReadyAt)
                 && !pairedDevices.isEmpty() && !phonePlugged && !phoneWorking && !bluetoothConnected
                 && !autoConnectRequested
                 && !autoConnectSuppressed() && !closed;
@@ -1974,12 +2026,18 @@ public final class BoxProtocolSession implements AutoCloseable {
         maybeAutoConnect();
     }
 
+    static boolean firmwareReadyForConnect(boolean reported, long sinceOpen) {
+        // 旧固件可能不发 CMD 204，保留心跳兜底，避免永久卡住。
+        return reported || sinceOpen >= 8000L;
+    }
+
     private void maybeAutoConnect() {
         if (!canAutoConnect() || !autoConnectPending.compareAndSet(false, true)) return;
         boolean retry = autoConnectRetried;
         Thread autoConnectThread = new Thread(() -> {
             try {
                 if (retry) Thread.sleep(AUTO_CONNECT_RETRY_DELAY_MS);
+                // dispatchPendingAutoConnect 会在写入前再次检查手机和蓝牙状态。
                 for (int delay : new int[]{0, 500, 400, 300}) {
                     if (delay > 0) Thread.sleep(delay);
                     if (dispatchPendingAutoConnect()) break;
@@ -1996,6 +2054,7 @@ public final class BoxProtocolSession implements AutoCloseable {
 
     private synchronized boolean dispatchPendingAutoConnect() {
         if (!canAutoConnect()) return true;
+        earlyBluetoothDropAt = -1;
         awaitingBoxResponse = true;
         lastConnectProgressAt = SystemClock.elapsedRealtime();
         try {

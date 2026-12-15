@@ -71,6 +71,7 @@ python3 tools/qiniu-navigation-token.py
 
 ## 相关文档
 
+- [长安 CS35 Plus 方控协议与 USB 发包示例](docs/CS35Plus方控协议.md)
 - `docs/box-protocol.md`：盒子 USB 协议完整命令表与帧格式
 - `postman/`：固件接口的 Postman 集合与测试说明
 

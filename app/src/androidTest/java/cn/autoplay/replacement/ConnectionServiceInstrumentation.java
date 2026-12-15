@@ -1022,11 +1022,15 @@ public final class ConnectionServiceInstrumentation extends Instrumentation {
             TextView[] bindings = (TextView[]) field.get(screens);
             require(bindings.length == 6 && bindings[0].isShown(),
                     "Steering learning must open a dedicated page with six functions");
-            String[] vendorCodes = {"NEXT", "PRE", "VR", "MAIN"};
+            String[] vendorCodes = {"NEXT", "PRE", "VR", "MAIN", "SRC"};
             java.util.Map<String, ?> savedVendor = prefs.getAll();
             try {
                 for (String code : vendorCodes) {
                     prefs.edit().remove(SteeringProtocol.vendorPrefix() + code).commit();
+                    if ("SRC".equals(code)) {
+                        require(SteeringProtocol.vendorCommand(prefs, code) == -1,
+                                "SRC must not trigger any action before learning");
+                    }
                     runOnMainSync(() -> ((View) bindings[3].getParent().getParent()).performClick());
                     sendVendorBroadcast(code, "UP");
                     require(!prefs.contains(SteeringProtocol.vendorPrefix() + code), "Orphan UP must not learn");
@@ -1035,7 +1039,8 @@ public final class ConnectionServiceInstrumentation extends Instrumentation {
                         require(!prefs.contains(SteeringProtocol.vendorPrefix() + code), "Physical key needs release");
                         sendVendorBroadcast(code, "UP");
                     }
-                    require(prefs.getInt(SteeringProtocol.vendorPrefix() + code, -1) == 10003,
+                    require(prefs.getInt(SteeringProtocol.vendorPrefix() + code, -1) == 10003
+                                    && SteeringProtocol.vendorCommand(prefs, code) == 10003,
                             "Vendor key must bind through broadcast: " + code);
                     require(bindings[3].getText().toString().contains("厂家 " + code),
                             "Binding must identify vendor source");

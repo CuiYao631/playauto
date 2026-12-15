@@ -8,7 +8,8 @@ final class VendorKeys {
     private long lastMain = -1000;
 
     static boolean supported(String code) {
-        return "NEXT".equals(code) || "PRE".equals(code) || "VR".equals(code) || "MAIN".equals(code);
+        return "NEXT".equals(code) || "PRE".equals(code) || "SRC".equals(code)
+                || "VR".equals(code) || "MAIN".equals(code);
     }
 
     /**

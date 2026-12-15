@@ -1245,6 +1245,13 @@ public final class ProtocolFrameSelfTest {
         check(!keys.press("NEXT", "DOWN", 1100), "vendor repeat ignored");
         check(!keys.press("NEXT", "UP", 1200), "release must not execute");
         check(keys.press("NEXT", "DOWN", 1300), "second press works");
+        check(VendorKeys.supported("SRC") && !VendorKeys.supportsLongPress("SRC"),
+                "SRC is a learnable single-press key");
+        check(!keys.press("SRC", "UP", 1310), "SRC orphan release is ignored");
+        check(keys.press("SRC", "DOWN", 1320), "SRC accepts the first press");
+        check(!keys.press("SRC", "DOWN", 1330), "held SRC must not repeat");
+        check(!keys.press("SRC", "UP", 1340), "SRC release must not fire twice");
+        check(keys.press("SRC", "DOWN", 1350), "SRC accepts the next press after release");
         check(!keys.press("VR", "LONG_EVENT", 1400), "long states ignored");
         check(!keys.press("UNKNOWN", "DOWN", 1400), "unknown vendor key ignored");
         check(keys.press("MAIN", "DOWN", 2000), "touch main needs no up");

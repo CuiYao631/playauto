@@ -218,6 +218,7 @@ final class SettingsScreens {
         version.setOnClickListener(view -> host.onVersionTapped());
         addRow(version);
         navigationRow("检查更新", host::showUpdateCheck);
+        navigationRow("赞助一下", () -> new SponsorDialog().show(host.getFragmentManager(), "sponsor"));
 
         section("特别鸣谢");
         LinearLayout contributor = baseRow(false);

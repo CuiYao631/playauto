@@ -44,7 +44,7 @@ final class Ui {
     }
 
     static Drawable wallpaperTint() {
-        return new ColorDrawable(0x7807111D);
+        return new ColorDrawable(0x3307111D);
     }
 
     static GradientDrawable pageBackground() {

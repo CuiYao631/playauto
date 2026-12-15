@@ -249,6 +249,9 @@ public final class BoxProtocolSession implements AutoCloseable {
                                String firmwareName) {
         }
 
+        default void onProtocolReady() {
+        }
+
         default void onSessionEnded() {
         }
 
@@ -664,6 +667,7 @@ public final class BoxProtocolSession implements AutoCloseable {
                     uploadSelectedCarLogo();
                     maybeAutoConnect();
                     requestBluetoothOnlineList();
+                    if (listener != null) listener.onProtocolReady();
                     publish("USB 握手完成，等待手机连接");
                 } else if (packet.command == 204 && packet.payload.length >= 18) {
                     boxSoftwareVersion = new String(

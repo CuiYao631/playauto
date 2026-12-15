@@ -11,8 +11,18 @@ def compileMcuApi = tasks.register("compileMcuApi", JavaCompile) {
     targetCompatibility = "17"
 }
 
+// Supply the car framework signatures to javac only. The device provides their implementation.
+def mcuApiJar = tasks.register("mcuApiJar", Jar) {
+    from(compileMcuApi.flatMap { it.destinationDirectory })
+    archiveFileName = "mcu-api.jar"
+    destinationDirectory = layout.buildDirectory.dir("mcu-api")
+}
+
 dependencies {
-    compileOnly files(mcuApiClasses).builtBy(compileMcuApi)
+    compileOnly files(mcuApiJar)
+    testImplementation "junit:junit:4.13.2"
+    // 4.12.2 retains Android 4.4 (API 19) support.
+    testImplementation "org.robolectric:robolectric:4.12.2"
 }
 
 def buildStamp = new Date().format("yyyy.MM.dd.HHmm", TimeZone.getTimeZone("Asia/Shanghai"))
@@ -20,6 +30,13 @@ def buildStamp = new Date().format("yyyy.MM.dd.HHmm", TimeZone.getTimeZone("Asia
 android {
     namespace "cn.autoplay.replacement"
     compileSdk 35
+
+    testOptions {
+        unitTests.includeAndroidResources = true
+        unitTests.all {
+            systemProperty "robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2"
+        }
+    }
 
     defaultConfig {
         applicationId "cn.autoplay.replacement"

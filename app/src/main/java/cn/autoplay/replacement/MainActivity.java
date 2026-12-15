@@ -21,6 +21,7 @@ import android.util.Log;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
@@ -66,6 +67,7 @@ public final class MainActivity extends Activity {
     private long lastVersionTapMs;
     private UsbManager usbManager;
     private LinearLayout rootPage;
+    private FrameLayout homeStage;
     private Ui.StatusText connectionStatus;
     private Ui.StatusText phoneStatus;
     private HomeArtwork stagePicture;
@@ -190,12 +192,11 @@ public final class MainActivity extends Activity {
             videoDisplayUpdate.cancel();
             if (carHome && phonePlugged) {
                 if (settingsVisible) {
-                    screens.cancelSteeringLearning();
+                    screens.releasePageViews();
                     settingsVisible = false;
                     setContentView(rootPage);
                 }
                 setProjectionMode(true);
-                videoRenderer.setVisibility(View.INVISIBLE);
                 if (!goToCarHome()) {
                     oemHomeReturn.cancel();
                     setProjectionMode(false);
@@ -205,7 +206,6 @@ public final class MainActivity extends Activity {
                 }
             } else {
                 setProjectionMode(false);
-                videoRenderer.setVisibility(View.GONE);
                 showMain();
                 updateStage();
                 if (carHome && !goToCarHome()) {
@@ -234,22 +234,22 @@ public final class MainActivity extends Activity {
                 hostPageRequested = false;
                 videoStarted = false;
                 videoError = null;
-                videoRenderer.setVisibility(View.GONE);
                 setProjectionMode(false);
             }
             updateStage();
         }
 
         @Override public void onVideoFrame(VideoFrame frame) {
+            if (!phonePlugged || hostPageRequested) return;
             if (!videoStarted) {
                 videoStarted = true;
                 cancelProjectionFrameWait();
                 videoError = null;
                 connectionStatus.setText("盒子：已收到 CarPlay 视频帧，正在解码");
-                if (!hostPageRequested) setProjectionMode(true);
+                if (!projectionMode) setProjectionMode(true);
             }
-            videoRenderer.setVisibility(hostPageRequested ? View.GONE : View.VISIBLE);
-            videoRenderer.submitFrame(frame);
+            // 设置中收到首帧只记下返回目标，不能让视频穿透透明页面。
+            if (isProjectionVisible()) videoRenderer.submitFrame(frame);
         }
 
         @Override public void onMicrophonePermissionNeeded() {
@@ -261,6 +261,11 @@ public final class MainActivity extends Activity {
     };
     private final ServiceConnection serviceConnection = new ServiceConnection() {
         @Override public void onServiceConnected(ComponentName name, IBinder binder) {
+            if (isFinishing() || isDestroyed()) return;
+            if (!(binder instanceof ConnectionService.LocalBinder)) {
+                onServiceDisconnected(name);
+                return;
+            }
             connectionService = ((ConnectionService.LocalBinder) binder).getService();
             int[] size = getRequestedVideoSize();
             connectionService.attach(connectionClient, size[0], size[1]);
@@ -280,7 +285,6 @@ public final class MainActivity extends Activity {
             videoStarted = false;
             oemHomeReturn.cancel();
             hostPageRequested = false;
-            videoRenderer.setVisibility(View.GONE);
             setProjectionMode(false);
             connectionStatus.setText("盒子：连接服务已中断，请重新打开应用");
             phoneStatus.setText("手机：未连接");
@@ -307,11 +311,15 @@ public final class MainActivity extends Activity {
             oemHomeReturn.requested(true);
             hostPageRequested = true;
             setProjectionMode(true);
-            videoRenderer.setVisibility(View.INVISIBLE);
         }
         setContentView(rootPage);
-        serviceBound = bindService(new Intent(this, ConnectionService.class),
-                serviceConnection, Context.BIND_AUTO_CREATE);
+        try {
+            serviceBound = bindService(new Intent(this, ConnectionService.class),
+                    serviceConnection, Context.BIND_AUTO_CREATE);
+        } catch (SecurityException | IllegalStateException failure) {
+            Log.e("AutoPlay", "系统拒绝绑定连接服务", failure);
+            serviceBound = false;
+        }
         if (!serviceBound) {
             oemHomeReturn.cancel();
             hostPageRequested = false;
@@ -355,7 +363,9 @@ public final class MainActivity extends Activity {
         // 只有服务未就绪时的本地兜底状态才需要在退出时收尾
         if (screens != null) {
             screens.releaseClusterNavi();
+            screens.releasePageViews();
         }
+        uiHandler.removeCallbacks(firmwareRebootTimeout);
         uiHandler.removeCallbacks(steeringLongPressTask);
         videoDisplayUpdate.cancel();
         cancelProjectionFrameWait();
@@ -492,7 +502,6 @@ public final class MainActivity extends Activity {
                 }
             }
         });
-        videoRenderer.setVisibility(View.GONE);
         videoRenderer.setDecoderMode(getPreferences(MODE_PRIVATE).getInt("decoder_mode", VideoOptions.HARDWARE));
         videoRenderer.setFrameRate(VideoPreferences.frameRate(getPreferences(MODE_PRIVATE)));
     }
@@ -505,7 +514,6 @@ public final class MainActivity extends Activity {
         LinearLayout page = new LinearLayout(this);
         rootPage = page;
         page.setOrientation(LinearLayout.VERTICAL);
-        page.setBackgroundColor(android.graphics.Color.TRANSPARENT);
         if (Build.VERSION.SDK_INT >= 21) page.setOnApplyWindowInsetsListener((view, insets) -> {
             insetTop = insets.getSystemWindowInsetTop();
             insetBottom = insets.getSystemWindowInsetBottom();
@@ -517,6 +525,7 @@ public final class MainActivity extends Activity {
         updateRootPadding();
 
         FrameLayout stage = new FrameLayout(this);
+        homeStage = stage;
         page.addView(stage, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
 
@@ -564,18 +573,13 @@ public final class MainActivity extends Activity {
         connectionBar.addOnLayoutChangeListener((view, left, top, right, bottom,
                 oldLeft, oldTop, oldRight, oldBottom) -> artwork.setContentBottom(top));
 
-        if (videoRenderer.getParent() instanceof ViewGroup) {
-            ((ViewGroup) videoRenderer.getParent()).removeView(videoRenderer);
-        }
-        videoRenderer.setVisibility(View.GONE);
-        page.addView(videoRenderer, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
+        applyProjectionLayout();
         page.addOnLayoutChangeListener((view, left, top, right, bottom,
                 oldLeft, oldTop, oldRight, oldBottom) -> page.post(this::updateRootPadding));
         updateStage();
     }
 
-    private boolean isFullscreenApp() {
+    boolean isFullscreenApp() {
         return getPreferences(MODE_PRIVATE).getInt("fullscreen", 0) == 0;
     }
 
@@ -597,7 +601,7 @@ public final class MainActivity extends Activity {
                 - (decor.getWidth() - left - rootPage.getWidth()));
         int safeBottom = Math.max(0, insetBottom
                 - (decor.getHeight() - top - rootPage.getHeight()));
-        if (projectionMode && isFullscreenApp()) {
+        if (isProjectionVisible() && isFullscreenApp()) {
             rootPage.setPadding(0, 0, 0, 0);
         } else {
             rootPage.setPadding(safeLeft, safeTop, safeRight, safeBottom);
@@ -731,7 +735,6 @@ public final class MainActivity extends Activity {
     }
 
     private void configureWindow() {
-        getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT));
         if (Build.VERSION.SDK_INT >= 21) {
             getWindow().setStatusBarColor(Ui.BG_TOP);
             getWindow().setNavigationBarColor(Ui.BG_BOTTOM);
@@ -752,7 +755,7 @@ public final class MainActivity extends Activity {
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
         videoDisplayUpdate.schedule();
-        if (projectionMode) {
+        if (isProjectionVisible()) {
             layoutRefreshPending = true;
             if (activityVisible && !hostPageRequested && protocolSession != null) {
                 protocolSession.requestKeyFrame();
@@ -763,10 +766,13 @@ public final class MainActivity extends Activity {
     }
 
     void showMain() {
-        screens.cancelSteeringLearning();
+        screens.releasePageViews();
         settingsVisible = false;
-        setContentView(rootPage);
-        fadeIn(rootPage);
+        if (projectionMode && phonePlugged && !hostPageRequested) {
+            resumeProjection(true);
+        }
+        // SurfaceView 在独立图层中，不能对承载它的整个页面做透明度动画。
+        if (rootPage.getParent() == null) setContentView(rootPage);
     }
 
     private void onCarPlayTapped() {
@@ -794,7 +800,6 @@ public final class MainActivity extends Activity {
         videoStarted = false;
         videoError = null;
         setProjectionMode(true);
-        videoRenderer.setVisibility(View.VISIBLE);
         waitingForProjectionFrame = true;
         startProjectionFrameTimeout();
         updateStage();
@@ -1403,8 +1408,17 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void fadeIn(View view) {
+    private void showOverlayPage(View view) {
+        if (projectionMode) {
+            cancelProjectionFrameWait();
+            applyProjectionLayout();
+        }
+        setContentView(view);
         view.animate().cancel();
+        if (projectionMode) {
+            view.setAlpha(1f);
+            return;
+        }
         view.setAlpha(0f);
         view.animate().alpha(1f).setDuration(160).start();
     }
@@ -1424,8 +1438,7 @@ public final class MainActivity extends Activity {
         } else {
             view = screens.settingsPage(page == PAGE_MORE);
         }
-        setContentView(view);
-        fadeIn(view);
+        showOverlayPage(view);
     }
 
     interface BooleanListener {
@@ -1518,6 +1531,7 @@ public final class MainActivity extends Activity {
 
                     @Override
                     public void onError(String message) {
+                        if (isFinishing() || isDestroyed()) return;
                         Log.w("MainActivity", "Release 接口不可用，改用版本清单：" + message);
                         checkUpdateManifest(variant);
                     }
@@ -1545,6 +1559,7 @@ public final class MainActivity extends Activity {
     }
 
     private void showUpdateDialog(UpdateChecker.UpdateInfo info) {
+        if (isFinishing() || isDestroyed()) return;
         String message = "发现新版本 " + info.version
                 + "\n\n更新内容：\n" + UpdateChecker.formatNotes(info.notes);
         new AlertDialog.Builder(this)
@@ -1613,6 +1628,7 @@ public final class MainActivity extends Activity {
     }
 
     private void showBoxFirmwareDialog(BoxFirmwareChecker.Info info, String token) {
+        if (isFinishing() || isDestroyed()) return;
         StringBuilder message = new StringBuilder();
         message.append("当前版本：").append(boxFirmwareVersion()).append('\n');
         message.append("最新版本：").append(info.version).append('\n');
@@ -1641,6 +1657,11 @@ public final class MainActivity extends Activity {
     }
 
     private void downloadBoxFirmware(BoxFirmwareChecker.Info info, String token) {
+        BoxProtocolSession target = protocolSession;
+        if (target == null || !target.isProtocolReady()) {
+            Toast.makeText(this, "设备已断开，请重新检查固件", Toast.LENGTH_LONG).show();
+            return;
+        }
         ProgressBar progressBar = new ProgressBar(this, null,
                 android.R.attr.progressBarStyleHorizontal);
         progressBar.setMax(100);
@@ -1665,7 +1686,7 @@ public final class MainActivity extends Activity {
                 getCacheDir(), new BoxFirmwareChecker.DownloadCallback() {
                     @Override
                     public void onProgress(long downloaded, long total) {
-                        if (!dialog.isShowing()) return;
+                        if (isFinishing() || isDestroyed() || !dialog.isShowing()) return;
                         if (total > 0) {
                             progressBar.setProgress((int) (downloaded * 100 / total));
                         }
@@ -1676,13 +1697,20 @@ public final class MainActivity extends Activity {
 
                     @Override
                     public void onSuccess(File file) {
-                        if (dialog.isShowing()) dialog.dismiss();
+                        if (isFinishing() || isDestroyed() || !dialog.isShowing()) return;
+                        dialog.dismiss();
+                        if (target != protocolSession || !target.isProtocolReady()) {
+                            Toast.makeText(MainActivity.this, "设备连接已变化，请重新检查固件",
+                                    Toast.LENGTH_LONG).show();
+                            return;
+                        }
                         applyBoxFirmware(file);
                     }
 
                     @Override
                     public void onError(String message) {
-                        if (dialog.isShowing()) dialog.dismiss();
+                        if (isFinishing() || isDestroyed() || !dialog.isShowing()) return;
+                        dialog.dismiss();
                         Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show();
                     }
                 });
@@ -1749,8 +1777,7 @@ public final class MainActivity extends Activity {
             firmwarePage.setOnExit(this::exitFirmwarePage);
         }
         View page = firmwarePage.root();
-        setContentView(page);
-        fadeIn(page);
+        showOverlayPage(page);
         updateFirmwarePageUi();
     }
 
@@ -1914,8 +1941,7 @@ public final class MainActivity extends Activity {
             appUpdatePage.setOnExit(this::exitAppUpdatePage);
         }
         View page = appUpdatePage.root();
-        setContentView(page);
-        fadeIn(page);
+        showOverlayPage(page);
         updateAppUpdatePageUi();
     }
 
@@ -2064,11 +2090,13 @@ public final class MainActivity extends Activity {
 
             @Override
             protected void onProgressUpdate(Integer... values) {
+                if (isFinishing() || isDestroyed()) return;
                 setAppUpdateProgress(values[0]);
             }
 
             @Override
             protected void onPostExecute(Object result) {
+                if (isFinishing() || isDestroyed()) return;
                 if (result instanceof File) {
                     appUpdatePhase = APP_UPDATE_READY;
                     updateAppUpdatePageUi();
@@ -2272,7 +2300,7 @@ public final class MainActivity extends Activity {
 
     void onNavigationBarChanged() {
         boolean hidden = getPreferences(MODE_PRIVATE).getBoolean("hide_navigation", false)
-                || projectionMode && isFullscreenApp();
+                || isProjectionVisible() && isFullscreenApp();
         View decor = getWindow().getDecorView();
         int mask = View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
         int flags = decor.getSystemUiVisibility();
@@ -2395,7 +2423,7 @@ public final class MainActivity extends Activity {
     }
 
     void onFullscreenChanged() {
-        if (projectionMode) {
+        if (isProjectionVisible()) {
             applyImmersive(isFullscreenApp());
             updateRootPadding();
         }
@@ -2430,9 +2458,11 @@ public final class MainActivity extends Activity {
     }
 
     SettingsScreens.CheckResult checkUsb() {
-        for (UsbDevice device : usbManager.getDeviceList().values()) {
+        if (usbManager == null) usbManager = (UsbManager) getSystemService(Context.USB_SERVICE);
+        if (usbManager == null) return new SettingsScreens.CheckResult(false, "USB 服务不可用");
+        for (UsbDevice device : UsbConnection.devices(usbManager).values()) {
             if (isTarget(device)) {
-                return usbManager.hasPermission(device)
+                return UsbConnection.hasPermission(usbManager, device)
                         ? new SettingsScreens.CheckResult(true, "已识别车机盒")
                         : new SettingsScreens.CheckResult(false, "需要 USB 授权");
             }
@@ -2531,22 +2561,42 @@ public final class MainActivity extends Activity {
     }
 
     private void setProjectionMode(boolean enabled) {
-        if (rootPage == null || videoRenderer == null || projectionMode == enabled) {
-            return;
-        }
+        if (!enabled && !projectionMode) return;
         projectionMode = enabled;
-        rootPage.setBackgroundColor(enabled ? android.graphics.Color.BLACK : android.graphics.Color.TRANSPARENT);
-        for (int index = 0; index < rootPage.getChildCount(); index++) {
-            View child = rootPage.getChildAt(index);
-            boolean isVideo = child == videoRenderer;
-            child.setVisibility(isVideo == enabled ? View.VISIBLE : View.GONE);
-        }
-        applyImmersive(enabled && isFullscreenApp());
-        updateRootPadding();
+        applyProjectionLayout();
         if (!enabled && layoutRefreshPending) {
             layoutRefreshPending = false;
             refreshUiLayout();
         }
+    }
+
+    private boolean isProjectionVisible() {
+        return projectionMode && !settingsVisible && !firmwarePageVisible && !appUpdatePageVisible;
+    }
+
+    private void applyProjectionLayout() {
+        boolean projecting = isProjectionVisible();
+        boolean showVideo = projecting && !hostPageRequested;
+        // 旧车机的 SurfaceView 有独立窗口。先移除视频层，再恢复原车壁纸。
+        if (videoRenderer.getParent() instanceof ViewGroup
+                && (!showVideo || videoRenderer.getParent() != rootPage)) {
+            ((ViewGroup) videoRenderer.getParent()).removeView(videoRenderer);
+            videoRenderer.discardPendingFrames();
+        }
+        int background = projecting ? android.graphics.Color.BLACK : android.graphics.Color.TRANSPARENT;
+        // SurfaceView 首帧之前会在窗口上留透明区域，单设 View 黑底仍会露出壁纸。
+        int wallpaper = WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER;
+        if (projecting) getWindow().clearFlags(wallpaper);
+        else getWindow().addFlags(wallpaper);
+        getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(background));
+        rootPage.setBackgroundColor(background);
+        homeStage.setVisibility(projecting ? View.GONE : View.VISIBLE);
+        if (showVideo && videoRenderer.getParent() == null) {
+            rootPage.addView(videoRenderer, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
+        }
+        applyImmersive(projecting && isFullscreenApp());
+        updateRootPadding();
     }
 
     private boolean isTarget(UsbDevice device) {

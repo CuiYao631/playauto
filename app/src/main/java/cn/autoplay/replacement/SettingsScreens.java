@@ -323,7 +323,11 @@ final class SettingsScreens {
         LinearLayout primaryColumn = list;
 
         section("显示");
-        segmentedRow("应用全屏", new String[]{"开", "关"}, "fullscreen", 0, host::onFullscreenChanged);
+        // Keep the existing integer preference used by projection and older installs.
+        addToggleRow("应用全屏", host.isFullscreenApp(), enabled -> {
+            prefs().edit().putInt("fullscreen", enabled ? 0 : 1).apply();
+            host.onFullscreenChanged();
+        }, null);
         toggleRow("保持屏幕常亮", "keep_screen_on", true, host::onKeepScreenOnChanged);
         toggleRow("隐藏系统导航栏", "hide_navigation", false, value -> host.onNavigationBarChanged());
         segmentedRow("字体大小", new String[]{"标准", "大", "更大"}, "font_size", 0, host::refreshUiLayout);
@@ -420,15 +424,22 @@ final class SettingsScreens {
         return page;
     }
 
+    private Switch oemSwitch(LinearLayout row, String label) {
+        int layout = host.getResources().getIdentifier("oem_switch", "layout", host.getPackageName());
+        Switch toggle = (Switch) host.getLayoutInflater().inflate(layout, row, false);
+        toggle.setContentDescription(label);
+        row.addView(toggle);
+        return toggle;
+    }
+
     private void vehicleVoiceRow(String label, String packageName, String warning) {
         LinearLayout row = baseRow(true);
         row.addView(title(label), grow());
-        Switch toggle = new Switch(host);
-        toggle.setContentDescription(label);
-        row.addView(toggle);
+        Switch toggle = oemSwitch(row, label);
         Runnable refresh = () -> {
             try {
                 android.content.pm.ApplicationInfo application = VehicleVoiceControl.application(host, packageName);
+                toggle.setText("");
                 toggle.setChecked(!application.enabled);
                 toggle.setEnabled(true);
                 row.setEnabled(true);
@@ -872,8 +883,10 @@ final class SettingsScreens {
         return newPage(title, rightText, rightAction, back, false);
     }
 
-    private LinearLayout newPage(String title, String rightText, Runnable rightAction, Runnable back,
-            boolean settingsRoot) {
+    // Keep the selected category and navigation state, not the detached view hierarchy.
+    void releasePageViews() {
+        list = secondColumn = group = null;
+        advancedRootStatus = advancedUsbStatus = null;
         voiceStatusRefreshers.clear();
         overlayPermissionStatus = null;
         cancelSteeringLearning();
@@ -890,6 +903,11 @@ final class SettingsScreens {
         java.util.Arrays.fill(steeringBindings, null);
         environmentTab = null;
         refreshChecks = null;
+    }
+
+    private LinearLayout newPage(String title, String rightText, Runnable rightAction, Runnable back,
+            boolean settingsRoot) {
+        releasePageViews();
         LinearLayout page = new LinearLayout(host);
         page.setOrientation(LinearLayout.VERTICAL);
         page.setBackgroundColor(0x66000000);
@@ -1802,6 +1820,14 @@ final class SettingsScreens {
 
     private void toggleRow(String title, String key, boolean defaultValue,
             MainActivity.BooleanListener listener, Runnable help) {
+        addToggleRow(title, prefs().getBoolean(key, defaultValue), checked -> {
+            prefs().edit().putBoolean(key, checked).apply();
+            listener.onChanged(checked);
+        }, help);
+    }
+
+    private void addToggleRow(String title, boolean initialValue,
+            MainActivity.BooleanListener listener, Runnable help) {
         LinearLayout row = baseRow(true);
         if (help == null) {
             row.addView(title(title), grow());
@@ -1812,8 +1838,7 @@ final class SettingsScreens {
             label.addView(title(title), grow());
 
             FrameLayout helpButton = new FrameLayout(host);
-            helpButton.setContentDescription(BootStartReceiver.PREFERENCE.equals(key)
-                    ? "开机启动说明" : title + "说明");
+            helpButton.setContentDescription(title + "说明");
             Ui.pressable(helpButton);
             TextView icon = Ui.text(host, "!", 13, Ui.TEXT_SECONDARY, true);
             icon.setGravity(Gravity.CENTER);
@@ -1829,14 +1854,9 @@ final class SettingsScreens {
             label.addView(helpButton, new LinearLayout.LayoutParams(dp(48), dp(48)));
             row.addView(label, grow());
         }
-        Switch toggle = new Switch(host);
-        toggle.setContentDescription(title);
-        toggle.setChecked(prefs().getBoolean(key, defaultValue));
-        toggle.setOnCheckedChangeListener((button, checked) -> {
-            prefs().edit().putBoolean(key, checked).apply();
-            listener.onChanged(checked);
-        });
-        row.addView(toggle);
+        Switch toggle = oemSwitch(row, title);
+        toggle.setChecked(initialValue);
+        toggle.setOnCheckedChangeListener((button, checked) -> listener.onChanged(checked));
         row.setOnClickListener(view -> toggle.toggle());
         addRow(row);
     }

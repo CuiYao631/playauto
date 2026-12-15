@@ -2,6 +2,7 @@ package cn.autoplay.replacement;
 
 import android.graphics.Canvas;
 import android.graphics.LinearGradient;
+import android.graphics.Matrix;
 import android.graphics.Shader;
 import android.graphics.Paint;
 import android.graphics.Path;
@@ -46,6 +47,12 @@ final class DefaultHomeArtwork {
         apple.rCubicTo(-32.5f, 36.8f, -51.6f, 82.3f, -47.5f, 133.6f);
         apple.rCubicTo(48.4f, 3.7f, 92.6f, -21.2f, 129f, -63.7f);
         apple.close();
+
+        // Scale the outline before rasterization so older renderers retain antialiased edges.
+        Matrix placement = new Matrix();
+        placement.setScale(0.046f, 0.046f);
+        placement.postTranslate(220, 51);
+        apple.transform(placement);
     }
 
     private float tileScale(int width, int height, int contentHeight) {
@@ -78,11 +85,7 @@ final class DefaultHomeArtwork {
         paint.setStyle(Paint.Style.FILL);
 
         paint.setColor(Ui.TEXT);
-        canvas.save();
-        canvas.translate(220, 51);
-        canvas.scale(0.046f, 0.046f);
         canvas.drawPath(apple, paint);
-        canvas.restore();
 
         paint.setTypeface(TITLE_FONT);
         paint.setTextSize(62);

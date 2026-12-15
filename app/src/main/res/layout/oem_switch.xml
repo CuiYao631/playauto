@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- S111 Setting commonSwitch. Keep room for the optional 未安装 label. -->
+<Switch xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="wrap_content"
+    android:layout_height="60dp"
+    android:background="@null"
+    android:padding="0dp"
+    android:gravity="center_vertical"
+    android:switchMinWidth="154dp"
+    android:switchPadding="12dp"
+    android:textOn=""
+    android:textOff=""
+    android:thumb="@drawable/oem_switch_thumb"
+    android:thumbTextPadding="38dp"
+    android:track="@drawable/oem_switch_track"
+    android:splitTrack="false" />

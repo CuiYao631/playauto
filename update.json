@@ -1,7 +1,7 @@
 {
-  "version": "2026.12.15.1100",
-  "versionCode": 26121511,
-  "url": "https://github.com/CuiYao631/playauto/releases/download/v2026.12.15.1100/AppleCarplay-Release.apk",
-  "notes": "支持长安 CS35Plus 方控学习 SRC 键并补充协议文档\n\nSRC 仅支持单击学习，不预设动作。补充未绑定、重复按下和松开后的按键测试。\n",
-  "urlS111": "https://github.com/CuiYao631/playauto/releases/download/v2026.12.15.1100/AppleCarplay-S111.apk"
+  "version": "2026.12.16.1051",
+  "versionCode": 26121610,
+  "url": "https://github.com/CuiYao631/playauto/releases/download/v2026.12.16.1051/AppleCarplay-Release.apk",
+  "notes": "update\n",
+  "urlS111": "https://github.com/CuiYao631/playauto/releases/download/v2026.12.16.1051/AppleCarplay-S111.apk"
 }

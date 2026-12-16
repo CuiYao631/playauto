@@ -894,14 +894,15 @@ public final class ConnectionServiceInstrumentation extends Instrumentation {
 
     private void testSteeringLearning(MainActivity main) throws Exception {
         SharedPreferences prefs = getTargetContext().getSharedPreferences("MainActivity", Context.MODE_PRIVATE);
-        boolean hadProtocol = prefs.contains(SteeringProtocol.PREFERENCE);
-        int previousProtocol = prefs.getInt(SteeringProtocol.PREFERENCE, SteeringProtocol.DEFAULT_PROTOCOL);
+        String logKey = SettingsScreens.STEERING_LOG_PREFERENCE;
+        boolean hadLog = prefs.contains(logKey);
+        boolean previousLog = prefs.getBoolean(logKey, false);
         String key = "steering_cs35plus_key_" + android.view.KeyEvent.KEYCODE_F8;
         boolean existed = prefs.contains(key);
         int previous = prefs.getInt(key, -1);
         try {
             testSteeringProtocolMigration();
-            prefs.edit().putInt(SteeringProtocol.PREFERENCE, 1).commit();
+            prefs.edit().putBoolean(logKey, true).commit();
             runOnMainSync(main::showSteeringLearning);
             waitForIdleSync();
             SettingsScreens screens = (SettingsScreens) activityField(main, "screens");
@@ -977,20 +978,20 @@ public final class ConnectionServiceInstrumentation extends Instrumentation {
             java.util.Map<String, ?> savedVendor = prefs.getAll();
             try {
                 for (String code : vendorCodes) {
-                    prefs.edit().remove(SteeringProtocol.vendorPrefix() + code).commit();
+                    prefs.edit().remove(SteeringProtocol.VENDOR_PREFIX + code).commit();
                     if ("SRC".equals(code)) {
                         require(SteeringProtocol.vendorCommand(prefs, code) == -1,
                                 "SRC must not trigger any action before learning");
                     }
                     runOnMainSync(() -> ((View) bindings[3].getParent().getParent()).performClick());
                     sendVendorBroadcast(code, "UP");
-                    require(!prefs.contains(SteeringProtocol.vendorPrefix() + code), "Orphan UP must not learn");
+                    require(!prefs.contains(SteeringProtocol.VENDOR_PREFIX + code), "Orphan UP must not learn");
                     sendVendorBroadcast(code, "DOWN");
                     if (!"MAIN".equals(code)) {
-                        require(!prefs.contains(SteeringProtocol.vendorPrefix() + code), "Physical key needs release");
+                        require(!prefs.contains(SteeringProtocol.VENDOR_PREFIX + code), "Physical key needs release");
                         sendVendorBroadcast(code, "UP");
                     }
-                    require(prefs.getInt(SteeringProtocol.vendorPrefix() + code, -1) == 10003
+                    require(prefs.getInt(SteeringProtocol.VENDOR_PREFIX + code, -1) == 10003
                                     && SteeringProtocol.vendorCommand(prefs, code) == 10003,
                             "Vendor key must bind through broadcast: " + code);
                     require(bindings[3].getText().toString().contains("厂家 " + code),
@@ -998,12 +999,12 @@ public final class ConnectionServiceInstrumentation extends Instrumentation {
                 }
                 runOnMainSync(() -> ((View) bindings[0].getParent().getParent()).performClick());
                 sendVendorBroadcast("VR", "LONG_EVENT");
-                require(prefs.getInt(SteeringProtocol.vendorPrefix() + "VR", -1) == 10003, "Long state must not rebind");
+                require(prefs.getInt(SteeringProtocol.VENDOR_PREFIX + "VR", -1) == 10003, "Long state must not rebind");
                 runOnMainSync(screens::cancelSteeringLearning);
             } finally {
                 SharedPreferences.Editor editor = prefs.edit();
                 for (String code : vendorCodes) {
-                    String vendorKey = SteeringProtocol.vendorPrefix() + code;
+                    String vendorKey = SteeringProtocol.VENDOR_PREFIX + code;
                     Object value = savedVendor.get(vendorKey);
                     if (value instanceof Integer) editor.putInt(vendorKey, (Integer) value);
                     else editor.remove(vendorKey);
@@ -1083,32 +1084,19 @@ public final class ConnectionServiceInstrumentation extends Instrumentation {
                     android.view.KeyEvent.KEYCODE_F8)), "Leaving page must stop capturing keys");
             runOnMainSync(() -> {
                 main.showSteeringLearning();
-                ((View) bindings[0].getParent().getParent()).performClick();
-                prefs.edit().putInt(SteeringProtocol.PREFERENCE, 0).commit();
-                main.onSteeringProtocolChanged();
-                require(!screens.handleSteeringKey(new android.view.KeyEvent(android.view.KeyEvent.ACTION_UP,
-                                android.view.KeyEvent.KEYCODE_F8)),
-                        "Changing protocols must cancel learning");
-                require(containsText(main.getWindow().getDecorView(), "方控协议"),
-                        "Learning page must expose protocol selection");
-                require(!containsText(main.getWindow().getDecorView(), "已绑定：KEYCODE_F8"),
-                        "Generic protocol must not display CS35Plus bindings");
-            });
-            sendVendorBroadcast("NEXT", "DOWN");
-            TextView currentLog = (TextView) logField.get(screens);
-            require("等待按键事件...".contentEquals(currentLog.getText()),
-                    "Generic protocol must ignore vendor broadcasts and reset its log");
-            runOnMainSync(() -> {
-                prefs.edit().putInt(SteeringProtocol.PREFERENCE, 1).commit();
-                main.onSteeringProtocolChanged();
+                View page = main.getWindow().getDecorView();
+                require(!containsText(page, "方控协议") && !containsText(page, "长安 CS35Plus"),
+                        "CS35Plus learning must not show a protocol selector");
+                require(containsText(page, "上一曲 / 挂断") && containsText(page, "下一曲 / 接听"),
+                        "Learning must display the CS35Plus call actions");
                 require(observed.mediaCommand(android.view.KeyEvent.KEYCODE_F8) == 10002,
-                        "Media-session lookup must use the selected protocol bindings");
+                        "Media-session lookup must use the CS35Plus binding");
             });
         } finally {
             SharedPreferences.Editor editor = prefs.edit();
             if (existed) editor.putInt(key, previous); else editor.remove(key);
-            if (hadProtocol) editor.putInt(SteeringProtocol.PREFERENCE, previousProtocol);
-            else editor.remove(SteeringProtocol.PREFERENCE);
+            if (hadLog) editor.putBoolean(logKey, previousLog);
+            else editor.remove(logKey);
             editor.commit();
             runOnMainSync(main::showMain);
         }
@@ -1334,14 +1322,13 @@ public final class ConnectionServiceInstrumentation extends Instrumentation {
         SharedPreferences prefs = getTargetContext().getSharedPreferences("steering_protocol_test", Context.MODE_PRIVATE);
         String androidKey = "steering_key_138";
         String vendorKey = "steering_vendor_NEXT";
-        String migratedKey = SteeringProtocol.vendorPrefix() + "NEXT";
+        String migratedKey = SteeringProtocol.VENDOR_PREFIX + "NEXT";
         try {
-            prefs.edit().remove("steering_protocol_migrated").remove(SteeringProtocol.PREFERENCE)
+            prefs.edit().remove("steering_protocol_migrated").remove("steering_protocol")
                     .remove("steering_cs35plus_key_138").remove(migratedKey)
                     .putInt(androidKey, 10001).putInt(vendorKey, 10003).commit();
             SteeringProtocol.migrate(prefs);
-            require(SteeringProtocol.vendorEnabled(prefs)
-                            && SteeringProtocol.vendorCommand(prefs, "PRE") == 10001
+            require(SteeringProtocol.vendorCommand(prefs, "PRE") == 10001
                             && SteeringProtocol.vendorCommand(prefs, "NEXT") == 10003,
                     "CS35Plus defaults must respect a migrated NEXT binding");
             require(!prefs.contains(vendorKey) && prefs.getInt(migratedKey, -1) == 10003,
@@ -1350,8 +1337,8 @@ public final class ConnectionServiceInstrumentation extends Instrumentation {
             require(SteeringProtocol.androidCommand(prefs, 138) == -1
                             && SteeringProtocol.vendorCommand(prefs, "NEXT") == 10002,
                     "CS35Plus must use separate Android bindings and restore NEXT after clearing");
-            int previous = SteeringProtocol.playbackAction(prefs, SteeringProtocol.vendorCommand(prefs, "PRE"));
-            int next = SteeringProtocol.playbackAction(prefs, SteeringProtocol.vendorCommand(prefs, "NEXT"));
+            int previous = SteeringProtocol.playbackAction(SteeringProtocol.vendorCommand(prefs, "PRE"));
+            int next = SteeringProtocol.playbackAction(SteeringProtocol.vendorCommand(prefs, "NEXT"));
             require(java.util.Arrays.equals(BoxProtocolSession.steeringCommands(previous, 0), new int[]{205})
                             && java.util.Arrays.equals(BoxProtocolSession.steeringCommands(next, 0), new int[]{204})
                             && java.util.Arrays.equals(BoxProtocolSession.steeringCommands(previous, 2), new int[]{301})
@@ -1362,15 +1349,15 @@ public final class ConnectionServiceInstrumentation extends Instrumentation {
             require(SteeringProtocol.androidCommand(prefs, 138) == 10002
                             && SteeringProtocol.vendorCommand(prefs, "NEXT") == 203,
                     "Migration must not overwrite subsequently learned bindings");
-            prefs.edit().putInt(SteeringProtocol.PREFERENCE, 0).commit();
-            require(SteeringProtocol.androidCommand(prefs, 138) == 10001
-                            && SteeringProtocol.vendorCommand(prefs, "PRE") == -1
-                            && SteeringProtocol.vendorCommand(prefs, "NEXT") == -1,
-                    "An explicit generic protocol must preserve Android bindings and disable vendor keys");
+            prefs.edit().putInt("steering_protocol", 0).commit();
+            require(SteeringProtocol.androidCommand(prefs, 138) == 10002
+                            && SteeringProtocol.vendorCommand(prefs, "PRE") == 10001
+                            && SteeringProtocol.vendorCommand(prefs, "NEXT") == 203,
+                    "A legacy generic selection must not override CS35Plus bindings");
         } finally {
             prefs.edit().remove(androidKey).remove(vendorKey).remove(migratedKey)
                     .remove("steering_cs35plus_key_138").remove("steering_protocol_migrated")
-                    .remove(SteeringProtocol.PREFERENCE).commit();
+                    .remove("steering_protocol").commit();
         }
     }
 

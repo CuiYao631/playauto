@@ -3,10 +3,9 @@ package cn.autoplay.replacement;
 import android.content.SharedPreferences;
 
 final class SteeringProtocol {
-    static final String PREFERENCE = "steering_protocol";
-    static final String[] LABELS = {"通用", "长安 CS35Plus"};
-    private static final int CS35_PLUS = 1;
-    static final int DEFAULT_PROTOCOL = CS35_PLUS;
+    // S111 固定使用长安 CS35Plus，忽略旧版的协议选择，保留两套历史绑定。
+    static final String ANDROID_PREFIX = "steering_cs35plus_key_";
+    static final String VENDOR_PREFIX = "steering_cs35plus_vendor_";
     private static final String MIGRATED = "steering_protocol_migrated";
 
     private SteeringProtocol() { }
@@ -17,7 +16,7 @@ final class SteeringProtocol {
         for (java.util.Map.Entry<String, ?> entry : prefs.getAll().entrySet()) {
             String key = entry.getKey();
             if (key.startsWith("steering_vendor_") && entry.getValue() instanceof Integer) {
-                String target = "steering_cs35plus_vendor_" + key.substring("steering_vendor_".length());
+                String target = VENDOR_PREFIX + key.substring("steering_vendor_".length());
                 if (!prefs.contains(target)) editor.putInt(target, (Integer) entry.getValue());
                 editor.remove(key);
             }
@@ -25,16 +24,11 @@ final class SteeringProtocol {
         editor.putBoolean(MIGRATED, true).apply();
     }
 
-    static boolean vendorEnabled(SharedPreferences prefs) {
-        return prefs.getInt(PREFERENCE, DEFAULT_PROTOCOL) == CS35_PLUS;
-    }
-
-    static int playbackAction(SharedPreferences prefs, int action) {
-        if (!vendorEnabled(prefs)) return action;
+    static int playbackAction(int action) {
         return action == 10001 ? 10004 : action == 10002 ? 10005 : action;
     }
 
-    /** 长按绑定的键名前缀，完整键形如 {@code steering_key_long_25}。 */
+    /** 长按绑定的键名前缀，完整键形如 {@code steering_cs35plus_key_long_25}。 */
     static final String LONG_SUFFIX = "long_";
     /** 区分单击与长按的按住时长阈值。 */
     static final long LONG_PRESS_MS = 800L;
@@ -136,17 +130,9 @@ final class SteeringProtocol {
         }
     }
 
-    static String androidPrefix(SharedPreferences prefs) {
-        return vendorEnabled(prefs) ? "steering_cs35plus_key_" : "steering_key_";
-    }
-
-    static String vendorPrefix() {
-        return "steering_cs35plus_vendor_";
-    }
-
     /** 学习时写入的偏好键：{@code <prefix>[long_]<keyCode>}。 */
-    static String androidBindingKey(SharedPreferences prefs, int keyCode, boolean longPress) {
-        return androidPrefix(prefs) + androidBindingSuffix(keyCode, longPress);
+    static String androidBindingKey(int keyCode, boolean longPress) {
+        return ANDROID_PREFIX + androidBindingSuffix(keyCode, longPress);
     }
 
     /** 键名后缀，不含协议前缀，便于离线自测。 */
@@ -166,7 +152,7 @@ final class SteeringProtocol {
      */
     static int androidCommand(SharedPreferences prefs, int keyCode, boolean longPress) {
         migrate(prefs);
-        return prefs.getInt(androidBindingKey(prefs, keyCode, longPress), -1);
+        return prefs.getInt(androidBindingKey(keyCode, longPress), -1);
     }
 
     /** 长安协议的内置绑定只在对应按键未学习时生效，清除学习记录即可恢复。 */
@@ -195,8 +181,8 @@ final class SteeringProtocol {
     }
 
     /** 学习时写入的厂家广播偏好键：{@code steering_cs35plus_vendor_[long_]<code>}。 */
-    static String vendorBindingKey(SharedPreferences prefs, String code, boolean longPress) {
-        return vendorPrefix() + vendorBindingSuffix(code, longPress);
+    static String vendorBindingKey(String code, boolean longPress) {
+        return VENDOR_PREFIX + vendorBindingSuffix(code, longPress);
     }
 
     /** 厂家广播键名后缀，不含协议前缀，便于离线自测。 */
@@ -210,8 +196,7 @@ final class SteeringProtocol {
 
     static int vendorCommand(SharedPreferences prefs, String code, boolean longPress) {
         migrate(prefs);
-        if (!vendorEnabled(prefs)) return -1;
-        int learned = prefs.getInt(vendorBindingKey(prefs, code, longPress), -1);
+        int learned = prefs.getInt(vendorBindingKey(code, longPress), -1);
         return learned >= 0 ? learned : defaultVendorCommand(code, longPress);
     }
 }

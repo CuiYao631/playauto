@@ -8,11 +8,14 @@ import android.graphics.drawable.ColorDrawable;
 import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbManager;
 import android.os.Parcelable;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
+import android.widget.SeekBar;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.ArrayList;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -220,6 +223,36 @@ public class KitKatStabilityTest {
                 .order(ByteOrder.LITTLE_ENDIAN).putInt(1920).putInt(720)
                 .putInt(0).putLong(0).put(new byte[]{0, 0, 0, 1, 9}).array();
         return VideoFrame.parse(payload, false);
+    }
+
+    @Test public void audioSliderCentersThumbAndAcceptsTapsAtBothEnds() {
+        var controller = Robolectric.buildActivity(MainActivity.class).setup();
+        try {
+            MainActivity activity = controller.get();
+            activity.showMore();
+            ArrayList<View> matches = new ArrayList<>();
+            activity.findViewById(android.R.id.content).findViewsWithText(
+                    matches, "媒体播放增益", View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
+            assertEquals(1, matches.size());
+            SeekBar bar = (SeekBar) matches.get(0);
+            bar.measure(View.MeasureSpec.makeMeasureSpec(540, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+            bar.layout(0, 0, bar.getMeasuredWidth(), bar.getMeasuredHeight());
+            assertEquals(bar.getProgressDrawable().getBounds().centerY(),
+                    bar.getThumb().getBounds().centerY());
+            for (int percent : new int[]{0, 50, 100}) {
+                float x = 1 + (bar.getWidth() - 2) * percent / 100f;
+                for (int action : new int[]{MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP}) {
+                    MotionEvent event = MotionEvent.obtain(0, 0, action, x, bar.getHeight() / 2f, 0);
+                    bar.onTouchEvent(event);
+                    event.recycle();
+                }
+                assertEquals(percent, bar.getProgress());
+                assertEquals(percent, activity.getPreferences(0).getInt("audio_output_gain", -1));
+            }
+        } finally {
+            controller.pause().stop().destroy();
+        }
     }
 
     @Test public void deniedServiceBindingLeavesSettingsUsable() {

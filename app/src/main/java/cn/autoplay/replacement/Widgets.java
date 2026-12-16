@@ -6,12 +6,38 @@ import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
+import android.graphics.drawable.ShapeDrawable;
+import android.graphics.drawable.StateListDrawable;
+import android.graphics.drawable.shapes.PathShape;
 import android.view.View;
 import android.widget.ProgressBar;
 
-/** Custom-drawn widgets for the connection screen. */
+/** Custom-drawn widgets for the connection and settings screens. */
 final class Widgets {
     private Widgets() {
+    }
+
+    // PathShape also works on the S111's Android 4.4 framework.
+    static StateListDrawable steeringIcon(int size) {
+        Path wheel = new Path();
+        wheel.addCircle(17, 17, 16, Path.Direction.CW);
+        wheel.addCircle(17, 17, 13, Path.Direction.CCW);
+        wheel.moveTo(4, 14);
+        wheel.quadTo(17, 11, 30, 14);
+        wheel.lineTo(30, 17);
+        wheel.quadTo(19, 18, 19, 30);
+        wheel.lineTo(15, 30);
+        wheel.quadTo(15, 18, 4, 17);
+        wheel.close();
+        wheel.addCircle(17, 17, 2, Path.Direction.CCW);
+        StateListDrawable icon = new StateListDrawable();
+        for (boolean selected : new boolean[]{true, false}) {
+            ShapeDrawable state = new ShapeDrawable(new PathShape(wheel, 34, 34));
+            state.getPaint().setColor(selected ? 0xFFFFFFFF : 0xFF96999D);
+            icon.addState(selected ? new int[]{android.R.attr.state_selected} : new int[0], state);
+        }
+        icon.setBounds(0, 0, size, size);
+        return icon;
     }
 
     static final class Spinner extends ProgressBar {

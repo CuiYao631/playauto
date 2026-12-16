@@ -122,7 +122,6 @@ public final class ConnectionService extends Service {
             new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
             if (destroyed || !VENDOR_KEY_ACTION.equals(intent.getAction())) return;
-            if (!SteeringProtocol.vendorEnabled(prefs())) return;
             boolean ordered = isOrderedBroadcast();
             boolean noAbort = (intent.getFlags() & Intent.FLAG_RECEIVER_NO_ABORT) != 0;
             android.util.Log.i("AutoPlayKeys", "vendor_broadcast ordered=" + ordered
@@ -1086,7 +1085,6 @@ public final class ConnectionService extends Service {
         current.setNightMode(currentNightSetting());
         current.setMicSource(0);
         current.setAutoPlayMusic(prefs.getBoolean(PREF_AUTO_PLAY_MUSIC, true));
-        current.setRebootAfterUpgrade(prefs.getBoolean("reboot_after_upgrade", true));
         // 副屏窗口与协议无关，连接建立后按开关恢复。
         updateSecondaryScreen();
         // 调试日志窗口同样按开关恢复，不依赖连接状态
@@ -1157,7 +1155,7 @@ public final class ConnectionService extends Service {
 
     boolean sendMediaCommand(int command) {
         BoxProtocolSession current = session;
-        return current != null && current.sendMediaCommand(SteeringProtocol.playbackAction(prefs(), command));
+        return current != null && current.sendMediaCommand(SteeringProtocol.playbackAction(command));
     }
 
     private int lastSteeringCommand = -1;
@@ -1172,10 +1170,9 @@ public final class ConnectionService extends Service {
             Log.i("AutoPlayKeys", "Duplicate steering event suppressed: " + source);
             return true;
         }
-        int action = SteeringProtocol.vendorEnabled(prefs()) ? canonical : command;
         Log.i(TAG, "方控来源=" + source + "，原始动作=" + command
-                + "，分发动作=" + action + "，长安协议=" + SteeringProtocol.vendorEnabled(prefs()));
-        if (!sendMediaCommand(action)) {
+                + "，分发动作=" + canonical + "，长安协议=true");
+        if (!sendMediaCommand(canonical)) {
             Log.w("AutoPlayKeys", "Steering command rejected: " + source + " action=" + command);
             return false;
         }

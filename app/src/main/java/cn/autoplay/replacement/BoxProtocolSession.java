@@ -55,18 +55,13 @@ public final class BoxProtocolSession implements AutoCloseable {
     private static final int CARPLAY_REQUEST_KEY_FRAME = 12;
     // Same per-transfer limit as the original app; larger bulk writes fail on many hosts.
     private static final int USB_WRITE_CHUNK_SIZE = 16384;
+    /** 单次指定回连，负载为 17 字节的蓝牙地址。自动回连仍由 8 / 1002 让盒子选择。 */
     private static final int CMD_CONNECT_BY_BT_ADDRESS = 17;
     private static final int CMD_BLUETOOTH_PAIR_LIST = 18;
     private static final int CMD_BLUETOOTH_ONLINE_LIST = 19;
     private static final int CMD_BLUETOOTH_CONNECT_START = 35;
     private static final int CMD_BLUETOOTH_CONNECTED = 36;
     private static final int CMD_BLUETOOTH_DISCONNECT = 37;
-    /**
-     * 指定自动回连的蓝牙 MAC（17 字节 ASCII，形如 {@code AA:BB:CC:DD:EE:FF}）。
-     *
-     * <p>与 {@code 8 / 1002} 的区别：1002 让盒子在已配对列表里自己挑，
-     * 17 则由主机点名某一台手机，多机配对时用它保证连上想要的那台。
-     */
     private static final int CMD_ENABLE_CRYPT = 240;
     /** 盒子固件升级进度（4 字节 int，0~100）。 */
     private static final int CMD_UPDATE_PROGRESS = 177;
@@ -316,8 +311,6 @@ public final class BoxProtocolSession implements AutoCloseable {
     private volatile List<BoxSetting> boxSettings = Collections.emptyList();
     private volatile boolean autoPlayMusic;
     private boolean autoPlaySent;
-    /** 固件升级成功后是否主动下发重启（cmd 206）。 */
-    private volatile boolean rebootAfterUpgrade = true;
     /** 本会话是否已经安排过重启，避免重复下发。 */
     private boolean rebootRequested;
     /** 手动断开后的自动回连抑制截止时刻（{@link SystemClock#elapsedRealtime()}）。 */
@@ -1033,11 +1026,6 @@ public final class BoxProtocolSession implements AutoCloseable {
         }
     }
 
-    /** 设置升级成功后是否主动重启盒子，默认开启。 */
-    public void setRebootAfterUpgrade(boolean enabled) {
-        rebootAfterUpgrade = enabled;
-    }
-
     /**
      * 检查某个 {@code CMD_UPDATE} 状态是否属于「升级成功」，需要主动重启盒子。
      *
@@ -1121,7 +1109,7 @@ public final class BoxProtocolSession implements AutoCloseable {
 
     /** 升级成功后延时下发重启，避免抢在成功回报之前掐断 USB。 */
     private void scheduleRebootAfterUpgrade() {
-        if (!rebootAfterUpgrade || rebootRequested || closed) {
+        if (rebootRequested || closed) {
             return;
         }
         rebootRequested = true;
@@ -1880,18 +1868,23 @@ public final class BoxProtocolSession implements AutoCloseable {
         return paired.size() == 1 ? paired.get(0) : null;
     }
 
-    boolean connectPairedPhone(String mac) {
-        if (closed || !protocolReady || phonePlugged || phoneWorking || !isValidBluetoothMac(mac)) return false;
+    // 与 dispatchPendingAutoConnect 互斥，避免点名成功后又补发一次自动回连。
+    synchronized boolean connectPairedPhone(String mac) {
+        String target = normalizeBluetoothAddress(mac);
+        if (closed || !protocolReady || phonePlugged || phoneWorking || target.isEmpty()) return false;
         for (PairedDevice device : pairedDevices) {
-            if (!device.getMac().equalsIgnoreCase(mac)) continue;
+            if (!target.equals(normalizeBluetoothAddress(device.getMac()))) continue;
             try {
-                byte[] address = mac.getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+                byte[] address = target.getBytes(java.nio.charset.StandardCharsets.US_ASCII);
                 writeFrame(ProtocolFrame.encode(CMD_CONNECT_BY_BT_ADDRESS, address, cryptEnabled, nonce));
+                autoConnectSuppressedUntil = 0;
                 earlyBluetoothDropAt = -1;
                 noteConnectProgress();
+                if (listener != null) listener.onPhoneConnectionStarted();
+                if (!phonePlugged) publishPhoneStatus("正在连接手机");
                 publishDiagnostic("已按用户选择发送手机回连请求");
                 return true;
-            } catch (IOException exception) {
+            } catch (IOException | RuntimeException exception) {
                 publishDiagnostic("手动回连失败：" + exception.getMessage());
                 return false;
             }

@@ -54,7 +54,10 @@ final class SettingsScreens {
     /** 学习厂家广播时按下时刻。 */
     private long learningVendorDownTime;
     private String learningVendor;
+    private TextView steeringTab;
     private TextView steeringHint;
+    private Button steeringAction;
+    private LinearLayout learningTile;
     private TextView overlayPermissionStatus;
     private TextView steeringLog;
     private LinearLayout steeringLogCard;
@@ -110,8 +113,8 @@ final class SettingsScreens {
 
     // ---- pages ----
 
-    View settingsPage(boolean openMore) {
-        LinearLayout page = newPage("设置", null, null, host::showMain, true);
+    View settingsPage(int targetPage) {
+        LinearLayout page = newPage("设置", host::showMain, true);
         LinearLayout body = list;
         body.setOrientation(LinearLayout.HORIZONTAL);
         ScrollView categories = new ScrollView(host);
@@ -163,17 +166,21 @@ final class SettingsScreens {
                 SecondaryScreenOverlay.PREF_SCALE, 1, host::onSecondaryScreenScaleChanged);
         navigationRow("仪表导航调试", host::showNavigationTest);
 
-        if (openMore) selectedCategory = menu.getChildCount();
+        if (targetPage == MainActivity.PAGE_STEERING) selectedCategory = menu.getChildCount();
+        steeringTab = category(menu, panels, "方控学习", Widgets.steeringIcon(dp(34)), false);
+        addSteeringLearning();
+
+        if (targetPage == MainActivity.PAGE_MORE) selectedCategory = menu.getChildCount();
         category(menu, panels, "更多设置", settingsTabIcon("more_settings"), true);
         addMoreSettings();
 
         environmentTab = category(menu, panels, "环境检测", settingsTabIcon("environment"), false);
         addEnvironmentCheck();
 
+        category(menu, panels, "盒子配置", settingsTabIcon("about_box"), true);
+        addBoxInfo();
         category(menu, panels, "关于软件", settingsTabIcon("about_software"), false);
         addSoftwareInfo();
-        category(menu, panels, "关于盒子", settingsTabIcon("about_box"), true);
-        addBoxInfo();
 
         selectCategory(menu, panels, selectedCategory);
         // Keep the highlighted item in view on shorter screens after returning from a subpage.
@@ -226,14 +233,20 @@ final class SettingsScreens {
             selectCategory(menu, panels, index);
             if (view == environmentTab) host.requestEnvironmentMicrophone();
         });
-        menu.addView(tab, new LinearLayout.LayoutParams(-1, dp(84)));
+        // 1920 × 720 下，七个分类都位于标题和底栏之间。
+        menu.addView(tab, new LinearLayout.LayoutParams(-1, dp(76)));
         boolean split = splitOnWideScreens && host.getResources().getConfiguration().screenWidthDp >= 1360;
         panels.addView(createColumns(split), new FrameLayout.LayoutParams(-1, -2));
         group = null;
         return tab;
     }
 
+    boolean isSteeringSelected() {
+        return steeringTab != null && steeringTab.isSelected();
+    }
+
     private void selectCategory(LinearLayout menu, FrameLayout panels, int selected) {
+        if (isSteeringSelected() && selected != selectedCategory) cancelSteeringLearning();
         selectedCategory = selected;
         ((ScrollView) panels.getParent()).scrollTo(0, 0);
         for (int i = 0; i < menu.getChildCount(); i++) {
@@ -248,7 +261,7 @@ final class SettingsScreens {
                 art[j] = helpArt(active ? "help_button_zuo_p" : "help_button_line");
             }
             android.graphics.drawable.LayerDrawable layers = new android.graphics.drawable.LayerDrawable(art);
-            if (!active) layers.setLayerInset(0, 0, dp(84) - dp(1), 0, 0);
+            if (!active) layers.setLayerInset(0, 0, tab.getLayoutParams().height - dp(1), 0, 0);
             tab.setBackground(Ui.ripple(Ui.RIPPLE, layers, null));
             panels.getChildAt(i).setVisibility(active ? View.VISIBLE : View.GONE);
         }
@@ -296,17 +309,21 @@ final class SettingsScreens {
     }
 
     private void addBoxInfo() {
+        // 1920 × 720 下左栏七行均可见，避免重启入口落到底栏下方。
+        int rowHeight = dp(56);
         section("盒子信息");
         boxModelValue = Ui.text(host, "", 15, Ui.TEXT_SECONDARY, false);
         boxVersionValue = Ui.text(host, "", 15, Ui.TEXT_SECONDARY, false);
-        infoRow("盒子型号", boxModelValue);
-        infoRow("盒子版本", boxVersionValue);
+        infoRow("盒子型号", boxModelValue).setMinimumHeight(rowHeight);
+        infoRow("盒子版本", boxVersionValue).setMinimumHeight(rowHeight);
+        navigationRow("连接详情", host::showConnectionDetails).setMinimumHeight(rowHeight);
         updateBoxFirmwareInfo();
 
         section("连接管理");
-        navigationRow("断开当前连接的手机", host::onManualDisconnectTapped);
-        navigationRow("删除已配对手机", host::showPairedDeviceRemoval);
-        navigationRow("立即重启盒子", host::onRebootBoxTapped);
+        navigationRow("断开当前连接的手机", host::onManualDisconnectTapped).setMinimumHeight(rowHeight);
+        navigationRow("指定回连手机", host::showAutoConnectDevicePicker).setMinimumHeight(rowHeight);
+        navigationRow("删除已配对手机", host::showPairedDeviceRemoval).setMinimumHeight(rowHeight);
+        navigationRow("立即重启盒子", host::onRebootBoxTapped).setMinimumHeight(rowHeight);
 
         useSecondColumn();
         section("盒子配置（部分设置需重连手机）");
@@ -315,8 +332,6 @@ final class SettingsScreens {
         segmentedRow("Wi-Fi 频段", new String[]{"2.4 GHz", "5 GHz"}, "wifi_band", 1, host::onBoxSettingsChanged);
         segmentedRow("Dock 栏位置", new String[]{"默认", "底部", "驾驶侧"},
                 "dock_position", 0, host::onBoxSettingsChanged);
-        toggleRow("升级成功后重启盒子", "reboot_after_upgrade", true,
-                value -> host.onBoxSettingsChanged(), host::showRebootAfterUpgradeHelp);
     }
 
     private void addMoreSettings() {
@@ -383,7 +398,7 @@ final class SettingsScreens {
     }
 
     View advancedPage() {
-        LinearLayout page = newPage("高级功能", null, null, host::showMore);
+        LinearLayout page = newPage("高级功能", host::showMore, false);
         section("盒子指令日志");
         toggleRow("盒子指令日志窗口", BoxLogOverlay.PREF_ENABLED, false,
                 host::onBoxLogOverlayChanged, host::showBoxLogOverlayHelp);
@@ -500,7 +515,7 @@ final class SettingsScreens {
     }
 
     View navigationTestPage() {
-        LinearLayout page = newPage("仪表导航调试", null, null, host::showSettings);
+        LinearLayout page = newPage("仪表导航调试", host::showSettings, false);
         buildClusterNaviDebugSection();
         return page;
     }
@@ -879,10 +894,6 @@ final class SettingsScreens {
 
     // ---- scaffolding ----
 
-    private LinearLayout newPage(String title, String rightText, Runnable rightAction, Runnable back) {
-        return newPage(title, rightText, rightAction, back, false);
-    }
-
     // Keep the selected category and navigation state, not the detached view hierarchy.
     void releasePageViews() {
         list = secondColumn = group = null;
@@ -890,6 +901,8 @@ final class SettingsScreens {
         voiceStatusRefreshers.clear();
         overlayPermissionStatus = null;
         cancelSteeringLearning();
+        steeringTab = null;
+        steeringAction = null;
         steeringHint = null;
         steeringLog = null;
         steeringLogCard = null;
@@ -905,8 +918,7 @@ final class SettingsScreens {
         refreshChecks = null;
     }
 
-    private LinearLayout newPage(String title, String rightText, Runnable rightAction, Runnable back,
-            boolean settingsRoot) {
+    private LinearLayout newPage(String title, Runnable back, boolean settingsRoot) {
         releasePageViews();
         LinearLayout page = new LinearLayout(host);
         page.setOrientation(LinearLayout.VERTICAL);
@@ -936,11 +948,6 @@ final class SettingsScreens {
         titleView.setPadding(dp(16), 0, dp(8), 0);
         bar.addView(titleView, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
 
-        if (rightText != null) {
-            Button action = Ui.button(host, rightText, false);
-            action.setOnClickListener(view -> rightAction.run());
-            bar.addView(action);
-        }
         android.content.res.Configuration configuration = host.getResources().getConfiguration();
         boolean landscape = configuration.orientation
                 == android.content.res.Configuration.ORIENTATION_LANDSCAPE;
@@ -1369,26 +1376,24 @@ final class SettingsScreens {
         return value;
     }
 
-    View steeringPage() {
+    private void addSteeringLearning() {
         SteeringProtocol.migrate(prefs());
-        String[] steeringLabels = STEERING_LABELS.clone();
-        if (SteeringProtocol.vendorEnabled(prefs())) {
-            steeringLabels[0] = "上一曲 / 挂断";
-            steeringLabels[1] = "下一曲 / 接听";
-        }
-        LinearLayout page = newPage("方控学习", "取消学习", this::cancelSteeringLearning, host::showSettings);
-        section("协议");
-        choiceRow("方控协议", SteeringProtocol.PREFERENCE, SteeringProtocol.LABELS,
-                SteeringProtocol.DEFAULT_PROTOCOL, host::onSteeringProtocolChanged);
-        steeringHint = Ui.text(host, "选择功能后按一下方向盘键：短按绑定单击，按住 0.8 秒绑定长按",
-                15, Ui.TEXT, true);
-        steeringHint.setPadding(dp(8), dp(8), dp(8), dp(8));
-        list.addView(steeringHint);
-        int columns = host.getResources().getConfiguration().orientation
-                == android.content.res.Configuration.ORIENTATION_LANDSCAPE ? 3 : 2;
+        LinearLayout controls = baseRow(false);
+        steeringHint = Ui.text(host, "", 18, Ui.TEXT_SECONDARY, false);
+        controls.addView(steeringHint, grow());
+        steeringAction = Ui.button(host, "清除已学习按键", false);
+        steeringAction.setOnClickListener(view -> {
+            if (learningCommand >= 0) cancelSteeringLearning();
+            else confirmClearSteeringBindings();
+        });
+        controls.addView(steeringAction);
+        addRow(controls);
+        cancelSteeringLearning();
+        int columns = host.getResources().getConfiguration().screenWidthDp >= 960 ? 3 : 2;
         LinearLayout tileRow = null;
         for (int i = 0; i < STEERING_COMMANDS.length; i++) {
-            final int index = i;
+            int command = STEERING_COMMANDS[i];
+            String actionName = selectedSteeringActionName(command);
             if (i % columns == 0) {
                 tileRow = new LinearLayout(host);
                 tileRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -1396,32 +1401,37 @@ final class SettingsScreens {
                         LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
             }
             LinearLayout row = Ui.card(host);
-            if (android.os.Build.VERSION.SDK_INT >= 21) row.setElevation(0);
-            row.setMinimumHeight(dp(94));
+            row.setMinimumHeight(dp(106));
             row.setPadding(dp(12), dp(10), dp(12), dp(10));
             row.setGravity(Gravity.CENTER);
-            row.setBackground(Ui.ripple(
-                    Ui.RIPPLE, Ui.rounded(Ui.CARD, dp(12)), null));
+            row.setFocusable(true);
+            android.graphics.drawable.StateListDrawable tile = new android.graphics.drawable.StateListDrawable();
+            tile.addState(new int[]{android.R.attr.state_selected},
+                    Ui.outlined(host, 0x22FFA451, 4, Ui.ACCENT));
+            tile.addState(new int[0], Ui.outlined(host, Ui.CARD, 4, Ui.DIVIDER));
+            row.setBackground(Ui.ripple(Ui.RIPPLE, tile, null));
             LinearLayout labels = new LinearLayout(host);
             labels.setOrientation(LinearLayout.VERTICAL);
             labels.setGravity(Gravity.CENTER);
-            TextView label = Ui.text(host, steeringLabels[i], 16, Ui.TEXT, true);
+            TextView label = Ui.text(host, actionName, 22, Ui.TEXT, false);
             label.setGravity(Gravity.CENTER);
             labels.addView(label);
-            steeringBindings[i] = Ui.text(host, "", 13, Ui.TEXT_SECONDARY, false);
+            steeringBindings[i] = Ui.text(host, "", 17, Ui.TEXT_SECONDARY, false);
             steeringBindings[i].setGravity(Gravity.CENTER);
             steeringBindings[i].setMaxLines(3);
             steeringBindings[i].setPadding(0, dp(6), 0, 0);
             labels.addView(steeringBindings[i]);
             row.addView(labels);
-            row.setContentDescription("学习" + steeringLabels[i]);
+            row.setContentDescription("学习" + actionName);
             row.setOnClickListener(view -> {
-                learningCommand = STEERING_COMMANDS[index];
-                learningKey = KeyEvent.KEYCODE_UNKNOWN;
-                learningVendor = null;
-                android.util.Log.i("AutoPlayKeys", "learn_start button=" + steeringLabels[index]
+                cancelSteeringLearning();
+                learningTile = row;
+                learningTile.setSelected(true);
+                learningCommand = command;
+                steeringAction.setText("取消学习");
+                android.util.Log.i("AutoPlayKeys", "learn_start button=" + actionName
                         + " action=" + learningCommand);
-                steeringHint.setText("正在学习「" + steeringLabels[index] + "」，请按下并松开方控按键");
+                steeringHint.setText("正在学习「" + actionName + "」，请按下并松开方控按键");
                 steeringHint.setTextColor(Ui.ACCENT);
             });
             LinearLayout.LayoutParams tileParams = new LinearLayout.LayoutParams(
@@ -1429,30 +1439,8 @@ final class SettingsScreens {
             tileParams.setMargins(dp(4), dp(4), dp(4), dp(4));
             tileRow.addView(row, tileParams);
         }
-        Button clear = Ui.button(host, "清除已学习按键", false);
-        clear.setOnClickListener(view -> {
-            cancelSteeringLearning();
-            new AlertDialog.Builder(host).setTitle("清除方控绑定")
-                    .setMessage("清除当前协议已学习的按键并恢复默认绑定？其他协议和设置不受影响。")
-                    .setNegativeButton("取消", null)
-                    .setPositiveButton("清除", (dialog, which) -> {
-                        SharedPreferences.Editor editor = prefs().edit();
-                        for (String key : prefs().getAll().keySet()) {
-                            if (key.startsWith(SteeringProtocol.androidPrefix(prefs()))
-                                    || (SteeringProtocol.vendorEnabled(prefs())
-                                    && key.startsWith(SteeringProtocol.vendorPrefix()))) editor.remove(key);
-                        }
-                        editor.apply();
-                        android.util.Log.i("AutoPlayKeys", "bindings_cleared");
-                        updateSteeringBindings();
-                        steeringHint.setText("已清除学习记录，恢复默认绑定");
-                    }).show();
-        });
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        params.topMargin = dp(20);
-        list.addView(clear, params);
-        section("按键日志");
+        // 日志开关单独放在按键网格下方。
+        group = null;
         toggleRow("记录按键日志", STEERING_LOG_PREFERENCE, false, value -> {
             if (!value) clearSteeringLog();
             updateSteeringLogCard();
@@ -1463,19 +1451,12 @@ final class SettingsScreens {
         logCard.setPadding(dp(14), dp(12), dp(14), dp(12));
         Button clearLog = Ui.button(host, "清除日志", false);
         clearLog.setMinimumHeight(dp(48));
-        clearLog.setOnClickListener(view -> {
-            clearSteeringLog();
-        });
+        clearLog.setOnClickListener(view -> clearSteeringLog());
         LinearLayout.LayoutParams clearLogParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         clearLogParams.gravity = Gravity.END;
         clearLogParams.bottomMargin = dp(8);
         logCard.addView(clearLog, clearLogParams);
-        logCard.addView(Ui.text(host,
-                SteeringProtocol.vendorEnabled(prefs())
-                        ? "厂家按键仅在应用处于前台且手机已连接时控制。PRE、NEXT 和 VR 已有默认绑定，可重新学习。最新在上，保留 50 条。"
-                        : "无需学习即可检测 Android 按键；通用协议不接收厂家广播。最新在上，保留 50 条。",
-                12, Ui.TEXT_SECONDARY, false));
         ScrollView logScroll = new ScrollView(host);
         steeringLog = Ui.text(host, "", 12, Ui.TEXT, false);
         steeringLog.setTypeface(android.graphics.Typeface.MONOSPACE);
@@ -1487,7 +1468,23 @@ final class SettingsScreens {
         updateSteeringLog();
         updateSteeringLogCard();
         updateSteeringBindings();
-        return page;
+    }
+
+    private void confirmClearSteeringBindings() {
+        new AlertDialog.Builder(host).setTitle("清除方控绑定")
+                .setMessage("清除已学习的方控按键并恢复默认绑定？")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("清除", (dialog, which) -> {
+                    SharedPreferences prefs = prefs();
+                    SharedPreferences.Editor editor = prefs.edit();
+                    for (String key : prefs.getAll().keySet()) {
+                        if (key.startsWith(SteeringProtocol.ANDROID_PREFIX)
+                                || key.startsWith(SteeringProtocol.VENDOR_PREFIX)) editor.remove(key);
+                    }
+                    editor.apply();
+                    updateSteeringBindings();
+                    steeringHint.setText("已清除学习记录，恢复默认绑定");
+                }).show();
     }
 
     /** 按键日志默认关闭，关闭时隐藏整个日志卡片。 */
@@ -1506,9 +1503,14 @@ final class SettingsScreens {
         learningDownTime = 0;
         learningVendor = null;
         learningVendorDownTime = 0;
+        if (learningTile != null) {
+            learningTile.setSelected(false);
+            learningTile = null;
+        }
         if (steeringHint != null) {
-            steeringHint.setText("选择功能后按一下方向盘键：短按绑定单击，按住 0.8 秒绑定长按");
-            steeringHint.setTextColor(Ui.TEXT);
+            steeringAction.setText("清除已学习按键");
+            steeringHint.setText("选择功能后按下并松开方向盘按键，支持长按的按键可按住 0.8 秒");
+            steeringHint.setTextColor(Ui.TEXT_SECONDARY);
         }
     }
 
@@ -1532,7 +1534,7 @@ final class SettingsScreens {
             long duration = android.os.SystemClock.elapsedRealtime() - learningDownTime;
             boolean longPress = learningDownTime > 0 && duration >= SteeringProtocol.LONG_PRESS_MS;
             prefs().edit().putInt(
-                    SteeringProtocol.androidBindingKey(prefs(), code, longPress),
+                    SteeringProtocol.androidBindingKey(code, longPress),
                     learningCommand).apply();
             android.util.Log.i("AutoPlayKeys", "learn_bound button=" + selectedSteeringActionName(learningCommand)
                     + " key=" + KeyEvent.keyCodeToString(code) + " keyCode=" + code
@@ -1554,7 +1556,6 @@ final class SettingsScreens {
      * 只能学习单击。返回 {@code true} 表示已消费该事件。
      */
     boolean handleVendorKey(String code, String state, boolean press, long now) {
-        if (!SteeringProtocol.vendorEnabled(prefs())) return false;
         if (learningCommand < 0) return false;
         if (learningKey != KeyEvent.KEYCODE_UNKNOWN) return true;
         if (press && learningVendor == null) {
@@ -1575,7 +1576,7 @@ final class SettingsScreens {
             bind = false;
         }
         if (!bind) return true;
-        prefs().edit().putInt(SteeringProtocol.vendorBindingKey(prefs(), code, longPress),
+        prefs().edit().putInt(SteeringProtocol.vendorBindingKey(code, longPress),
                 learningCommand).apply();
         android.util.Log.i("AutoPlayKeys", "learn_bound vendor=" + code
                 + " action=" + learningCommand + " longPress=" + longPress);
@@ -1586,8 +1587,8 @@ final class SettingsScreens {
         return true;
     }
 
-    private String selectedSteeringActionName(int action) {
-        return steeringActionName(SteeringProtocol.playbackAction(prefs(), action));
+    private static String selectedSteeringActionName(int action) {
+        return steeringActionName(SteeringProtocol.playbackAction(action));
     }
 
     static String steeringActionName(int action) {
@@ -1672,9 +1673,6 @@ final class SettingsScreens {
 
     private void updateSteeringBindings() {
         SharedPreferences prefs = prefs();
-        boolean vendor = SteeringProtocol.vendorEnabled(prefs);
-        String androidPrefix = SteeringProtocol.androidPrefix(prefs);
-        String vendorPrefix = SteeringProtocol.vendorPrefix();
         java.util.Map<String, ?> all = prefs.getAll();
         for (int i = 0; i < STEERING_COMMANDS.length; i++) {
             StringBuilder single = new StringBuilder();
@@ -1685,8 +1683,8 @@ final class SettingsScreens {
                     continue;
                 }
                 String key = entry.getKey();
-                if (vendor && key.startsWith(vendorPrefix)) {
-                    String suffix = key.substring(vendorPrefix.length());
+                if (key.startsWith(SteeringProtocol.VENDOR_PREFIX)) {
+                    String suffix = key.substring(SteeringProtocol.VENDOR_PREFIX.length());
                     boolean vendorLong = suffix.startsWith(SteeringProtocol.LONG_SUFFIX);
                     if (vendorLong) {
                         suffix = suffix.substring(SteeringProtocol.LONG_SUFFIX.length());
@@ -1694,7 +1692,8 @@ final class SettingsScreens {
                     appendBinding(vendorLong ? held : single, "厂家 " + suffix);
                     continue;
                 }
-                AndroidBinding binding = parseAndroidBinding(key, androidPrefix);
+                if (!key.startsWith(SteeringProtocol.ANDROID_PREFIX)) continue;
+                AndroidBinding binding = parseAndroidBinding(key, SteeringProtocol.ANDROID_PREFIX);
                 if (binding == null) {
                     // 历史遗留或外部写入的脏键，跳过以免崩溃。
                     android.util.Log.w("AutoPlayKeys", "skip_unknown_binding key=" + key);
@@ -1704,13 +1703,11 @@ final class SettingsScreens {
                         KeyEvent.keyCodeToString(binding.keyCode));
             }
             // 按按键和按压方式判断覆盖，避免重新学习后原功能仍显示默认绑定。
-            if (vendor) {
-                for (SteeringProtocol.VendorDefault binding : SteeringProtocol.VendorDefault.values()) {
-                    if (binding.command != command) continue;
-                    String key = SteeringProtocol.vendorBindingKey(prefs, binding.code, binding.longPress);
-                    if (prefs.getInt(key, -1) < 0) {
-                        appendBinding(binding.longPress ? held : single, "厂家 " + binding.code + "（默认）");
-                    }
+            for (SteeringProtocol.VendorDefault binding : SteeringProtocol.VendorDefault.values()) {
+                if (binding.command != command) continue;
+                String key = SteeringProtocol.vendorBindingKey(binding.code, binding.longPress);
+                if (prefs.getInt(key, -1) < 0) {
+                    appendBinding(binding.longPress ? held : single, "厂家 " + binding.code + "（默认）");
                 }
             }
             if (steeringBindings[i] != null) {
@@ -1788,17 +1785,13 @@ final class SettingsScreens {
         return binding == null ? null : binding.keyCode;
     }
 
-    private void navigationRow(String title, Runnable action) {
-        navigationRow(title, null, action);
-    }
-
-    private void navigationRow(String title, String detail, Runnable action) {
+    private LinearLayout navigationRow(String title, Runnable action) {
         LinearLayout row = baseRow(true);
         row.addView(title(title), grow());
-        if (detail != null) row.addView(Ui.text(host, detail, 14, Ui.TEXT_SECONDARY, false));
         row.addView(chevron());
         row.setOnClickListener(view -> action.run());
         addRow(row);
+        return row;
     }
 
     private LinearLayout infoRow(String title, String value) {
@@ -1865,26 +1858,29 @@ final class SettingsScreens {
             MainActivity.IntListener listener) {
         LinearLayout row = new LinearLayout(host);
         row.setOrientation(LinearLayout.VERTICAL);
-        row.setPadding(dp(16), dp(12), dp(16), dp(6));
+        row.setPadding(dp(18), dp(6), dp(18), 0);
 
         LinearLayout top = new LinearLayout(host);
         top.setOrientation(LinearLayout.HORIZONTAL);
         top.setGravity(Gravity.CENTER_VERTICAL);
         top.addView(title(title), grow());
-        int current = prefs().getInt(key, defaultValue);
-        TextView chip = Ui.text(host, current + " " + unit, 13, Ui.ACCENT, true);
-        chip.setPadding(dp(10), dp(4), dp(10), dp(4));
-        chip.setBackground(Ui.rounded(Ui.ACCENT_SOFT, dp(10)));
-        top.addView(chip);
+        TextView value = Ui.text(host, "", 20, Ui.ACCENT, false);
+        top.addView(value);
         row.addView(top);
 
-        SeekBar bar = new SeekBar(host);
+        LinearLayout control = new LinearLayout(host);
+        control.setGravity(Gravity.CENTER_VERTICAL);
+        control.addView(sliderLimit(0, Gravity.START));
+        int layout = host.getResources().getIdentifier("oem_audio_slider", "layout", host.getPackageName());
+        SeekBar bar = (SeekBar) host.getLayoutInflater().inflate(layout, control, false);
+        bar.setContentDescription(title);
         bar.setMax(max);
-        bar.setProgress(current);
+        bar.setProgress(prefs().getInt(key, defaultValue));
+        value.setText(bar.getProgress() + " " + unit);
         bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                chip.setText(progress + " " + unit);
+                value.setText(progress + " " + unit);
                 if (fromUser) {
                     prefs().edit().putInt(key, progress).apply();
                     listener.onChanged(progress);
@@ -1899,9 +1895,17 @@ final class SettingsScreens {
             public void onStopTrackingTouch(SeekBar seekBar) {
             }
         });
-        row.addView(bar, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        control.addView(bar);
+        control.addView(sliderLimit(max, Gravity.END));
+        row.addView(control);
         addRow(row);
+    }
+
+    private TextView sliderLimit(int limit, int gravity) {
+        TextView label = Ui.text(host, String.valueOf(limit), 20, 0xB2FFFFFF, false);
+        label.setMinWidth(dp(40));
+        label.setGravity(gravity);
+        return label;
     }
 
     private TextView chevron() {

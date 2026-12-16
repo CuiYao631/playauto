@@ -53,8 +53,8 @@ public final class MainActivity extends Activity {
     private boolean logUploadInProgress;
     private BooleanListener pendingLogStorageResult;
     private static final int PAGE_SETTINGS = 0;
-    private static final int PAGE_MORE = 1;
-    private static final int PAGE_STEERING = 3;
+    static final int PAGE_MORE = 1;
+    static final int PAGE_STEERING = 3;
     private static final int PAGE_ADVANCED = 4;
     private static final int PAGE_NAVIGATION = 5;
     /** CarPlay 里点 OEM（车标）图标时的动作：回到 PlayAuto 自己的首页。 */
@@ -87,6 +87,7 @@ public final class MainActivity extends Activity {
     private int insetLeft;
     private int insetRight;
     private BoxProtocolSession protocolSession;
+    private BoxProtocolSession pendingReconnect;
     private H264SurfaceRenderer videoRenderer;
     private boolean videoStarted;
     private boolean projectionMode;
@@ -171,16 +172,12 @@ public final class MainActivity extends Activity {
     private UpgradeProgressPage appUpdatePage;
     private String appUpdateFailure = "";
     private final ConnectionService.Client connectionClient = new ConnectionService.Client() {
-        private boolean learningKeys() {
-            return activityVisible && settingsVisible && settingsPage == PAGE_STEERING;
-        }
-
         @Override public void recordVendorKey(String key, String phase, boolean ordered, boolean noAbort) {
-            if (learningKeys()) screens.recordVendorKey(key, phase, ordered, noAbort);
+            if (steeringTabVisible()) screens.recordVendorKey(key, phase, ordered, noAbort);
         }
 
         @Override public boolean handleVendorKey(String key, String phase, boolean press, long now) {
-            return learningKeys() && screens.handleVendorKey(key, phase, press, now);
+            return steeringTabVisible() && screens.handleVendorKey(key, phase, press, now);
         }
 
         @Override public void onHostUiRequested() {
@@ -670,13 +667,9 @@ public final class MainActivity extends Activity {
     }
 
     void showConnectionDetails() {
-        ConnectionService service = connectionService;
-        StringBuilder message = new StringBuilder()
-                .append("盒子：").append(connectionStateLabel(connectionStatus.getState()))
-                .append('\n').append(connectionStatus.getText())
-                .append("\n\n手机：").append(connectionStateLabel(phoneStatus.getState()))
-                .append('\n').append(phoneStatus.getText());
-        if (service != null) message.append("\n\n").append(service.usbDiagnostics());
+        String message = connectionDetail("盒子：", connectionStatus)
+                + "\n\n" + connectionDetail("手机：", phoneStatus)
+                + "\n\n" + connectionDiagnostics();
         new AlertDialog.Builder(this)
                 .setTitle("连接详情")
                 .setMessage(message)
@@ -684,7 +677,14 @@ public final class MainActivity extends Activity {
                 .show();
     }
 
-    /** 供「高级功能 → USB 权限状态」直接显示，连接服务尚未就绪时给出说明。 */
+    private static String connectionDetail(String prefix, Ui.StatusText status) {
+        String state = connectionStateLabel(status.getState());
+        String detail = status.getText().toString().trim();
+        if (detail.startsWith(prefix)) detail = detail.substring(prefix.length()).trim();
+        return prefix + state + (detail.isEmpty() || detail.equals(state) ? "" : "\n" + detail);
+    }
+
+    /** 「连接详情」和「高级功能」共用的 USB 诊断。 */
     String connectionDiagnostics() {
         ConnectionService service = connectionService;
         return service == null ? "连接服务未就绪，请返回首页稍候" : service.usbDiagnostics();
@@ -783,15 +783,27 @@ public final class MainActivity extends Activity {
         BoxProtocolSession current = protocolSession;
         if (current == null || !current.isProtocolReady()) return;
         BoxProtocolSession.PairedDevice target = current.manualReconnectTarget();
-        String message;
         if (target == null) {
-            message = "暂时无法确定要回连的手机";
-        } else if (current.connectPairedPhone(target.getMac())) {
-            message = "已请求连接 " + target;
+            Toast.makeText(this, "请在「盒子配置」中指定回连手机", Toast.LENGTH_SHORT).show();
         } else {
-            message = "设备状态已变化";
+            requestPhoneReconnect(current, target);
         }
-        Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+    }
+
+    private void requestPhoneReconnect(BoxProtocolSession current, BoxProtocolSession.PairedDevice target) {
+        if (pendingReconnect == current) return;
+        pendingReconnect = current;
+        // USB 写入可能等待数秒，主页和设置页都不能阻塞界面。
+        AsyncTask.execute(() -> {
+            boolean sent = current.connectPairedPhone(target.getMac());
+            uiHandler.post(() -> {
+                if (pendingReconnect != current) return;
+                pendingReconnect = null;
+                if (isFinishing() || isDestroyed() || current != protocolSession || phonePlugged) return;
+                Toast.makeText(this, sent ? "已请求连接 " + target : "回连失败，请检查盒子连接和配对状态",
+                        Toast.LENGTH_SHORT).show();
+            });
+        });
     }
 
     private void resumeProjection(boolean requestKeyFrame) {
@@ -1025,6 +1037,12 @@ public final class MainActivity extends Activity {
     void showSteeringLearning() {
         showSettingsPageOf(PAGE_STEERING);
     }
+
+    private boolean steeringTabVisible() {
+        return activityVisible && settingsVisible && settingsPage == PAGE_SETTINGS
+                && !firmwarePageVisible && !appUpdatePageVisible && screens.isSteeringSelected();
+    }
+
     void showNavigationTest() {
         showSettingsPageOf(PAGE_NAVIGATION);
     }
@@ -1426,17 +1444,15 @@ public final class MainActivity extends Activity {
     private void showSettingsPageOf(int page) {
         if (page == PAGE_ADVANCED && !advancedUnlocked) page = PAGE_MORE;
         settingsVisible = true;
-        // 更多设置是左侧分类，返回键和布局刷新都按设置主页处理。
-        settingsPage = page == PAGE_MORE ? PAGE_SETTINGS : page;
+        // 左侧分类共用设置主页，返回键直接回到软件主页。
+        settingsPage = page == PAGE_MORE || page == PAGE_STEERING ? PAGE_SETTINGS : page;
         View view;
         if (page == PAGE_ADVANCED) {
             view = screens.advancedPage();
         } else if (page == PAGE_NAVIGATION) {
             view = screens.navigationTestPage();
-        } else if (page == PAGE_STEERING) {
-            view = screens.steeringPage();
         } else {
-            view = screens.settingsPage(page == PAGE_MORE);
+            view = screens.settingsPage(page);
         }
         showOverlayPage(view);
     }
@@ -2174,30 +2190,10 @@ public final class MainActivity extends Activity {
         showSettings();
     }
 
-    void onSteeringProtocolChanged() {
-        screens.cancelSteeringLearning();
-        if (connectionService != null) connectionService.resetVendorKeys();
-        screens.clearSteeringLog();
-        showSteeringLearning();
-    }
-
     void onRenderChanged() {
         Toast.makeText(this, getPreferences(MODE_PRIVATE).getInt("decoder_mode", 0) == 3
                         ? "系统解码渲染设置已保存；原版 OpenH264 固定使用 OpenGL ES 2.0"
                         : "已切换渲染方式，等待下一关键帧", Toast.LENGTH_LONG).show();
-    }
-
-    void showRebootAfterUpgradeHelp() {
-        new AlertDialog.Builder(this)
-                .setTitle("升级成功后重启盒子")
-                .setMessage("固件升级成功（盒子回报状态 2 或 6）后，PlayAuto 会在约 1.5 秒后"
-                        + "向盒子下发重启指令（CMD 206），让新固件立即生效。"
-                        + "\n\n部分盒子固件升级完会自行重启。此时指令可能因为 USB 已断开"
-                        + "而写入失败，属正常现象，不会提示错误。"
-                        + "\n\n重启期间投屏会中断，盒子重新枚举后自动恢复连接。"
-                        + "如果升级后出现异常，可在下方「立即重启盒子」手动重试。")
-                .setPositiveButton("知道了", null)
-                .show();
     }
 
     void onRebootBoxTapped() {
@@ -2238,7 +2234,7 @@ public final class MainActivity extends Activity {
                         + "\n\n断开后 "
                         + (BoxProtocolSession.MANUAL_DISCONNECT_COOLDOWN_MS / 1000)
                         + " 秒内不会自动回连，避免刚断开又被连上。"
-                        + "等待期结束后，盒子会自动尝试回连。")
+                        + "也可以通过「指定回连手机」立即连接。")
                 .setPositiveButton("断开", (dialog, which) -> {
                     boolean sent = service.manualDisconnectPhone();
                     Toast.makeText(this, sent
@@ -2250,23 +2246,30 @@ public final class MainActivity extends Activity {
                 .show();
     }
 
-    /**
-     * 删除盒子里的一台已配对手机（{@code CMD_BLUETOOTH_PAIR_LIST} 18 回写）。
-     *
-     * <p>盒子以主机下发的列表为准，因此删除等价于「把去掉这一台之后的新列表写回盒子」。
-     */
-    void showPairedDeviceRemoval() {
+    void showAutoConnectDevicePicker() {
+        if (phonePlugged) {
+            Toast.makeText(this, "请先断开当前连接的手机", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        showPairedDevicePicker("指定回连手机", this::requestPhoneReconnect);
+    }
+
+    private interface PairedDeviceSelection {
+        void onSelected(BoxProtocolSession session, BoxProtocolSession.PairedDevice device);
+    }
+
+    private void showPairedDevicePicker(String title, PairedDeviceSelection selection) {
         ConnectionService service = connectionService;
-        if (service == null) {
+        BoxProtocolSession current = protocolSession;
+        if (service == null || current == null || !current.isProtocolReady()) {
             Toast.makeText(this, "请先连接盒子", Toast.LENGTH_SHORT).show();
             return;
         }
         java.util.List<BoxProtocolSession.PairedDevice> devices = service.pairedDevices();
         if (devices.isEmpty()) {
             new AlertDialog.Builder(this)
-                    .setTitle("删除已配对手机")
-                    .setMessage("盒子还没有上报已配对手机列表。请确认手机上已完成过一次"
-                            + "与盒子蓝牙的配对，然后重新插拔盒子。")
+                    .setTitle(title)
+                    .setMessage("暂时没有已配对手机。请先完成蓝牙配对，或等盒子上报列表后重试。")
                     .setPositiveButton("知道了", null)
                     .show();
             return;
@@ -2276,26 +2279,35 @@ public final class MainActivity extends Activity {
             labels[index] = devices.get(index).toString();
         }
         new AlertDialog.Builder(this)
-                .setTitle("删除已配对手机")
+                .setTitle(title)
                 .setItems(labels, (dialog, which) -> {
-                    BoxProtocolSession.PairedDevice device = devices.get(which);
-                    new AlertDialog.Builder(this)
-                            .setTitle("删除配对")
-                            .setMessage("将从盒子的已配对列表中删除：\n" + device
-                                    + "\n\n删除后盒子不会再自动回连这台手机，"
-                                    + "需要时可在手机上重新配对。")
-                            .setPositiveButton("删除", (confirm, ignored) -> {
-                                boolean sent = service.removePairedDevice(device.getMac());
-                                Toast.makeText(this, sent
-                                        ? "已从盒子删除 " + device
-                                        : "删除失败，请检查盒子连接",
-                                        Toast.LENGTH_LONG).show();
-                            })
-                            .setNegativeButton("取消", null)
-                            .show();
+                    if (service != connectionService || current != service.getSession() || !current.isProtocolReady()) {
+                        Toast.makeText(this, "盒子连接已变化，请重新选择", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    selection.onSelected(current, devices.get(which));
                 })
                 .setNegativeButton("取消", null)
                 .show();
+    }
+
+    void showPairedDeviceRemoval() {
+        showPairedDevicePicker("删除已配对手机", (current, device) ->
+                new AlertDialog.Builder(this)
+                        .setTitle("删除配对")
+                        .setMessage("将从盒子的已配对列表中删除：\n" + device
+                                + "\n\n删除后盒子不会再自动回连这台手机，"
+                                + "需要时可在手机上重新配对。")
+                        .setPositiveButton("删除", (confirm, ignored) -> {
+                            boolean sent = connectionService != null && current == connectionService.getSession()
+                                    && connectionService.removePairedDevice(device.getMac());
+                            Toast.makeText(this, sent
+                                    ? "已从盒子删除 " + device
+                                    : "删除失败，请检查盒子连接",
+                                    Toast.LENGTH_LONG).show();
+                        })
+                        .setNegativeButton("取消", null)
+                        .show());
     }
 
     void onNavigationBarChanged() {
@@ -2352,14 +2364,14 @@ public final class MainActivity extends Activity {
                 : connectionService.mediaCommand(event.getKeyCode());
         int longCommand = connectionService == null ? -1
                 : connectionService.mediaCommand(event.getKeyCode(), true);
-        if (settingsVisible && settingsPage == PAGE_STEERING) {
+        boolean steeringVisible = steeringTabVisible();
+        if (steeringVisible) {
             screens.recordSteeringKey(event, command);
         }
-        if (settingsVisible && settingsPage == PAGE_STEERING || command >= 0) {
+        if (steeringVisible || command >= 0) {
             SettingsScreens.logSteeringKey("activity", event, command);
         }
-        if (settingsVisible && settingsPage == PAGE_STEERING
-                && screens.handleSteeringKey(event)) {
+        if (steeringVisible && screens.handleSteeringKey(event)) {
             return true;
         }
         if ((command >= 0 || longCommand >= 0) && phonePlugged && protocolSession != null) {

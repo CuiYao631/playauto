@@ -923,7 +923,9 @@ public final class ProtocolFrameSelfTest {
     }
 
     private static void testVendorDefaults() {
-        check(SteeringProtocol.DEFAULT_PROTOCOL == 1, "default to CS35Plus");
+        check(SteeringProtocol.playbackAction(10001) == 10004
+                        && SteeringProtocol.playbackAction(10002) == 10005,
+                "CS35Plus previous hangs up and next answers");
         check(SteeringProtocol.defaultVendorCommand("PRE", false) == 10001, "PRE defaults to previous");
         check(SteeringProtocol.defaultVendorCommand("NEXT", false) == 10002, "NEXT defaults to next");
         check(SteeringProtocol.defaultVendorCommand("PRE", true) == -1

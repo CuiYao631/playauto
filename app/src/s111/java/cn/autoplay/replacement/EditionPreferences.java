@@ -7,7 +7,8 @@ final class EditionPreferences {
     private EditionPreferences() { }
 
     static String carLogo(SharedPreferences prefs) {
-        return CarLogoUpload.DEFAULT_PATH;
+        // 覆盖安装也始终使用长安，不读取标准版保留的 OEM 选择。
+        return CarLogoUpload.CHANGAN_PATH;
     }
 
     static boolean rebootAfterUpgrade(SharedPreferences prefs) {

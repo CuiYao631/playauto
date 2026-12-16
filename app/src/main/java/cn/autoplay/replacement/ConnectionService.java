@@ -22,6 +22,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.util.Log;
 import android.view.KeyEvent;
 
@@ -42,6 +43,8 @@ public final class ConnectionService extends Service {
      * 的分发顺序。间隔虽小，但足以让前一条先被处理完。
      */
     private static final long CLUSTER_BROADCAST_GAP_MS = 40L;
+    /** CCPW 距离与对应的转向可能分两包到达，实测相隔 17~66 ms。 */
+    private static final long CLUSTER_MERGE_MS = 100L;
     private static final String TAG = "AutoPlayConnection";
     private static final String USB_PERMISSION = "cn.autoplay.replacement.USB_PERMISSION";
     private static final String MANAGE_USB = "android.permission.MANAGE_USB";
@@ -848,14 +851,13 @@ public final class ConnectionService extends Service {
             }
             @Override public void onNavigationStarted() {
                 dispatch(epoch, () -> {
-                    long now = System.currentTimeMillis();
+                    long now = SystemClock.uptimeMillis();
                     navigationText.markStarted(now);
                     startNavCapture();
-                    navCaptureJson = "（盒子通知导航开始：CMD 8 / 506）";
-                    recordNavCapture(navCaptureJson, java.util.Collections.emptyList());
-                    navCaptureJson = null;
+                    recordNavCapture("（盒子通知导航开始：CMD 8 / 506）", java.util.Collections.emptyList());
                     pushDashboardText();
-                    publishToCluster(now);
+                    scheduleNavigationClear(now);
+                    if (!navigationText.hasContent()) publishToCluster(now, null);
                 });
             }
             @Override public void onMediaUpdate(org.json.JSONObject data) {
@@ -863,16 +865,9 @@ public final class ConnectionService extends Service {
             }
             @Override public void onNavigationEnded() {
                 dispatch(epoch, () -> {
-                    long now = System.currentTimeMillis();
+                    long now = SystemClock.uptimeMillis();
                     navigationText.markEnded(now);
-                    // 结束事件也入日志，方便和随后发出的 ④ 对照
-                    navCaptureJson = "（盒子通知导航结束：CMD 8 / 507）";
-                    if (navigationText.isArrivalInstruction()) {
-                        publishToCluster(now);
-                    } else {
-                        recordNavCapture(navCaptureJson, java.util.Collections.emptyList());
-                    }
-                    navCaptureJson = null;
+                    publishToCluster(now, "（盒子通知导航结束：CMD 8 / 507）");
                     pushDashboardText();
                     scheduleNavigationClear(now);
                 });
@@ -1504,6 +1499,12 @@ public final class ConnectionService extends Service {
      */
     private final ClusterNavi clusterNavi = new ClusterNavi();
     private final ClusterNaviBridge clusterNaviBridge = new ClusterNaviBridge(clusterNavi);
+    private final Object clusterBroadcastToken = new Object();
+    private long clusterMergeDeadline;
+    /** 只保留末包用于日志，发送时从 navigationText 读取合并后的最新状态。 */
+    private String pendingClusterJson;
+    private final Runnable clusterRefresh = () ->
+            publishToCluster(SystemClock.uptimeMillis(), pendingClusterJson);
 
     // ---- 导航对照日志（盒子原始 JSON ↔ 实际发往仪表的报文） ----
 
@@ -1515,8 +1516,6 @@ public final class ConnectionService extends Service {
     private boolean navCaptureArmed;
     /** 对照条目序号，便于把盒子包与仪表报文配对。 */
     private long navCaptureSeq;
-    /** 当前待记录的最新盒子导航 JSON（{@code null} 表示本包未带导航内容）。 */
-    private String navCaptureJson;
     private final java.text.SimpleDateFormat navCaptureTime =
             new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", java.util.Locale.ROOT);
 
@@ -1527,8 +1526,8 @@ public final class ConnectionService extends Service {
      * 要落在这个防抖回调上，光靠新数据包到达是等不到的（盒子停了就再也没有包）。
      */
     private final Runnable dashboardTextRefresh = () -> {
-        long now = System.currentTimeMillis();
-        publishToCluster(now);
+        long now = SystemClock.uptimeMillis();
+        publishToCluster(now, null);
         pushDashboardText();
         scheduleNavigationClear(now);
     };
@@ -1546,8 +1545,6 @@ public final class ConnectionService extends Service {
         // 盒子断开或换了一轮手机会话：先把仪表上的导航收掉，避免永远停在最后一个图标
         finishClusterNavi();
         navigationText.clear(message);
-        clusterNaviBridge.reset();
-        navCaptureJson = null;
         pushDashboardText();
     }
 
@@ -1561,6 +1558,8 @@ public final class ConnectionService extends Service {
      *（{@link ClusterNaviBridge#isActive()}）时才真正发出。
      */
     void finishClusterNavi() {
+        handler.removeCallbacks(dashboardTextRefresh);
+        cancelClusterRefresh();
         List<ClusterNavi.Message> messages = clusterNaviBridge.onNavigationEnded();
         sendClusterMessages(messages, "结束导航（会话结束）");
         if (!messages.isEmpty()) recordNavCapture(null, messages);
@@ -1649,32 +1648,56 @@ public final class ConnectionService extends Service {
     }
 
     private void updateNavigationText(org.json.JSONObject data) {
-        long now = System.currentTimeMillis();
+        long now = SystemClock.uptimeMillis();
         startNavCapture();
-        // 盒子原始 JSON 原样保留，供与仪表报文逐条对照
-        navCaptureJson = data.toString();
         navigationText.update(data, now);
         pushDashboardText();
-        publishToCluster(now);
-        navCaptureJson = null;
+        if (!navigationText.shouldShow(now) || navigationText.endPending()
+                || navigationText.destinationReached() || navigationText.isReplanning()) {
+            publishToCluster(now, data.toString());
+        } else {
+            // 等同一个路口的增量包到齐。连续来包时最多等两个窗口，避免一直推迟。
+            if (clusterMergeDeadline == 0L) clusterMergeDeadline = now + 2 * CLUSTER_MERGE_MS;
+            handler.removeCallbacks(clusterRefresh);
+            pendingClusterJson = data.toString();
+            handler.postAtTime(clusterRefresh, Math.min(now + CLUSTER_MERGE_MS, clusterMergeDeadline));
+        }
         scheduleNavigationClear(now);
     }
 
+    private void cancelClusterRefresh() {
+        handler.removeCallbacks(clusterRefresh);
+        clusterMergeDeadline = 0L;
+        pendingClusterJson = null;
+    }
+
     /** 把当前导航状态同步给原车仪表（①②③④ 由 {@link ClusterNaviBridge} 决定）。 */
-    private void publishToCluster(long now) {
+    private void publishToCluster(long now, String source) {
+        cancelClusterRefresh();
         // 先判「确认结束」：否则下面的 update 会先补一条 ①，紧接着又被 ④ 收掉，
         // 形成 ①→④ 抖动。
         navigationText.expireEnd(now);
         if (!navigationText.shouldShow(now)) {
             java.util.List<ClusterNavi.Message> messages = clusterNaviBridge.onNavigationEnded();
             sendClusterMessages(messages, "导航结束");
-            recordNavCapture(navCaptureJson, messages);
+            recordNavCapture(source, messages);
+            return;
+        }
+        // 结束防抖期间保留已显示的转向，不能将队列中旧路线的更新重新发出。
+        if (navigationText.endPending() && !navigationText.isArrivalInstruction()) {
+            recordNavCapture(source, java.util.Collections.emptyList());
             return;
         }
         java.util.List<ClusterNavi.Message> messages =
                 clusterNaviBridge.onNavigationUpdate(navigationText, boxModel(), now);
+        if (clusterNaviBridge.retryAt() > now) {
+            // 无需等下一包唤醒。若期间又有变化，合并定时器会替换本次补发。
+            pendingClusterJson = source;
+            handler.postAtTime(clusterRefresh, clusterNaviBridge.retryAt());
+            return;
+        }
         sendClusterMessages(messages, "自动同步");
-        recordNavCapture(navCaptureJson, messages);
+        recordNavCapture(source, messages);
     }
 
     /**
@@ -1688,6 +1711,9 @@ public final class ConnectionService extends Service {
         if (messages.isEmpty()) {
             return;
         }
+        // 断开时取消尚未发出的 ②③，避免在 ④ 之后又写回旧转向。
+        boolean stopping = ClusterNavi.ACT_STOPPED.equals(messages.get(0).action);
+        if (stopping) handler.removeCallbacksAndMessages(clusterBroadcastToken);
         StringBuilder text = new StringBuilder();
         String previousAction = null;
         long delay = 0L;
@@ -1714,7 +1740,8 @@ public final class ConnectionService extends Service {
             if (delay == 0L) {
                 sendOneClusterBroadcast(intent, message.action);
             } else {
-                handler.postDelayed(() -> sendOneClusterBroadcast(intent, message.action), delay);
+                handler.postAtTime(() -> sendOneClusterBroadcast(intent, message.action),
+                        stopping ? null : clusterBroadcastToken, SystemClock.uptimeMillis() + delay);
             }
         }
         Log.i("AutoPlayClusterNavi", reason + " → " + text);
@@ -1754,7 +1781,7 @@ public final class ConnectionService extends Service {
         if (overlay == null || !overlay.isShowing()) {
             return;
         }
-        long now = System.currentTimeMillis();
+        long now = SystemClock.uptimeMillis();
         boolean showNav = navigationText.shouldShow(now);
         String primary = showNav ? navigationText.primaryLine() : "";
         String secondary = showNav ? navigationText.secondaryLine() : "";

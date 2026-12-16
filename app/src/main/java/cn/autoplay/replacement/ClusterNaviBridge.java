@@ -16,7 +16,8 @@ import java.util.List;
  *   <li><b>每次都先补 ①</b>：车机仪表可能刚上电/刚重启，错过最初那次 ① 就永远不显示。
  *       ① 是幂等的状态设置，重复发无副作用。</li>
  *   <li><b>节流</b>：盒子每约 0.5 s 一条增量包，逐包转发会在车总线上刷屏。
- *       这里限制到 {@link #MIN_INTERVAL_MS}，且内容没变就不发；环岛和目的地引导的图标切换立即下发。</li>
+ *       常规更新限频，受限时由调用方按 {@link #retryAt()} 补发最新状态。
+ *       首次完整转向、环岛和目的地等关键图标切换不受此限制。</li>
  *   <li><b>②③ 成对</b>：规范 §4.1 明确只发 ② 仪表不会更新，所以
  *       {@link #onNavigationUpdate} 永远同时产出 ② 和 ③。</li>
  *   <li><b>④ 必须先发 {@code NAVIGATION_STOPPED}</b>：只发结束状态不会清图标。</li>
@@ -41,6 +42,7 @@ final class ClusterNaviBridge {
     private int lastRemainSeconds = -1;
     private String lastRoad = "";
     private long lastSentAt;
+    private long retryAt;
     private int lastGuidanceIconId = -1;
     private int lastGuidanceDistance = -1;
 
@@ -52,16 +54,15 @@ final class ClusterNaviBridge {
         return navi.isActive();
     }
 
+    /** 最近一次更新因限频被推迟的发送时间，与 now 同一时钟。0 表示无需补发。 */
+    long retryAt() {
+        return retryAt;
+    }
+
     /** 丢弃全部状态（会话断开/重连）。不会产生结束广播。 */
     void reset() {
         navi.reset();
-        lastIconId = -1;
-        lastDistance = -1;
-        lastRemainMeters = -1;
-        lastRemainSeconds = -1;
-        lastRoad = "";
-        lastSentAt = 0L;
-        lastGuidanceIconId = lastGuidanceDistance = -1;
+        clearLastUpdate();
     }
 
     /**
@@ -75,12 +76,13 @@ final class ClusterNaviBridge {
      * @return 待发送的消息；无需发送时为空列表
      */
     List<ClusterNavi.Message> onNavigationUpdate(NavigationText text, BoxModel boxModel, long now) {
+        retryAt = 0L;
         if (text == null || !text.shouldShow(now)) {
             return Collections.emptyList();
         }
         int iconId = resolvedIconId(text, boxModel);
         // 转向距离未下发时不能编一个出来：盒子是增量包，某些包只带剩余里程/时间。
-        // 没有已知的转向距离就只发 ①，等真实值到了再补 ②③。
+        // 没有已知的转向距离就只发 ①③，等真实值到了再补 ②③。
         int approachDistance = text.approachingDestinationDistance();
         int turnDistance = approachDistance > 0 ? approachDistance : text.turnDistance();
         boolean destinationReached = text.destinationReached();
@@ -124,7 +126,12 @@ final class ClusterNaviBridge {
                         || text.isRoundaboutExitInstruction()
                         || lastIconId == ClusterNaviIcons.ID_ROUNDABOUT_EXIT)
                 && (lastIconId != iconId || lastDistance < 0);
-        if (!changed || (!destinationReached && !urgentIconChange && now - lastSentAt < MIN_INTERVAL_MS)) {
+        if (!changed) return Collections.emptyList();
+        // 先到的路线摘要可能已经占用了本秒的发送机会，不能因此漏掉第一组图标和距离。
+        boolean firstTurn = iconId >= 0 && distance >= 0 && (lastIconId < 0 || lastDistance < 0);
+        if (navi.isActive() && !firstTurn && !destinationReached && !urgentIconChange
+                && now - lastSentAt < MIN_INTERVAL_MS) {
+            retryAt = lastSentAt + MIN_INTERVAL_MS;
             return Collections.emptyList();
         }
 
@@ -159,15 +166,19 @@ final class ClusterNaviBridge {
      * 的防抖吞掉，所以调用方应在"确认真的结束"时调用；未开始时返回空列表。
      */
     List<ClusterNavi.Message> onNavigationEnded() {
-        List<ClusterNavi.Message> messages = navi.stop();
+        clearLastUpdate();
+        return navi.stop();
+    }
+
+    private void clearLastUpdate() {
         lastIconId = -1;
         lastDistance = -1;
         lastRemainMeters = -1;
         lastRemainSeconds = -1;
         lastRoad = "";
         lastSentAt = 0L;
+        retryAt = 0L;
         lastGuidanceIconId = lastGuidanceDistance = -1;
-        return messages;
     }
 
     /**

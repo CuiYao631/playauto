@@ -13,29 +13,38 @@ import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 
 final class CarLogoUpload {
-    static final String DEFAULT_PATH = "CarLogo/Changan.png";
+    static final String CHANGAN_PATH = "CarLogo/Changan.png";
+    static final String DEFAULT_PATH = CHANGAN_PATH;
 
     private CarLogoUpload() { }
 
     static void send(Context context, BoxProtocolSession session, String path)
             throws IOException, JSONException {
+        // 原车图标和中文标题成对下发，启动时无需依赖可选品牌列表。
+        if (CHANGAN_PATH.equals(path)) {
+            send(context, session, CHANGAN_PATH, "Changan", "长安", 0);
+            return;
+        }
         JSONArray logos = new JSONArray(new String(read(context, "carlogo.json"), StandardCharsets.UTF_8));
-        JSONObject selected = null;
         for (int i = 0; i < logos.length(); i++) {
             JSONObject logo = logos.getJSONObject(i);
             if (path.equals(logo.optString("path"))) {
-                selected = logo;
-                break;
+                String name = logo.getString("name");
+                send(context, session, path, name, logo.optString("zh-CN", name), logo.optInt("brandID", 0));
+                return;
             }
         }
-        if (selected == null) throw new IOException("汽车图标不存在：" + path);
+        throw new IOException("汽车图标不存在：" + path);
+    }
+
+    private static void send(Context context, BoxProtocolSession session, String path,
+            String name, String label, int brandId) throws IOException {
         byte[] bytes = read(context, path);
         Bitmap source = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
         if (source == null) throw new IOException("无法解码 " + path);
         try {
             String lower = path.toLowerCase(Locale.ROOT);
-            String name = selected.getString("name");
-            session.setCarLogo(name, selected.optString("zh-CN", name), selected.optInt("brandID", 0),
+            session.setCarLogo(name, label, brandId,
                     !lower.contains("default") && !lower.contains("custom"),
                     png(source, 120), png(source, 180), png(source, 256));
         } finally {

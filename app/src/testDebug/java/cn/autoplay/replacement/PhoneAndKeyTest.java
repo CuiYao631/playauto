@@ -3,6 +3,7 @@ package cn.autoplay.replacement;
 import android.app.AlertDialog;
 import android.content.ComponentName;
 import android.content.Intent;
+import android.graphics.BitmapFactory;
 import android.os.AsyncTask;
 import android.os.Looper;
 import android.view.KeyEvent;
@@ -21,6 +22,8 @@ import org.robolectric.android.controller.ServiceController;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowAlertDialog;
 
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -105,6 +108,33 @@ public class PhoneAndKeyTest {
         } finally {
             activity.pause().stop().destroy();
         }
+    }
+
+    @Test public void oemIconAndLabelMatchEditionAfterSwitchingFromStandard() throws Exception {
+        var prefs = service.getSharedPreferences("MainActivity", 0);
+        assertEquals("CarLogo/Changan.png", EditionPreferences.carLogo(prefs));
+        prefs.edit().putString("CarPlayOEMIconPath", "CarLogo/Audi.png")
+                .putString("CarPlayOEMIconName", "奥迪").commit();
+        setField(service, "session", session);
+        service.syncCarLogo();
+
+        assertArrayEquals(BoxProtocolSession.createCarBrandPayload(S111 ? 0 : 1), readPayload(20));
+        for (int size : new int[]{120, 180, 256}) {
+            byte[] image = readBoxFile("/etc/icon_" + size + "x" + size + ".png");
+            var icon = BitmapFactory.decodeByteArray(image, 0, image.length);
+            assertEquals(size, icon.getWidth());
+            assertEquals(size, icon.getHeight());
+            if (size == 180) {
+                try (var source = service.getAssets().open(S111 ? "CarLogo/Changan.png" : "CarLogo/Audi.png")) {
+                    assertTrue(icon.sameAs(BitmapFactory.decodeStream(source)));
+                }
+            }
+        }
+        assertArrayEquals(new byte[]{1, 0, 0, 0}, readPayload(9));
+        String config = new String(readBoxFile("/etc/airplay.conf"), StandardCharsets.UTF_8);
+        assertTrue(config.contains("oemIconVisible = 1\n"));
+        assertTrue(config.contains("oemIconLabel = " + (S111 ? "长安" : "奥迪") + "\n"));
+        assertEquals("CarLogo/Audi.png", prefs.getString("CarPlayOEMIconPath", ""));
     }
 
     @Test public void upgradeRebootHonorsEditionPreference() throws Exception {
@@ -341,11 +371,33 @@ public class PhoneAndKeyTest {
         sender.submit(() -> {}).get(2, TimeUnit.SECONDS);
     }
 
-    private void assertWrite(int command, byte[] payload) throws Exception {
+    private byte[] readBoxFile(String path) throws Exception {
+        ByteBuffer file = ByteBuffer.wrap(readPayload(153)).order(ByteOrder.LITTLE_ENDIAN);
+        byte[] name = new byte[file.getInt()];
+        file.get(name);
+        assertEquals(path + "\0", new String(name, StandardCharsets.UTF_8));
+        byte[] contents = new byte[file.getInt()];
+        file.get(contents);
+        assertFalse(file.hasRemaining());
+        return contents;
+    }
+
+    private byte[] readPayload(int command) throws Exception {
         byte[] header = writes.poll(2, TimeUnit.SECONDS);
         assertNotNull(header);
-        assertEquals(command, ProtocolFrame.decodeHeader(header, 0, 1024).getCommand());
-        assertArrayEquals(payload, writes.poll(2, TimeUnit.SECONDS));
+        var frame = ProtocolFrame.decodeHeader(header, 0, 1024 * 1024);
+        assertEquals(command, frame.getCommand());
+        ByteBuffer payload = ByteBuffer.allocate(frame.getPayloadLength());
+        while (payload.hasRemaining()) {
+            byte[] chunk = writes.poll(2, TimeUnit.SECONDS);
+            assertNotNull(chunk);
+            payload.put(chunk);
+        }
+        return payload.array();
+    }
+
+    private void assertWrite(int command, byte[] payload) throws Exception {
+        assertArrayEquals(payload, readPayload(command));
         assertTrue(writes.isEmpty());
     }
 }

@@ -1,7 +1,7 @@
 {
-  "version": "2026.12.16.1051",
-  "versionCode": 26121610,
-  "url": "https://github.com/CuiYao631/playauto/releases/download/v2026.12.16.1051/AppleCarplay-Release.apk",
-  "notes": "update\n",
-  "urlS111": "https://github.com/CuiYao631/playauto/releases/download/v2026.12.16.1051/AppleCarplay-S111.apk"
+  "version": "2026.12.16.1331",
+  "versionCode": 26121613,
+  "url": "https://github.com/CuiYao631/playauto/releases/download/v2026.12.16.1331/AppleCarplay-Release.apk",
+  "notes": "合并 S111 原车界面，统一标准版与 S111 的构建和连接逻辑\n\n通过 standard、s111 两个构建变体分别打包界面和资源，保留各自的更新渠道。两版共用 CS35Plus 方控、指定回连手机、USB 和音频处理，并加入 Android 4.4 回归测试。\n",
+  "urlS111": "https://github.com/CuiYao631/playauto/releases/download/v2026.12.16.1331/AppleCarplay-S111.apk"
 }

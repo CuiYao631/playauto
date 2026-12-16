@@ -10,8 +10,6 @@ import android.content.Intent;
 import android.content.ServiceConnection;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
-import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
 import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbManager;
 import android.net.Uri;
@@ -23,22 +21,13 @@ import android.util.Log;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.BaseAdapter;
-import android.widget.Button;
+import android.view.WindowManager;
 import android.widget.FrameLayout;
-import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
-import android.widget.ScrollView;
-import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import org.json.JSONArray;
-import org.json.JSONException;
-import org.json.JSONObject;
-
-import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -47,44 +36,35 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
-import java.util.List;
 
-public final class MainActivity extends Activity {
-    private static final int CONNECTION_BAR_BACKGROUND = 0xF508090A;
-    private static final int CONNECTION_BAR_BORDER = 0x38FFFFFF;
-    private static final int CONNECTION_BAR_TEXT = 0xFFF5F5F6;
-    private static final int CONNECTION_BAR_CONTROL = 0xFF131416;
-    private static final int CONNECTION_BAR_ICON = 0xFFD2D5DA;
-    private static final int CONNECTION_BAR_RIPPLE = 0x33FFFFFF;
-    private static final int CONNECTION_BAR_IDLE = 0xFF999CA2;
-    private static final int CONNECTION_BAR_CONNECTING = 0xFF9AC8FF;
-    private static final int CONNECTION_BAR_CONNECTED = 0xFF73DB98;
-    private static final int CONNECTION_BAR_WARNING = 0xFFF5C371;
-    private static final int CONNECTION_BAR_ERROR = 0xFFFF929B;
+/** Both launchers share the service lifecycle, projection, input and device operations. */
+public abstract class CarPlayActivity extends Activity {
+    abstract SettingsScreens createScreens();
+    abstract void configureWindow();
+    abstract LinearLayout addConnectionBar(FrameLayout stage, LinearLayout state, boolean wide);
+    abstract View createSettingsPage(int page);
+    abstract boolean isSteeringPage();
+    abstract void refreshEnvironmentPage();
+
+    int backStackPage(int page) { return page; }
+    void onConnectionChanged(boolean ready, boolean bluetooth, boolean wifi) { }
+
     private static final int REQUEST_RECORD_AUDIO = 701;
     private static final int REQUEST_ENV_MICROPHONE = 702;
     private static final int REQUEST_BOOT_NOTIFICATIONS = 703;
     private static final int REQUEST_INSTALL_PACKAGE = 705;
     private static final int REQUEST_EXPORT_NAVIGATION_LOG = 706;
-    private static final int REQUEST_HOME_IMAGE_DISCONNECTED = 707;
-    private static final int REQUEST_HOME_IMAGE_CONNECTED = 708;
     private static final int REQUEST_LOG_STORAGE = 709;
-    private static final String ROOT_EXPLORER_PACKAGE = "com.speedsoftware.rootexplorer";
+    static final String ROOT_EXPLORER_PACKAGE = "com.speedsoftware.rootexplorer";
     private static final String NAV_LOG_EXPORT_PREFIX = "Apple Carplay-nav-";
     private static final String DIAGNOSTIC_LOG_EXPORT_PREFIX = "Apple Carplay-diagnostic-";
     private boolean logUploadInProgress;
     private BooleanListener pendingLogStorageResult;
-    private boolean homeImageChangeInProgress;
-    private static final int PAGE_SETTINGS = 0;
-    private static final int PAGE_MORE = 1;
-    private static final int PAGE_ENVIRONMENT = 2;
-    private static final int PAGE_STEERING = 3;
-    private static final int PAGE_ADVANCED = 4;
-    private static final int PAGE_NAVIGATION = 5;
-    private static final int PAGE_ABOUT = 6;
-    private static final int PAGE_ABOUT_BOX = 7;
-    private static final int PAGE_HOME_IMAGES = 8;
+    static final int PAGE_SETTINGS = 0;
+    static final int PAGE_MORE = 1;
+    static final int PAGE_STEERING = 3;
+    static final int PAGE_ADVANCED = 4;
+    static final int PAGE_NAVIGATION = 5;
     /** CarPlay 里点 OEM（车标）图标时的动作：回到 PlayAuto 自己的首页。 */
     static final int OEM_ICON_ACTION_APP = 0;
     /** CarPlay 里点 OEM（车标）图标时的动作：收起 PlayAuto，露出车机原来的桌面。 */
@@ -93,97 +73,33 @@ public final class MainActivity extends Activity {
     private static boolean advancedUnlocked;
     private int versionTapCount;
     private long lastVersionTapMs;
-    static final String VENDOR_KEY_ACTION = "com.coagent.intent.action.KEY_CHANGED";
-    private boolean vendorKeysRegistered;
-    private final VendorKeys vendorKeys = new VendorKeys();
-    private final android.content.BroadcastReceiver vendorKeyReceiver =
-            new android.content.BroadcastReceiver() {
-        @Override public void onReceive(Context context, Intent intent) {
-            if (!activityVisible || !VENDOR_KEY_ACTION.equals(intent.getAction())) return;
-            if (!SteeringProtocol.vendorEnabled(getPreferences(MODE_PRIVATE))) return;
-            boolean ordered = isOrderedBroadcast();
-            boolean noAbort = (intent.getFlags() & Intent.FLAG_RECEIVER_NO_ABORT) != 0;
-            android.util.Log.i("AutoPlayKeys", "vendor_broadcast ordered=" + ordered
-                    + " noAbort=" + noAbort + " intercepted=false");
-            boolean learningPage = settingsVisible && settingsPage == PAGE_STEERING;
-            Bundle extras = intent.getExtras();
-            Object code = extras == null ? null : extras.get("Key_code");
-            Object state = extras == null ? null : extras.get("Key_state");
-            if (!(code instanceof String) || !(state instanceof String)) {
-                android.util.Log.w("AutoPlayKeys", "vendor_broadcast invalid Key_code/Key_state");
-                if (learningPage) screens.recordVendorKey("无效字段",
-                        "Key_code / Key_state 必须为字符串", ordered, noAbort);
-                return;
-            }
-            String key = (String) code;
-            String phase = (String) state;
-            if (learningPage) screens.recordVendorKey(key, phase, ordered, noAbort);
-            if (!VendorKeys.supported(key) || !VendorKeys.stateSupported(phase)) {
-                android.util.Log.w("AutoPlayKeys", "Unsupported vendor key or state; ignored");
-                return;
-            }
-            android.content.SharedPreferences prefs = getPreferences(MODE_PRIVATE);
-            long now = android.os.SystemClock.elapsedRealtime();
-            boolean press = vendorKeys.press(key, phase, now);
-            if (learningPage && screens.handleVendorKey(key, phase, press, now)) return;
-
-            int single = SteeringProtocol.vendorCommand(prefs, key, false);
-            int held = SteeringProtocol.vendorCommand(prefs, key, true);
-            if (VendorKeys.supportsLongPress(key) && held >= 0) {
-                // 语音键：DOWN 不立即执行，满 800ms 自动触发长按；UP 时未触发过长按才走单击
-                if (press) {
-                    uiHandler.removeCallbacks(vendorLongPressTask);
-                    vendorPress.begin(key, single, held, now);
-                    uiHandler.postDelayed(vendorLongPressTask, SteeringProtocol.LONG_PRESS_MS);
-                } else if ("UP".equals(phase)) {
-                    uiHandler.removeCallbacks(vendorLongPressTask);
-                    if (vendorPress.isPressed(key)) {
-                        boolean longFired = vendorPress.isLongFired();
-                        long heldMs = vendorPress.heldMs(now);
-                        int action = vendorPress.finish(now);
-                        android.util.Log.i("AutoPlayKeys", "vendor_dispatch key=" + key
-                                + " held=" + heldMs + "ms longFired=" + longFired
-                                + " action=" + action);
-                        if (action >= 0 && phonePlugged && connectionService != null) {
-                            connectionService.sendSteeringCommand(action, "vendor");
-                        }
-                    }
-                }
-                return;
-            }
-            if (press && single >= 0 && phonePlugged && connectionService != null) {
-                connectionService.sendSteeringCommand(single, "vendor");
-            }
-        }
-    };
-
     private UsbManager usbManager;
     private LinearLayout rootPage;
-    private Ui.StatusText connectionStatus;
-    private Ui.StatusText phoneStatus;
-    private HomeArtwork stagePicture;
+    private FrameLayout homeStage;
+    private ConnectionStatus.StatusText connectionStatus;
+    private ConnectionStatus.StatusText phoneStatus;
+    HomeArtwork stagePicture;
     private Widgets.Spinner stageSpinner;
     private TextView stagePrompt;
     private View stagePromptDot;
-    private SettingsScreens screens;
-    private int settingsPage;
+    SettingsScreens screens;
+    int settingsPage;
     private boolean phonePlugged;
     private boolean bluetoothLinked;
     private boolean wifiLinked;
     private String boxVersion;
-    private boolean themeRefreshPending;
-    private List<CarLogoOption> carLogoOptions;
-    private CarLogoOption selectedCarLogo;
-    private boolean settingsVisible;
+    private boolean layoutRefreshPending;
+    boolean settingsVisible;
     private int insetTop;
     private int insetBottom;
     private int insetLeft;
     private int insetRight;
-    private BoxProtocolSession protocolSession;
+    BoxProtocolSession protocolSession;
+    private BoxProtocolSession pendingReconnect;
     private H264SurfaceRenderer videoRenderer;
     private boolean videoStarted;
     private boolean projectionMode;
-    private ConnectionService connectionService;
+    ConnectionService connectionService;
     private boolean serviceBound;
     private boolean activityVisible;
     private boolean hostPageRequested;
@@ -208,8 +124,6 @@ public final class MainActivity extends Activity {
     private String videoError;
     /** 已绑定长按的按键状态机：按住满 800ms 立即触发长按，无需等松手。 */
     private final SteeringProtocol.PressState steeringPress = new SteeringProtocol.PressState();
-    /** 厂家语音键的长按状态机，与 Android 按键互不干扰。 */
-    private final SteeringProtocol.PressState vendorPress = new SteeringProtocol.PressState();
     /** 按住满 800ms 立即触发长按。 */
     private final Runnable steeringLongPressTask = () -> {
         if (!steeringPress.isPressed()) {
@@ -226,23 +140,6 @@ public final class MainActivity extends Activity {
             connectionService.sendSteeringCommand(action, "android");
         }
     };
-    /** 厂家语音键：按住满 800ms 立即触发长按（唤醒 Siri）。 */
-    private final Runnable vendorLongPressTask = () -> {
-        if (!vendorPress.isPressed()) {
-            return;
-        }
-        long now = android.os.SystemClock.elapsedRealtime();
-        int action = vendorPress.longActionIfDue(now);
-        if (action < 0) {
-            return;
-        }
-        android.util.Log.i("AutoPlayKeys", "vendor_long_press_fired key=" + vendorPress.pressedKey()
-                + " action=" + action + " held=" + vendorPress.heldMs(now) + "ms");
-        if (phonePlugged && connectionService != null) {
-            connectionService.sendSteeringCommand(action, "vendor");
-        }
-    };
-
     // ---- 升级页面状态（盒子固件 / 软件更新共用同一套页面样式） ----
     private static final int FIRMWARE_IDLE = 0;
     private static final int FIRMWARE_UPGRADING = 1;
@@ -283,6 +180,14 @@ public final class MainActivity extends Activity {
     private UpgradeProgressPage appUpdatePage;
     private String appUpdateFailure = "";
     private final ConnectionService.Client connectionClient = new ConnectionService.Client() {
+        @Override public void recordVendorKey(String key, String phase, boolean ordered, boolean noAbort) {
+            if (steeringTabVisible()) screens.recordVendorKey(key, phase, ordered, noAbort);
+        }
+
+        @Override public boolean handleVendorKey(String key, String phase, boolean press, long now) {
+            return steeringTabVisible() && screens.handleVendorKey(key, phase, press, now);
+        }
+
         @Override public void onHostUiRequested() {
             boolean carHome = getPreferences(MODE_PRIVATE).getInt(PREF_OEM_ICON_ACTION,
                     OEM_ICON_ACTION_APP) == OEM_ICON_ACTION_HOME;
@@ -292,27 +197,25 @@ public final class MainActivity extends Activity {
             videoDisplayUpdate.cancel();
             if (carHome && phonePlugged) {
                 if (settingsVisible) {
-                    screens.cancelSteeringLearning();
+                    screens.releasePageViews();
                     settingsVisible = false;
                     setContentView(rootPage);
                 }
                 setProjectionMode(true);
-                videoRenderer.setVisibility(View.INVISIBLE);
                 if (!goToCarHome()) {
                     oemHomeReturn.cancel();
                     setProjectionMode(false);
                     showMain();
                     updateStage();
-                    Toast.makeText(MainActivity.this, "无法返回车机主页", Toast.LENGTH_LONG).show();
+                    Toast.makeText(CarPlayActivity.this, "无法返回车机主页", Toast.LENGTH_LONG).show();
                 }
             } else {
                 setProjectionMode(false);
-                videoRenderer.setVisibility(View.GONE);
                 showMain();
                 updateStage();
                 if (carHome && !goToCarHome()) {
                     oemHomeReturn.cancel();
-                    Toast.makeText(MainActivity.this, "无法返回车机主页", Toast.LENGTH_LONG).show();
+                    Toast.makeText(CarPlayActivity.this, "无法返回车机主页", Toast.LENGTH_LONG).show();
                 }
             }
         }
@@ -336,22 +239,22 @@ public final class MainActivity extends Activity {
                 hostPageRequested = false;
                 videoStarted = false;
                 videoError = null;
-                videoRenderer.setVisibility(View.GONE);
                 setProjectionMode(false);
             }
             updateStage();
         }
 
         @Override public void onVideoFrame(VideoFrame frame) {
+            if (!phonePlugged || hostPageRequested) return;
             if (!videoStarted) {
                 videoStarted = true;
                 cancelProjectionFrameWait();
                 videoError = null;
                 connectionStatus.setText("盒子：已收到 CarPlay 视频帧，正在解码");
-                if (!hostPageRequested) setProjectionMode(true);
+                if (!projectionMode) setProjectionMode(true);
             }
-            videoRenderer.setVisibility(hostPageRequested ? View.GONE : View.VISIBLE);
-            videoRenderer.submitFrame(frame);
+            // 设置中收到首帧只记下返回目标，不能让视频穿透透明页面。
+            if (isProjectionVisible()) videoRenderer.submitFrame(frame);
         }
 
         @Override public void onMicrophonePermissionNeeded() {
@@ -363,6 +266,11 @@ public final class MainActivity extends Activity {
     };
     private final ServiceConnection serviceConnection = new ServiceConnection() {
         @Override public void onServiceConnected(ComponentName name, IBinder binder) {
+            if (isFinishing() || isDestroyed()) return;
+            if (!(binder instanceof ConnectionService.LocalBinder)) {
+                onServiceDisconnected(name);
+                return;
+            }
             connectionService = ((ConnectionService.LocalBinder) binder).getService();
             int[] size = getRequestedVideoSize();
             connectionService.attach(connectionClient, size[0], size[1]);
@@ -382,7 +290,6 @@ public final class MainActivity extends Activity {
             videoStarted = false;
             oemHomeReturn.cancel();
             hostPageRequested = false;
-            videoRenderer.setVisibility(View.GONE);
             setProjectionMode(false);
             connectionStatus.setText("盒子：连接服务已中断，请重新打开应用");
             phoneStatus.setText("手机：未连接");
@@ -392,21 +299,15 @@ public final class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        applyTheme();
+        configureWindow();
         VideoPreferences.migrate(getPreferences(MODE_PRIVATE));
         usbManager = (UsbManager) getSystemService(Context.USB_SERVICE);
         applyKeepScreenOn(getPreferences(MODE_PRIVATE).getBoolean("keep_screen_on", true));
-        carLogoOptions = loadCarLogoOptions();
-        selectedCarLogo = findCarLogo(getPreferences(MODE_PRIVATE)
-            .getString("CarPlayOEMIconPath", CarLogoUpload.DEFAULT_PATH));
-        if (selectedCarLogo == null && !carLogoOptions.isEmpty()) {
-            selectedCarLogo = carLogoOptions.get(0);
-        }
-        connectionStatus = new Ui.StatusText(this, Ui::classifyBox);
-        phoneStatus = new Ui.StatusText(this, Ui::classifyPhone);
+        connectionStatus = new ConnectionStatus.StatusText(this, ConnectionStatus::classifyBox);
+        phoneStatus = new ConnectionStatus.StatusText(this, ConnectionStatus::classifyPhone);
         connectionStatus.setText("盒子：未连接");
         phoneStatus.setText("手机：未连接");
-        screens = new SettingsScreens(this);
+        screens = createScreens();
         connectionStatus.setOnChange(this::updateStage);
         phoneStatus.setOnChange(this::updateStage);
         createVideoRenderer();
@@ -415,11 +316,15 @@ public final class MainActivity extends Activity {
             oemHomeReturn.requested(true);
             hostPageRequested = true;
             setProjectionMode(true);
-            videoRenderer.setVisibility(View.INVISIBLE);
         }
         setContentView(rootPage);
-        serviceBound = bindService(new Intent(this, ConnectionService.class),
-                serviceConnection, Context.BIND_AUTO_CREATE);
+        try {
+            serviceBound = bindService(new Intent(this, ConnectionService.class),
+                    serviceConnection, Context.BIND_AUTO_CREATE);
+        } catch (SecurityException | IllegalStateException failure) {
+            Log.e("AutoPlay", "系统拒绝绑定连接服务", failure);
+            serviceBound = false;
+        }
         if (!serviceBound) {
             oemHomeReturn.cancel();
             hostPageRequested = false;
@@ -437,9 +342,6 @@ public final class MainActivity extends Activity {
         activityVisible = true;
         if (screens != null) screens.updateOverlayPermissionStatus();
         if (screens != null) screens.updateAdvancedStatus();
-        android.content.IntentFilter vendorFilter = new android.content.IntentFilter(VENDOR_KEY_ACTION);
-        AndroidCompat.registerReceiver(this, vendorKeyReceiver, vendorFilter, true);
-        vendorKeysRegistered = true;
         resumeOemHomeIfReady();
         if (connectionService != null) connectionService.setClientVisible(true);
         if (waitingForProjectionFrame) startProjectionFrameTimeout();
@@ -453,15 +355,8 @@ public final class MainActivity extends Activity {
         activityVisible = false;
         uiHandler.removeCallbacks(projectionFrameTimeout);
         videoDisplayUpdate.cancel();
-        vendorKeys.reset();
         uiHandler.removeCallbacks(steeringLongPressTask);
-        uiHandler.removeCallbacks(vendorLongPressTask);
         steeringPress.reset();
-        vendorPress.reset();
-        if (vendorKeysRegistered) {
-            unregisterReceiver(vendorKeyReceiver);
-            vendorKeysRegistered = false;
-        }
         if (screens != null) screens.cancelSteeringLearning();
         if (connectionService != null) connectionService.setClientVisible(false);
         super.onPause();
@@ -473,13 +368,13 @@ public final class MainActivity extends Activity {
         // 只有服务未就绪时的本地兜底状态才需要在退出时收尾
         if (screens != null) {
             screens.releaseClusterNavi();
+            screens.releasePageViews();
         }
+        uiHandler.removeCallbacks(firmwareRebootTimeout);
         uiHandler.removeCallbacks(steeringLongPressTask);
-        uiHandler.removeCallbacks(vendorLongPressTask);
         videoDisplayUpdate.cancel();
         cancelProjectionFrameWait();
         steeringPress.reset();
-        vendorPress.reset();
         if (connectionService != null) {
             connectionService.detach(connectionClient);
             connectionService = null;
@@ -561,9 +456,7 @@ public final class MainActivity extends Activity {
             return;
         }
         if (requestCode == REQUEST_ENV_MICROPHONE) {
-            if (settingsVisible && settingsPage == PAGE_ENVIRONMENT) {
-                showSettingsPageOf(PAGE_ENVIRONMENT);
-            }
+            if (settingsVisible) refreshEnvironmentPage();
             return;
         }
         if (requestCode != REQUEST_RECORD_AUDIO) {
@@ -614,7 +507,6 @@ public final class MainActivity extends Activity {
                 }
             }
         });
-        videoRenderer.setVisibility(View.GONE);
         videoRenderer.setDecoderMode(getPreferences(MODE_PRIVATE).getInt("decoder_mode", VideoOptions.HARDWARE));
         videoRenderer.setFrameRate(VideoPreferences.frameRate(getPreferences(MODE_PRIVATE)));
     }
@@ -627,7 +519,6 @@ public final class MainActivity extends Activity {
         LinearLayout page = new LinearLayout(this);
         rootPage = page;
         page.setOrientation(LinearLayout.VERTICAL);
-        page.setBackgroundColor(android.graphics.Color.BLACK);
         if (Build.VERSION.SDK_INT >= 21) page.setOnApplyWindowInsetsListener((view, insets) -> {
             insetTop = insets.getSystemWindowInsetTop();
             insetBottom = insets.getSystemWindowInsetBottom();
@@ -639,6 +530,7 @@ public final class MainActivity extends Activity {
         updateRootPadding();
 
         FrameLayout stage = new FrameLayout(this);
+        homeStage = stage;
         page.addView(stage, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
 
@@ -656,13 +548,6 @@ public final class MainActivity extends Activity {
         stage.addView(stagePicture, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
-        LinearLayout connectionBar = new LinearLayout(this);
-        connectionBar.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        connectionBar.setBackground(Ui.outlined(this, CONNECTION_BAR_BACKGROUND, 22, CONNECTION_BAR_BORDER));
-        connectionBar.setPadding(dp(6), dp(6), dp(8), dp(6));
-        // Keep touches on the status bar from activating the artwork underneath.
-        connectionBar.setOnTouchListener((view, event) -> true);
-
         LinearLayout connectionState = new LinearLayout(this);
         connectionState.setGravity(android.view.Gravity.CENTER_VERTICAL);
         connectionState.setMinimumHeight(dp(48));
@@ -672,55 +557,30 @@ public final class MainActivity extends Activity {
         indicatorParams.rightMargin = dp(12);
         connectionState.addView(indicator, indicatorParams);
         stagePromptDot = new View(this);
-        stagePromptDot.setBackground(Ui.oval(CONNECTION_BAR_IDLE, dp(14)));
+        stagePromptDot.setBackground(Ui.oval(Ui.BAR_IDLE, dp(14)));
         indicator.addView(stagePromptDot, new FrameLayout.LayoutParams(dp(14), dp(14),
                 android.view.Gravity.CENTER));
-        stagePrompt = Ui.text(this, "", wideHero ? 17 : 14, CONNECTION_BAR_TEXT, true);
+        stagePrompt = Ui.text(this, "", Ui.promptSize(wideHero), Ui.BAR_TEXT, true);
         stagePrompt.setSingleLine(true);
         stagePrompt.setEllipsize(android.text.TextUtils.TruncateAt.END);
         stagePrompt.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         connectionState.addView(stagePrompt, new LinearLayout.LayoutParams(0, -2, 1));
-        stageSpinner = new Widgets.Spinner(this, CONNECTION_BAR_CONNECTING, CONNECTION_BAR_CONTROL);
+        stageSpinner = new Widgets.Spinner(this, Ui.BAR_HIGHLIGHT, Ui.BAR_CONTROL);
         stageSpinner.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         indicator.addView(stageSpinner, new FrameLayout.LayoutParams(dp(20), dp(20),
                 android.view.Gravity.CENTER));
-        connectionBar.addView(connectionState, new LinearLayout.LayoutParams(0, -2, 1));
-
-        connectionBar.addView(homeActionIcon(Widgets.LinkIcon.GEAR, "设置", this::showSettings),
-                new LinearLayout.LayoutParams(dp(48), dp(48)));
-        FrameLayout.LayoutParams barParams = new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT,
-                android.view.Gravity.BOTTOM);
-        int barMargin = dp(wideHero ? 24 : 16);
-        barParams.setMargins(barMargin, 0, barMargin, dp(16));
-        stage.addView(connectionBar, barParams);
+        LinearLayout connectionBar = addConnectionBar(stage, connectionState, wideHero);
         HomeArtwork artwork = stagePicture;
         connectionBar.addOnLayoutChangeListener((view, left, top, right, bottom,
                 oldLeft, oldTop, oldRight, oldBottom) -> artwork.setContentBottom(top));
 
-        if (videoRenderer.getParent() instanceof ViewGroup) {
-            ((ViewGroup) videoRenderer.getParent()).removeView(videoRenderer);
-        }
-        videoRenderer.setVisibility(View.GONE);
-        page.addView(videoRenderer, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
+        applyProjectionLayout();
         page.addOnLayoutChangeListener((view, left, top, right, bottom,
                 oldLeft, oldTop, oldRight, oldBottom) -> page.post(this::updateRootPadding));
         updateStage();
     }
 
-    private View homeActionIcon(int kind, String label, Runnable action) {
-        View icon = new Widgets.LinkIcon(this, kind, CONNECTION_BAR_ICON);
-        icon.setBackground(Ui.ripple(CONNECTION_BAR_RIPPLE,
-                Ui.outlined(this, CONNECTION_BAR_CONTROL, 18, 0x18FFFFFF), null));
-        icon.setContentDescription(label);
-        if (Build.VERSION.SDK_INT >= 26) icon.setTooltipText(label);
-        icon.setFocusable(true);
-        icon.setOnClickListener(view -> action.run());
-        return icon;
-    }
-
-    private boolean isFullscreenApp() {
+    boolean isFullscreenApp() {
         return getPreferences(MODE_PRIVATE).getInt("fullscreen", 0) == 0;
     }
 
@@ -742,14 +602,14 @@ public final class MainActivity extends Activity {
                 - (decor.getWidth() - left - rootPage.getWidth()));
         int safeBottom = Math.max(0, insetBottom
                 - (decor.getHeight() - top - rootPage.getHeight()));
-        if (projectionMode && isFullscreenApp()) {
+        if (isProjectionVisible() && isFullscreenApp()) {
             rootPage.setPadding(0, 0, 0, 0);
         } else {
             rootPage.setPadding(safeLeft, safeTop, safeRight, safeBottom);
         }
     }
 
-    private void updateStage() {
+    final void updateStage() {
         if (stagePicture == null || connectionStatus == null || phoneStatus == null) {
             return;
         }
@@ -757,42 +617,42 @@ public final class MainActivity extends Activity {
         int phone = phoneStatus.getState();
         BoxProtocolSession current = protocolSession;
         boolean boxConnected = current != null && current.isProtocolReady();
-        boolean deviceReady = boxConnected || box == Ui.STATE_OK;
+        boolean deviceReady = boxConnected || box == ConnectionStatus.STATE_OK;
         String phoneName = current == null ? "" : current.connectedPhoneName();
         boolean canResume = hostPageRequested && phonePlugged;
         boolean phoneReady = phonePlugged && (canResume || videoStarted
                 || (current != null && current.isPhoneWorking()));
         String prompt;
-        int dotColor = CONNECTION_BAR_IDLE;
+        int dotColor = Ui.BAR_IDLE;
         boolean connecting = false;
         if (phonePlugged && videoError != null) {
             prompt = "投屏失败";
-            dotColor = CONNECTION_BAR_WARNING;
+            dotColor = Ui.BAR_WARNING;
         } else if (phoneReady) {
             prompt = phoneName.isEmpty() ? "手机已连接" : "手机已连接 · " + phoneName;
-            dotColor = CONNECTION_BAR_CONNECTED;
-        } else if (!deviceReady && box == Ui.STATE_ERROR) {
-            prompt = "设备连接失败";
-            dotColor = CONNECTION_BAR_ERROR;
-        } else if (deviceReady && phone == Ui.STATE_ERROR) {
+            dotColor = Ui.BAR_SUCCESS;
+        } else if (!deviceReady && box == ConnectionStatus.STATE_ERROR) {
+            prompt = Ui.BOX_ERROR;
+            dotColor = Ui.BAR_ERROR;
+        } else if (deviceReady && phone == ConnectionStatus.STATE_ERROR) {
             prompt = "手机连接失败";
-            dotColor = CONNECTION_BAR_ERROR;
+            dotColor = Ui.BAR_ERROR;
         } else if (phonePlugged || bluetoothLinked || wifiLinked
-                || (deviceReady && phone == Ui.STATE_WAIT)) {
+                || (deviceReady && phone == ConnectionStatus.STATE_WAIT)) {
             String connectingName = current == null ? "" : current.connectingPhoneName();
             prompt = connectingName.isEmpty() ? "正在连接手机" : "正在连接 " + connectingName;
-            dotColor = CONNECTION_BAR_CONNECTING;
+            dotColor = Ui.BAR_HIGHLIGHT;
             connecting = true;
         } else if (deviceReady) {
             prompt = "等待手机连接";
-        } else if (box == Ui.STATE_WAIT) {
-            prompt = "正在连接设备";
-            dotColor = CONNECTION_BAR_WARNING;
+        } else if (box == ConnectionStatus.STATE_WAIT) {
+            prompt = Ui.BOX_WAIT;
+            dotColor = Ui.BAR_WARNING;
             connecting = true;
         } else {
-            prompt = "设备未连接";
+            prompt = Ui.BOX_IDLE;
         }
-        stagePicture.setBoxConnected(boxConnected);
+        onConnectionChanged(boxConnected, bluetoothLinked, wifiLinked);
         stagePicture.setStatusText(prompt);
         boolean actionable = phonePlugged || boxConnected;
         stagePicture.setContentDescription(phonePlugged ? "返回 CarPlay 投屏"
@@ -808,18 +668,13 @@ public final class MainActivity extends Activity {
         lamp.setColor(dotColor);
         lamp.setStroke(dp(3), android.graphics.Color.rgb(android.graphics.Color.red(dotColor) / 3,
                 android.graphics.Color.green(dotColor) / 3, android.graphics.Color.blue(dotColor) / 3));
-        if (screens != null) screens.updateConnectionStatus(bluetoothLinked, wifiLinked);
         if (connectionService != null) connectionService.updateMediaSession();
     }
 
     void showConnectionDetails() {
-        ConnectionService service = connectionService;
-        StringBuilder message = new StringBuilder()
-                .append("盒子：").append(connectionStateLabel(connectionStatus.getState()))
-                .append('\n').append(connectionStatus.getText())
-                .append("\n\n手机：").append(connectionStateLabel(phoneStatus.getState()))
-                .append('\n').append(phoneStatus.getText());
-        if (service != null) message.append("\n\n").append(service.usbDiagnostics());
+        String message = connectionDetail("盒子：", connectionStatus)
+                + "\n\n" + connectionDetail("手机：", phoneStatus)
+                + "\n\n" + connectionDiagnostics();
         new AlertDialog.Builder(this)
                 .setTitle("连接详情")
                 .setMessage(message)
@@ -827,7 +682,14 @@ public final class MainActivity extends Activity {
                 .show();
     }
 
-    /** 供「高级功能 → USB 权限状态」直接显示，连接服务尚未就绪时给出说明。 */
+    private static String connectionDetail(String prefix, ConnectionStatus.StatusText status) {
+        String state = connectionStateLabel(status.getState());
+        String detail = status.getText().toString().trim();
+        if (detail.startsWith(prefix)) detail = detail.substring(prefix.length()).trim();
+        return prefix + state + (detail.isEmpty() || detail.equals(state) ? "" : "\n" + detail);
+    }
+
+    /** 「连接详情」和「高级功能」共用的 USB 诊断。 */
     String connectionDiagnostics() {
         ConnectionService service = connectionService;
         return service == null ? "连接服务未就绪，请返回首页稍候" : service.usbDiagnostics();
@@ -835,11 +697,11 @@ public final class MainActivity extends Activity {
 
     private static String connectionStateLabel(int state) {
         switch (state) {
-            case Ui.STATE_OK:
+            case ConnectionStatus.STATE_OK:
                 return "已连接";
-            case Ui.STATE_WAIT:
+            case ConnectionStatus.STATE_WAIT:
                 return "连接中";
-            case Ui.STATE_ERROR:
+            case ConnectionStatus.STATE_ERROR:
                 return "连接失败";
             default:
                 return "未连接";
@@ -877,53 +739,8 @@ public final class MainActivity extends Activity {
                 }).show();
     }
 
-    void updateConnectionStatusViews() {
-        screens.updateConnectionStatus(bluetoothLinked, wifiLinked);
-    }
-
-    private int themeMode() {
-        return getPreferences(MODE_PRIVATE).getInt("theme_mode", 2);
-    }
-
-    private boolean isDarkTheme() {
-        int mode = themeMode();
-        if (mode == 1) {
-            return false;
-        }
-        if (mode == 2) {
-            return true;
-        }
-        return (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
-                == Configuration.UI_MODE_NIGHT_YES;
-    }
-
-    private void applyTheme() {
-        boolean dark = isDarkTheme();
-        Ui.applyTheme(dark);
-        int themeId = getResources().getIdentifier(dark ? "AppThemeDark" : "AppTheme", "style", getPackageName());
-        if (themeId != 0) {
-            setTheme(themeId);
-        }
-        getWindow().setBackgroundDrawable(Ui.pageBackground());
-        if (Build.VERSION.SDK_INT >= 21) {
-            getWindow().setStatusBarColor(Ui.BG_TOP);
-            getWindow().setNavigationBarColor(Ui.BG_BOTTOM);
-        }
-        if (Build.VERSION.SDK_INT < 23) return;
-        View decor = getWindow().getDecorView();
-        int flags = decor.getSystemUiVisibility();
-        decor.setSystemUiVisibility(dark
-                ? flags & ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
-                : flags | View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
-    }
-
-    void refreshTheme() {
-        applyTheme();
-        if (settingsVisible) showSettingsPageOf(settingsPage);
-    }
-
     void refreshUiLayout() {
-        applyTheme();
+        configureWindow();
         buildScreen();
         if (settingsVisible) {
             showSettingsPageOf(settingsPage);
@@ -936,8 +753,8 @@ public final class MainActivity extends Activity {
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
         videoDisplayUpdate.schedule();
-        if (projectionMode) {
-            themeRefreshPending = true;
+        if (isProjectionVisible()) {
+            layoutRefreshPending = true;
             if (activityVisible && !hostPageRequested && protocolSession != null) {
                 protocolSession.requestKeyFrame();
             }
@@ -947,10 +764,13 @@ public final class MainActivity extends Activity {
     }
 
     void showMain() {
-        screens.cancelSteeringLearning();
+        screens.releasePageViews();
         settingsVisible = false;
-        setContentView(rootPage);
-        fadeIn(rootPage);
+        if (projectionMode && phonePlugged && !hostPageRequested) {
+            resumeProjection(true);
+        }
+        // SurfaceView 在独立图层中，不能对承载它的整个页面做透明度动画。
+        if (rootPage.getParent() == null) setContentView(rootPage);
     }
 
     private void onCarPlayTapped() {
@@ -961,15 +781,27 @@ public final class MainActivity extends Activity {
         BoxProtocolSession current = protocolSession;
         if (current == null || !current.isProtocolReady()) return;
         BoxProtocolSession.PairedDevice target = current.manualReconnectTarget();
-        String message;
         if (target == null) {
-            message = "暂时无法确定要回连的手机";
-        } else if (current.connectPairedPhone(target.getMac())) {
-            message = "已请求连接 " + target;
+            Toast.makeText(this, "请在「" + Ui.BOX_SETTINGS + "」中指定回连手机", Toast.LENGTH_SHORT).show();
         } else {
-            message = "设备状态已变化";
+            requestPhoneReconnect(current, target);
         }
-        Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+    }
+
+    private void requestPhoneReconnect(BoxProtocolSession current, BoxProtocolSession.PairedDevice target) {
+        if (pendingReconnect == current) return;
+        pendingReconnect = current;
+        // USB 写入可能等待数秒，主页和设置页都不能阻塞界面。
+        AsyncTask.execute(() -> {
+            boolean sent = current.connectPairedPhone(target.getMac());
+            uiHandler.post(() -> {
+                if (pendingReconnect != current) return;
+                pendingReconnect = null;
+                if (isFinishing() || isDestroyed() || current != protocolSession || phonePlugged) return;
+                Toast.makeText(this, sent ? "已请求连接 " + target : "回连失败，请检查盒子连接和配对状态",
+                        Toast.LENGTH_SHORT).show();
+            });
+        });
     }
 
     private void resumeProjection(boolean requestKeyFrame) {
@@ -978,7 +810,6 @@ public final class MainActivity extends Activity {
         videoStarted = false;
         videoError = null;
         setProjectionMode(true);
-        videoRenderer.setVisibility(View.VISIBLE);
         waitingForProjectionFrame = true;
         startProjectionFrameTimeout();
         updateStage();
@@ -1016,7 +847,7 @@ public final class MainActivity extends Activity {
      * <p>若解析不到独立桌面（或解析结果就是自己，例如某些定制系统把 PlayAuto 设成了
      * HOME），退化为最小化，至少不会把用户留在原地什么都不发生。
      */
-    private boolean goToCarHome() {
+    boolean goToCarHome() {
         android.content.Intent home = new android.content.Intent(android.content.Intent.ACTION_MAIN)
                 .addCategory(android.content.Intent.CATEGORY_HOME)
                 .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -1040,150 +871,8 @@ public final class MainActivity extends Activity {
         showSettingsPageOf(PAGE_SETTINGS);
     }
 
-    void showHomeImages() {
-        showSettingsPageOf(PAGE_HOME_IMAGES);
-    }
-
-    void showHomeImageOptions(HomeImageStore.Slot slot) {
-        if (homeImageChangeInProgress) {
-            Toast.makeText(this, "正在处理主页图片", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        AlertDialog.Builder options = new AlertDialog.Builder(this)
-                .setTitle(slot.label + "的主页图片")
-                .setPositiveButton("选择图片", (dialog, which) -> chooseHomeImage(slot))
-                .setNegativeButton("取消", null);
-        if (HomeImageStore.hasCustom(this, slot)) {
-            options.setNeutralButton("恢复默认", (dialog, which) -> changeHomeImage(slot, null));
-        }
-        options.show();
-    }
-
-    private void chooseHomeImage(HomeImageStore.Slot slot) {
-        int request = slot == HomeImageStore.Slot.CONNECTED
-                ? REQUEST_HOME_IMAGE_CONNECTED : REQUEST_HOME_IMAGE_DISCONNECTED;
-        Intent picker = new Intent(Intent.ACTION_GET_CONTENT)
-                .addCategory(Intent.CATEGORY_OPENABLE)
-                .setType("image/*")
-                .setPackage(ROOT_EXPLORER_PACKAGE);
-        try {
-            startActivityForResult(picker, request);
-            return;
-        } catch (ActivityNotFoundException unavailable) {
-            picker.setPackage(null);
-            picker.setAction(Intent.ACTION_OPEN_DOCUMENT);
-        }
-        try {
-            startActivityForResult(picker, request);
-        } catch (ActivityNotFoundException unavailable) {
-            picker.setAction(Intent.ACTION_GET_CONTENT);
-            try {
-                startActivityForResult(picker, request);
-            } catch (ActivityNotFoundException noPicker) {
-                Toast.makeText(this, "车机没有可用的图片选择器", Toast.LENGTH_LONG).show();
-            }
-        }
-    }
-
-    private void prepareHomeImageCrop(HomeImageStore.Slot slot, Uri uri) {
-        homeImageChangeInProgress = true;
-        Context context = getApplicationContext();
-        HomeImageStore.IO.execute(() -> {
-            try {
-                Bitmap image = HomeImageStore.readSelection(context, uri);
-                runOnUiThread(() -> {
-                    homeImageChangeInProgress = false;
-                    if (isFinishing() || isDestroyed()) return;
-                    showHomeImageCrop(slot, image);
-                });
-            } catch (IOException | RuntimeException exception) {
-                reportHomeImageError(slot, exception);
-            }
-        });
-    }
-
-    private void showHomeImageCrop(HomeImageStore.Slot slot, Bitmap image) {
-        LinearLayout content = new LinearLayout(this);
-        content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(20), dp(8), dp(20), dp(8));
-        HomeImageCropView preview = new HomeImageCropView(this, image);
-        content.addView(preview, new LinearLayout.LayoutParams(-1, -2));
-
-        LinearLayout zoomRow = new LinearLayout(this);
-        zoomRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        zoomRow.addView(Ui.text(this, "缩放", 14, Ui.TEXT, false));
-        SeekBar zoom = new SeekBar(this);
-        zoom.setContentDescription("裁切缩放");
-        zoom.setMax(200);
-        zoom.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                preview.setZoom(1f + progress / 100f);
-            }
-            @Override public void onStartTrackingTouch(SeekBar seekBar) { }
-            @Override public void onStopTrackingTouch(SeekBar seekBar) { }
-        });
-        LinearLayout.LayoutParams slider = new LinearLayout.LayoutParams(0, dp(48), 1);
-        slider.leftMargin = dp(12);
-        zoomRow.addView(zoom, slider);
-        content.addView(zoomRow, new LinearLayout.LayoutParams(-1, -2));
-        new AlertDialog.Builder(this)
-                .setTitle("裁切主页图片（1920 × 720）")
-                .setView(content)
-                .setNegativeButton("取消", null)
-                .setPositiveButton("保存裁切", (dialog, which) -> changeHomeImage(slot, preview.renderCrop()))
-                .show();
-    }
-
-    private void changeHomeImage(HomeImageStore.Slot slot, Bitmap image) {
-        homeImageChangeInProgress = true;
-        Context context = getApplicationContext();
-        HomeImageStore.IO.execute(() -> {
-            String message;
-            try {
-                if (image == null) {
-                    HomeImageStore.reset(context, slot);
-                    message = "已恢复默认主页图片";
-                } else {
-                    HomeImageStore.save(context, slot, image);
-                    message = "主页图片已保存";
-                }
-            } catch (IOException | RuntimeException exception) {
-                reportHomeImageError(slot, exception);
-                return;
-            }
-            finishHomeImageChange(slot, image, message, true);
-        });
-    }
-
-    private void reportHomeImageError(HomeImageStore.Slot slot, Exception exception) {
-        Log.w("AutoPlay", "Unable to change home image", exception);
-        String message = exception instanceof IOException ? exception.getMessage() : null;
-        finishHomeImageChange(slot, null, message == null ? "无法更换主页图片" : message, false);
-    }
-
-    private void finishHomeImageChange(HomeImageStore.Slot slot, Bitmap image, String message,
-            boolean success) {
-        runOnUiThread(() -> {
-            homeImageChangeInProgress = false;
-            if (isFinishing() || isDestroyed()) return;
-            if (success) {
-                stagePicture.replaceImage(slot, image);
-                if (settingsVisible && settingsPage == PAGE_HOME_IMAGES) showHomeImages();
-            }
-            Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
-        });
-    }
-
     void showMore() {
         showSettingsPageOf(PAGE_MORE);
-    }
-
-    void showAbout() {
-        showSettingsPageOf(PAGE_ABOUT);
-    }
-
-    void showAboutBox() {
-        showSettingsPageOf(PAGE_ABOUT_BOX);
     }
 
     void showAdvanced() {
@@ -1303,6 +992,12 @@ public final class MainActivity extends Activity {
     void showSteeringLearning() {
         showSettingsPageOf(PAGE_STEERING);
     }
+
+    private boolean steeringTabVisible() {
+        return activityVisible && settingsVisible && !firmwarePageVisible
+                && !appUpdatePageVisible && isSteeringPage();
+    }
+
     void showNavigationTest() {
         showSettingsPageOf(PAGE_NAVIGATION);
     }
@@ -1680,45 +1375,33 @@ public final class MainActivity extends Activity {
         Toast.makeText(this, "已复制到剪贴板", Toast.LENGTH_SHORT).show();
     }
 
-    void showEnvironmentCheck() {
+    void requestEnvironmentMicrophone() {
         if (Build.VERSION.SDK_INT >= 23 && !AndroidCompat.hasMicrophone(this)) {
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQUEST_ENV_MICROPHONE);
         }
-        showSettingsPageOf(PAGE_ENVIRONMENT);
     }
 
-    private void fadeIn(View view) {
+    private void showOverlayPage(View view) {
+        if (projectionMode) {
+            cancelProjectionFrameWait();
+            applyProjectionLayout();
+        }
+        setContentView(view);
         view.animate().cancel();
+        if (projectionMode) {
+            view.setAlpha(1f);
+            return;
+        }
         view.setAlpha(0f);
         view.animate().alpha(1f).setDuration(160).start();
     }
 
-    private void showSettingsPageOf(int page) {
+    void showSettingsPageOf(int page) {
         if (page == PAGE_ADVANCED && !advancedUnlocked) page = PAGE_MORE;
         settingsVisible = true;
-        settingsPage = page;
-        View view;
-        if (page == PAGE_MORE) {
-            view = screens.morePage();
-        } else if (page == PAGE_ADVANCED) {
-            view = screens.advancedPage();
-        } else if (page == PAGE_ENVIRONMENT) {
-            view = screens.environmentPage();
-        } else if (page == PAGE_NAVIGATION) {
-            view = screens.navigationTestPage();
-        } else if (page == PAGE_STEERING) {
-            view = screens.steeringPage();
-        } else if (page == PAGE_ABOUT) {
-            view = screens.aboutPage();
-        } else if (page == PAGE_ABOUT_BOX) {
-            view = screens.aboutBoxPage();
-        } else if (page == PAGE_HOME_IMAGES) {
-            view = screens.homeImagesPage();
-        } else {
-            view = screens.settingsPage();
-        }
-        setContentView(view);
-        fadeIn(view);
+        settingsPage = backStackPage(page);
+        View view = createSettingsPage(page);
+        showOverlayPage(view);
     }
 
     interface BooleanListener {
@@ -1806,11 +1489,12 @@ public final class MainActivity extends Activity {
 
                     @Override
                     public void onNoUpdate() {
-                        Toast.makeText(MainActivity.this, "已是最新版本", Toast.LENGTH_SHORT).show();
+                        Toast.makeText(CarPlayActivity.this, "已是最新版本", Toast.LENGTH_SHORT).show();
                     }
 
                     @Override
                     public void onError(String message) {
+                        if (isFinishing() || isDestroyed()) return;
                         Log.w("MainActivity", "Release 接口不可用，改用版本清单：" + message);
                         checkUpdateManifest(variant);
                     }
@@ -1827,17 +1511,18 @@ public final class MainActivity extends Activity {
 
                     @Override
                     public void onNoUpdate() {
-                        Toast.makeText(MainActivity.this, "已是最新版本", Toast.LENGTH_SHORT).show();
+                        Toast.makeText(CarPlayActivity.this, "已是最新版本", Toast.LENGTH_SHORT).show();
                     }
 
                     @Override
                     public void onError(String message) {
-                        Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show();
+                        Toast.makeText(CarPlayActivity.this, message, Toast.LENGTH_LONG).show();
                     }
                 });
     }
 
     private void showUpdateDialog(UpdateChecker.UpdateInfo info) {
+        if (isFinishing() || isDestroyed()) return;
         String message = "发现新版本 " + info.version
                 + "\n\n更新内容：\n" + UpdateChecker.formatNotes(info.notes);
         new AlertDialog.Builder(this)
@@ -1890,7 +1575,7 @@ public final class MainActivity extends Activity {
                     @Override
                     public void onResult(BoxFirmwareChecker.Info info, String token) {
                         if (info == null) {
-                            Toast.makeText(MainActivity.this,
+                            Toast.makeText(CarPlayActivity.this,
                                     "盒子固件已是最新版本（" + boxVersion + "）",
                                     Toast.LENGTH_LONG).show();
                             return;
@@ -1900,12 +1585,13 @@ public final class MainActivity extends Activity {
 
                     @Override
                     public void onError(String message) {
-                        Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show();
+                        Toast.makeText(CarPlayActivity.this, message, Toast.LENGTH_LONG).show();
                     }
                 });
     }
 
     private void showBoxFirmwareDialog(BoxFirmwareChecker.Info info, String token) {
+        if (isFinishing() || isDestroyed()) return;
         StringBuilder message = new StringBuilder();
         message.append("当前版本：").append(boxFirmwareVersion()).append('\n');
         message.append("最新版本：").append(info.version).append('\n');
@@ -1934,6 +1620,11 @@ public final class MainActivity extends Activity {
     }
 
     private void downloadBoxFirmware(BoxFirmwareChecker.Info info, String token) {
+        BoxProtocolSession target = protocolSession;
+        if (target == null || !target.isProtocolReady()) {
+            Toast.makeText(this, "设备已断开，请重新检查固件", Toast.LENGTH_LONG).show();
+            return;
+        }
         ProgressBar progressBar = new ProgressBar(this, null,
                 android.R.attr.progressBarStyleHorizontal);
         progressBar.setMax(100);
@@ -1958,7 +1649,7 @@ public final class MainActivity extends Activity {
                 getCacheDir(), new BoxFirmwareChecker.DownloadCallback() {
                     @Override
                     public void onProgress(long downloaded, long total) {
-                        if (!dialog.isShowing()) return;
+                        if (isFinishing() || isDestroyed() || !dialog.isShowing()) return;
                         if (total > 0) {
                             progressBar.setProgress((int) (downloaded * 100 / total));
                         }
@@ -1969,14 +1660,21 @@ public final class MainActivity extends Activity {
 
                     @Override
                     public void onSuccess(File file) {
-                        if (dialog.isShowing()) dialog.dismiss();
+                        if (isFinishing() || isDestroyed() || !dialog.isShowing()) return;
+                        dialog.dismiss();
+                        if (target != protocolSession || !target.isProtocolReady()) {
+                            Toast.makeText(CarPlayActivity.this, "设备连接已变化，请重新检查固件",
+                                    Toast.LENGTH_LONG).show();
+                            return;
+                        }
                         applyBoxFirmware(file);
                     }
 
                     @Override
                     public void onError(String message) {
-                        if (dialog.isShowing()) dialog.dismiss();
-                        Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show();
+                        if (isFinishing() || isDestroyed() || !dialog.isShowing()) return;
+                        dialog.dismiss();
+                        Toast.makeText(CarPlayActivity.this, message, Toast.LENGTH_LONG).show();
                     }
                 });
     }
@@ -2042,8 +1740,7 @@ public final class MainActivity extends Activity {
             firmwarePage.setOnExit(this::exitFirmwarePage);
         }
         View page = firmwarePage.root();
-        setContentView(page);
-        fadeIn(page);
+        showOverlayPage(page);
         updateFirmwarePageUi();
     }
 
@@ -2207,8 +1904,7 @@ public final class MainActivity extends Activity {
             appUpdatePage.setOnExit(this::exitAppUpdatePage);
         }
         View page = appUpdatePage.root();
-        setContentView(page);
-        fadeIn(page);
+        showOverlayPage(page);
         updateAppUpdatePageUi();
     }
 
@@ -2357,11 +2053,13 @@ public final class MainActivity extends Activity {
 
             @Override
             protected void onProgressUpdate(Integer... values) {
+                if (isFinishing() || isDestroyed()) return;
                 setAppUpdateProgress(values[0]);
             }
 
             @Override
             protected void onPostExecute(Object result) {
+                if (isFinishing() || isDestroyed()) return;
                 if (result instanceof File) {
                     appUpdatePhase = APP_UPDATE_READY;
                     updateAppUpdatePageUi();
@@ -2400,12 +2098,6 @@ public final class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if ((requestCode == REQUEST_HOME_IMAGE_DISCONNECTED || requestCode == REQUEST_HOME_IMAGE_CONNECTED)
-                && resultCode == RESULT_OK && data != null && data.getData() != null) {
-            HomeImageStore.Slot slot = requestCode == REQUEST_HOME_IMAGE_CONNECTED
-                    ? HomeImageStore.Slot.CONNECTED : HomeImageStore.Slot.DISCONNECTED;
-            prepareHomeImageCrop(slot, data.getData());
-        }
         if (requestCode == REQUEST_EXPORT_NAVIGATION_LOG && resultCode == RESULT_OK
                 && data != null && data.getData() != null) {
             copyNavigationLog(data.getData());
@@ -2420,10 +2112,6 @@ public final class MainActivity extends Activity {
 
     String boxVersion() {
         return boxVersion;
-    }
-
-    Bitmap carLogoBitmap() {
-        return loadCarLogoBitmap(selectedCarLogo);
     }
 
     private void refreshConnectionSettings() {
@@ -2449,30 +2137,10 @@ public final class MainActivity extends Activity {
         showSettings();
     }
 
-    void onSteeringProtocolChanged() {
-        screens.cancelSteeringLearning();
-        vendorKeys.reset();
-        screens.clearSteeringLog();
-        showSteeringLearning();
-    }
-
     void onRenderChanged() {
         Toast.makeText(this, getPreferences(MODE_PRIVATE).getInt("decoder_mode", 0) == 3
                         ? "系统解码渲染设置已保存；原版 OpenH264 固定使用 OpenGL ES 2.0"
                         : "已切换渲染方式，等待下一关键帧", Toast.LENGTH_LONG).show();
-    }
-
-    void showRebootAfterUpgradeHelp() {
-        new AlertDialog.Builder(this)
-                .setTitle("升级成功后重启盒子")
-                .setMessage("固件升级成功（盒子回报状态 2 或 6）后，PlayAuto 会在约 1.5 秒后"
-                        + "向盒子下发重启指令（CMD 206），让新固件立即生效。"
-                        + "\n\n部分盒子固件升级完会自行重启。此时指令可能因为 USB 已断开"
-                        + "而写入失败，属正常现象，不会提示错误。"
-                        + "\n\n重启期间投屏会中断，盒子重新枚举后自动恢复连接。"
-                        + "如果升级后出现异常，可在下方「立即重启盒子」手动重试。")
-                .setPositiveButton("知道了", null)
-                .show();
     }
 
     void onRebootBoxTapped() {
@@ -2513,7 +2181,7 @@ public final class MainActivity extends Activity {
                         + "\n\n断开后 "
                         + (BoxProtocolSession.MANUAL_DISCONNECT_COOLDOWN_MS / 1000)
                         + " 秒内不会自动回连，避免刚断开又被连上。"
-                        + "等待期结束后，盒子会自动尝试回连。")
+                        + "也可以通过「指定回连手机」立即连接。")
                 .setPositiveButton("断开", (dialog, which) -> {
                     boolean sent = service.manualDisconnectPhone();
                     Toast.makeText(this, sent
@@ -2525,23 +2193,30 @@ public final class MainActivity extends Activity {
                 .show();
     }
 
-    /**
-     * 删除盒子里的一台已配对手机（{@code CMD_BLUETOOTH_PAIR_LIST} 18 回写）。
-     *
-     * <p>盒子以主机下发的列表为准，因此删除等价于「把去掉这一台之后的新列表写回盒子」。
-     */
-    void showPairedDeviceRemoval() {
+    void showAutoConnectDevicePicker() {
+        if (phonePlugged) {
+            Toast.makeText(this, "请先断开当前连接的手机", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        showPairedDevicePicker("指定回连手机", this::requestPhoneReconnect);
+    }
+
+    private interface PairedDeviceSelection {
+        void onSelected(BoxProtocolSession session, BoxProtocolSession.PairedDevice device);
+    }
+
+    private void showPairedDevicePicker(String title, PairedDeviceSelection selection) {
         ConnectionService service = connectionService;
-        if (service == null) {
+        BoxProtocolSession current = protocolSession;
+        if (service == null || current == null || !current.isProtocolReady()) {
             Toast.makeText(this, "请先连接盒子", Toast.LENGTH_SHORT).show();
             return;
         }
         java.util.List<BoxProtocolSession.PairedDevice> devices = service.pairedDevices();
         if (devices.isEmpty()) {
             new AlertDialog.Builder(this)
-                    .setTitle("删除已配对手机")
-                    .setMessage("盒子还没有上报已配对手机列表。请确认手机上已完成过一次"
-                            + "与盒子蓝牙的配对，然后重新插拔盒子。")
+                    .setTitle(title)
+                    .setMessage("暂时没有已配对手机。请先完成蓝牙配对，或等盒子上报列表后重试。")
                     .setPositiveButton("知道了", null)
                     .show();
             return;
@@ -2551,31 +2226,40 @@ public final class MainActivity extends Activity {
             labels[index] = devices.get(index).toString();
         }
         new AlertDialog.Builder(this)
-                .setTitle("删除已配对手机")
+                .setTitle(title)
                 .setItems(labels, (dialog, which) -> {
-                    BoxProtocolSession.PairedDevice device = devices.get(which);
-                    new AlertDialog.Builder(this)
-                            .setTitle("删除配对")
-                            .setMessage("将从盒子的已配对列表中删除：\n" + device
-                                    + "\n\n删除后盒子不会再自动回连这台手机，"
-                                    + "需要时可在手机上重新配对。")
-                            .setPositiveButton("删除", (confirm, ignored) -> {
-                                boolean sent = service.removePairedDevice(device.getMac());
-                                Toast.makeText(this, sent
-                                        ? "已从盒子删除 " + device
-                                        : "删除失败，请检查盒子连接",
-                                        Toast.LENGTH_LONG).show();
-                            })
-                            .setNegativeButton("取消", null)
-                            .show();
+                    if (service != connectionService || current != service.getSession() || !current.isProtocolReady()) {
+                        Toast.makeText(this, "盒子连接已变化，请重新选择", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    selection.onSelected(current, devices.get(which));
                 })
                 .setNegativeButton("取消", null)
                 .show();
     }
 
+    void showPairedDeviceRemoval() {
+        showPairedDevicePicker("删除已配对手机", (current, device) ->
+                new AlertDialog.Builder(this)
+                        .setTitle("删除配对")
+                        .setMessage("将从盒子的已配对列表中删除：\n" + device
+                                + "\n\n删除后盒子不会再自动回连这台手机，"
+                                + "需要时可在手机上重新配对。")
+                        .setPositiveButton("删除", (confirm, ignored) -> {
+                            boolean sent = connectionService != null && current == connectionService.getSession()
+                                    && connectionService.removePairedDevice(device.getMac());
+                            Toast.makeText(this, sent
+                                    ? "已从盒子删除 " + device
+                                    : "删除失败，请检查盒子连接",
+                                    Toast.LENGTH_LONG).show();
+                        })
+                        .setNegativeButton("取消", null)
+                        .show());
+    }
+
     void onNavigationBarChanged() {
         boolean hidden = getPreferences(MODE_PRIVATE).getBoolean("hide_navigation", false)
-                || projectionMode && isFullscreenApp();
+                || isProjectionVisible() && isFullscreenApp();
         View decor = getWindow().getDecorView();
         int mask = View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
         int flags = decor.getSystemUiVisibility();
@@ -2627,14 +2311,14 @@ public final class MainActivity extends Activity {
                 : connectionService.mediaCommand(event.getKeyCode());
         int longCommand = connectionService == null ? -1
                 : connectionService.mediaCommand(event.getKeyCode(), true);
-        if (settingsVisible && settingsPage == PAGE_STEERING) {
+        boolean steeringVisible = steeringTabVisible();
+        if (steeringVisible) {
             screens.recordSteeringKey(event, command);
         }
-        if (settingsVisible && settingsPage == PAGE_STEERING || command >= 0) {
+        if (steeringVisible || command >= 0) {
             SettingsScreens.logSteeringKey("activity", event, command);
         }
-        if (settingsVisible && settingsPage == PAGE_STEERING
-                && screens.handleSteeringKey(event)) {
+        if (steeringVisible && screens.handleSteeringKey(event)) {
             return true;
         }
         if ((command >= 0 || longCommand >= 0) && phonePlugged && protocolSession != null) {
@@ -2698,7 +2382,7 @@ public final class MainActivity extends Activity {
     }
 
     void onFullscreenChanged() {
-        if (projectionMode) {
+        if (isProjectionVisible()) {
             applyImmersive(isFullscreenApp());
             updateRootPadding();
         }
@@ -2718,7 +2402,6 @@ public final class MainActivity extends Activity {
         int[] size = getRequestedVideoSize();
         if (connectionService != null) connectionService.updateVideoSettings(size[0], size[1]);
         onNavigationBarChanged();
-        selectedCarLogo = findCarLogo(CarLogoUpload.DEFAULT_PATH);
         refreshUiLayout();
     }
 
@@ -2734,9 +2417,11 @@ public final class MainActivity extends Activity {
     }
 
     SettingsScreens.CheckResult checkUsb() {
-        for (UsbDevice device : usbManager.getDeviceList().values()) {
+        if (usbManager == null) usbManager = (UsbManager) getSystemService(Context.USB_SERVICE);
+        if (usbManager == null) return new SettingsScreens.CheckResult(false, "USB 服务不可用");
+        for (UsbDevice device : UsbConnection.devices(usbManager).values()) {
             if (isTarget(device)) {
-                return usbManager.hasPermission(device)
+                return UsbConnection.hasPermission(usbManager, device)
                         ? new SettingsScreens.CheckResult(true, "已识别车机盒")
                         : new SettingsScreens.CheckResult(false, "需要 USB 授权");
             }
@@ -2778,152 +2463,6 @@ public final class MainActivity extends Activity {
                 servicePackage, bound, bindError, rawStatus);
         android.util.Log.i("AutoPlayHeadlights", "环境检测 MCU：" + result.text);
         return result;
-    }
-
-    void showCarLogoPicker() {
-        if (carLogoOptions == null || carLogoOptions.isEmpty()) {
-            Toast.makeText(this, "未能读取汽车图标列表", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        new AlertDialog.Builder(this)
-                .setTitle("选择汽车图标")
-                .setAdapter(new CarLogoAdapter(), (dialog, position) -> {
-                    CarLogoOption selected = carLogoOptions.get(position);
-                    selectedCarLogo = selected;
-                    getPreferences(MODE_PRIVATE).edit()
-                            .putString("CarPlayOEMIconPath", selected.path)
-                            .putString("CarPlayOEMIconName", selected.label)
-                            .apply();
-                    updateCarLogoViews();
-                    if (connectionService != null) connectionService.syncCarLogo();
-                })
-                .setNegativeButton("取消", null)
-                .show();
-    }
-
-    private List<CarLogoOption> loadCarLogoOptions() {
-        List<CarLogoOption> options = new ArrayList<>();
-        try {
-            JSONArray logos = new JSONArray(readAssetText("carlogo.json"));
-            for (int index = 0; index < logos.length(); index++) {
-                JSONObject logo = logos.getJSONObject(index);
-                String name = logo.optString("name", "");
-                int brandId = logo.optInt("brandID", 0);
-                String path = logo.optString("path", "");
-                String label = logo.optString("zh-CN", name);
-                if (path.isEmpty() || name.equalsIgnoreCase("addCustomLogo")) {
-                    continue;
-                }
-                options.add(new CarLogoOption(name, label, path, brandId));
-            }
-        } catch (IOException | JSONException exception) {
-            android.util.Log.e("AutoPlay", "Failed to load car logo list", exception);
-        }
-        return options;
-    }
-
-    private String readAssetText(String assetPath) throws IOException {
-        return new String(readAssetBytes(assetPath), StandardCharsets.UTF_8);
-    }
-
-    private byte[] readAssetBytes(String assetPath) throws IOException {
-        try (InputStream input = getAssets().open(assetPath);
-             ByteArrayOutputStream output = new ByteArrayOutputStream()) {
-            byte[] buffer = new byte[4096];
-            int count;
-            while ((count = input.read(buffer)) != -1) {
-                output.write(buffer, 0, count);
-            }
-            return output.toByteArray();
-        }
-    }
-
-    private Bitmap loadCarLogoBitmap(CarLogoOption option) {
-        if (option == null) {
-            return null;
-        }
-        if (option.bitmap == null) {
-            try (InputStream input = getAssets().open(option.path)) {
-                option.bitmap = BitmapFactory.decodeStream(input);
-            } catch (IOException exception) {
-                android.util.Log.e("AutoPlay", "Failed to load car logo " + option.path, exception);
-            }
-        }
-        return option.bitmap;
-    }
-
-    private CarLogoOption findCarLogo(String path) {
-        if (carLogoOptions == null) {
-            return null;
-        }
-        for (CarLogoOption option : carLogoOptions) {
-            if (option.path.equals(path)) {
-                return option;
-            }
-        }
-        return null;
-    }
-
-    private void updateCarLogoViews() {
-        if (screens != null) {
-            screens.refreshCarLogo();
-        }
-        updateStage();
-    }
-
-    private final class CarLogoAdapter extends BaseAdapter {
-        @Override
-        public int getCount() {
-            return carLogoOptions.size();
-        }
-
-        @Override
-        public CarLogoOption getItem(int position) {
-            return carLogoOptions.get(position);
-        }
-
-        @Override
-        public long getItemId(int position) {
-            return position;
-        }
-
-        @Override
-        public View getView(int position, View convertView, ViewGroup parent) {
-            CarLogoOption option = getItem(position);
-            LinearLayout row = new LinearLayout(MainActivity.this);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setGravity(android.view.Gravity.CENTER_VERTICAL);
-            row.setPadding(dp(16), dp(10), dp(16), dp(10));
-
-            ImageView icon = new ImageView(MainActivity.this);
-            icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            icon.setImageBitmap(loadCarLogoBitmap(option));
-            row.addView(icon, new LinearLayout.LayoutParams(dp(48), dp(48)));
-
-            boolean selected = option == selectedCarLogo;
-            TextView name = Ui.text(MainActivity.this, option.label, 16, Ui.TEXT, selected);
-            name.setPadding(dp(16), 0, 0, 0);
-            row.addView(name, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
-            if (selected) {
-                row.addView(Ui.text(MainActivity.this, "✓", 18, Ui.ACCENT, true));
-            }
-            return row;
-        }
-    }
-
-    private static final class CarLogoOption {
-        final String name;
-        final String label;
-        final String path;
-        final int brandId;
-        Bitmap bitmap;
-
-        CarLogoOption(String name, String label, String path, int brandId) {
-            this.name = name;
-            this.label = label;
-            this.path = path;
-            this.brandId = brandId;
-        }
     }
 
     private int[] getRequestedVideoSize() {
@@ -2981,28 +2520,50 @@ public final class MainActivity extends Activity {
     }
 
     private void setProjectionMode(boolean enabled) {
-        if (rootPage == null || videoRenderer == null || projectionMode == enabled) {
-            return;
-        }
+        if (!enabled && !projectionMode) return;
         projectionMode = enabled;
-        for (int index = 0; index < rootPage.getChildCount(); index++) {
-            View child = rootPage.getChildAt(index);
-            boolean isVideo = child == videoRenderer;
-            child.setVisibility(isVideo == enabled ? View.VISIBLE : View.GONE);
-        }
-        applyImmersive(enabled && isFullscreenApp());
-        updateRootPadding();
-        if (!enabled && themeRefreshPending) {
-            themeRefreshPending = false;
+        applyProjectionLayout();
+        if (!enabled && layoutRefreshPending) {
+            layoutRefreshPending = false;
             refreshUiLayout();
         }
+    }
+
+    private boolean isProjectionVisible() {
+        return projectionMode && !settingsVisible && !firmwarePageVisible && !appUpdatePageVisible;
+    }
+
+    private void applyProjectionLayout() {
+        boolean projecting = isProjectionVisible();
+        boolean showVideo = projecting && !hostPageRequested;
+        // 旧车机的 SurfaceView 有独立窗口。先移除视频层，再恢复原车壁纸。
+        if (videoRenderer.getParent() instanceof ViewGroup
+                && (!showVideo || videoRenderer.getParent() != rootPage)) {
+            ((ViewGroup) videoRenderer.getParent()).removeView(videoRenderer);
+            videoRenderer.discardPendingFrames();
+        }
+        boolean wallpaperVisible = Ui.USE_WALLPAPER && !projecting;
+        int background = wallpaperVisible ? android.graphics.Color.TRANSPARENT : android.graphics.Color.BLACK;
+        // SurfaceView 首帧之前会在窗口上留透明区域，单设 View 黑底仍会露出壁纸。
+        int wallpaper = WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER;
+        if (wallpaperVisible) getWindow().addFlags(wallpaper);
+        else getWindow().clearFlags(wallpaper);
+        getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(background));
+        rootPage.setBackgroundColor(background);
+        homeStage.setVisibility(projecting ? View.GONE : View.VISIBLE);
+        if (showVideo && videoRenderer.getParent() == null) {
+            rootPage.addView(videoRenderer, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
+        }
+        applyImmersive(projecting && isFullscreenApp());
+        updateRootPadding();
     }
 
     private boolean isTarget(UsbDevice device) {
         return ConnectionService.isTarget(device);
     }
 
-    private int dp(int value) {
+    int dp(int value) {
         return Math.round(value * getResources().getDisplayMetrics().density);
     }
 }

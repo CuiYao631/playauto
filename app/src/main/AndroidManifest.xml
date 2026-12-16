@@ -23,19 +23,24 @@
 
     <queries>
         <package android:name="com.speedsoftware.rootexplorer" />
+        <package android:name="com.incall.apps.usercenter" />
         <package android:name="com.car.cs75_voice" />
         <package android:name="com.iflytek.cutefly.speechclient" />
     </queries>
 
     <application
         android:allowBackup="false"
-        android:icon="@mipmap/playauto_launcher"
-        android:roundIcon="@mipmap/playauto_launcher"
+        android:icon="@mipmap/${launcherIcon}"
+        android:roundIcon="@mipmap/${launcherIcon}"
         android:networkSecurityConfig="@xml/navigation_network_security"
         android:label="Apple CarPlay"
         android:theme="@style/AppThemeDark">
-        <meta-data android:name="cn.autoplay.replacement.update_variant" android:value="standard" />
+        <meta-data android:name="cn.autoplay.replacement.update_variant" android:value="${updateVariant}" />
+        <!-- connectedDevice uses the per-device USB grant checked by
+             ConnectionService.connectAttached(). Lint only checks manifest grants.
+             https://developer.android.com/develop/background-work/services/fgs/service-types#connected-device -->
         <service
+            tools:ignore="ForegroundServicePermission"
             android:name=".ConnectionService"
             android:exported="false"
             android:stopWithTask="false"

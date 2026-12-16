@@ -71,7 +71,7 @@ USB 层不做任何加解密，字节流原样收发。
 | 13 | `CMD_BOX_BLUETOOTH_NAME` | ≤15 B | 盒子蓝牙名 |
 | 14 | `CMD_BOX_WIFI_NAME` | ≤15 B | 盒子 WiFi 名 |
 | 15 | `CMD_MANUAL_DISCONNECT` | 0 | 主机主动断开手机；零负载 → 明文 magic，见 §3.1 |
-| 17 | `CMD_AUTO_CONN_BT_ADDR` | 17 B | 指定自动回连目标 MAC；与 `8/1002` 互补，1002 由盒子自选 |
+| 17 | `CMD_AUTO_CONN_BT_ADDR` | 17 B | 点名一次回连的目标 MAC，自动回连 `8/1002` 由盒子自选 |
 | 18 | `CMD_BLUETOOTH_PAIRED_LIST` | N | 已配对列表，换行分隔 |
 | 20 | `CMD_CAR_MANUFACTURER_INFO` | 8 B | 2 × int32 |
 | 22 | `CMD_CAMERA_INFO` | 4 + N | 首 int 固定 `1`，后接数据（**车机无摄像头，不实现**） |
@@ -317,8 +317,7 @@ USB 层不做任何加解密，字节流原样收发。
 ### 11.1 `8 / 3`（OEM 图标点击）的两种行为
 
 用户在 CarPlay 里点左上角的 OEM（车标）图标时，盒子下发 `cmd 8 / 3`。
-playAuto 收到后做什么由 **设置 → 个性化 → OEM按钮设置** 决定
-（偏好键 `oem_icon_action`）：
+标准版从「设置 → 个性化 → OEM按钮设置」选择行为，偏好键为 `oem_icon_action`。S111 版固定显示长安车标，沿用已保存的按钮行为，新安装时默认回到软件首页。
 
 | 取值 | 行为 | 实现 |
 |---|---|---|
@@ -478,9 +477,9 @@ sequenceDiagram
 | 204 `BOX_SOFTWARE_VERSION` | ✅ |
 | 240 `ENABLE_CRYPT` | ✅ 含 native `stCheck` |
 | **206 `BOX_REBOOT`** | ✅ **本次新增**：升级成功（187=2/6）后自动下发，另可在设置页手动触发 |
-| **17 `AUTO_CONN_BT_ADDR`** | ✅ 设置 → 更多设置 → 盒子配置 →「指定回连手机」；列表来自 cmd 18 |
-| **18 写回** | ✅ 设置 → 更多设置 → 盒子配置 →「删除已配对手机」；回写格式同下发（`MAC+名称\n` + `\0`） |
-| **15 `MANUAL_DISCONNECT`** | ✅ 设置 → 更多设置 → 盒子配置 →「断开当前连接的手机」；零负载明文帧，下发后压制自动回连 60 s |
+| **17 `AUTO_CONN_BT_ADDR`** | ✅ 标准版「关于盒子」或 S111 版「盒子配置」中的「指定回连手机」；列表来自 cmd 18 |
+| **18 写回** | ✅ 标准版「关于盒子」或 S111 版「盒子配置」中的「删除已配对手机」；回写格式同下发（`MAC+名称\n` + `\0`） |
+| **15 `MANUAL_DISCONNECT`** | ✅ 标准版「关于盒子」或 S111 版「盒子配置」中的「断开当前连接的手机」；零负载明文帧，下发后压制自动回连 60 s |
 | 10 `BLUETOOTH_ADDR` | ⛔ **不实现**：来源是私有广播 `AUTO_BOX_CONTROL_CMD_EVT`，常安车机不发送 |
 | 19 / 24 / 43 / 8-1013 | ⛔ **不实现**：HiCar/Carlink 相关，常安车机已确认无此功能 |
 | 22 `CAMERA_INFO` | ⛔ **不实现**：车机无摄像头，且不属于 CarPlay 功能 |

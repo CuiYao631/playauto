@@ -129,9 +129,9 @@ public final class AudioPlayback implements AutoCloseable {
                     track.release();
                     throw new IOException("Android AudioTrack initialization failed");
                 }
+                tracks.put(key, track);
                 setVolume(track, outputGain);
                 track.play();
-                tracks.put(key, track);
                 updateTrackVolumes();
             }
 
@@ -158,17 +158,25 @@ public final class AudioPlayback implements AutoCloseable {
             try {
                 track.pause();
                 track.flush();
-            } catch (IllegalStateException ignored) {
+            } catch (RuntimeException failure) {
+                android.util.Log.w("AutoPlayAudio", "停止音轨失败", failure);
             }
-
-            track.release();
+            try {
+                track.release();
+            } catch (RuntimeException failure) {
+                android.util.Log.w("AutoPlayAudio", "释放音轨失败", failure);
+            }
             updateTrackVolumes();
         }
     }
 
     private static void setVolume(AudioTrack track, float gain) {
-        if (android.os.Build.VERSION.SDK_INT >= 21) track.setVolume(gain);
-        else track.setStereoVolume(gain, gain);
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 21) track.setVolume(gain);
+            else track.setStereoVolume(gain, gain);
+        } catch (RuntimeException failure) {
+            android.util.Log.w("AutoPlayAudio", "音轨暂时无法调整音量", failure);
+        }
     }
 
     @Override

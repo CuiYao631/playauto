@@ -1,17 +1,11 @@
 package cn.autoplay.replacement;
 
 import android.app.AlertDialog;
-import android.content.Intent;
-import android.content.SharedPreferences;
-import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
-import android.media.MediaCodecInfo;
-import android.media.MediaFormat;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.Gravity;
 import android.view.View;
-import android.view.KeyEvent;
 import android.widget.FrameLayout;
 import android.widget.EditText;
 import android.widget.Button;
@@ -23,94 +17,28 @@ import android.widget.SeekBar;
 import android.widget.Switch;
 import android.widget.TextView;
 
-import java.util.Collections;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
 
 /** Settings pages: application settings, more settings and the environment check. */
-final class SettingsScreens {
-    static final class CheckResult {
-        final boolean ok;
-        final String text;
-
-        CheckResult(boolean ok, String text) {
-            this.ok = ok;
-            this.text = text;
-        }
-    }
-
-    private final MainActivity host;
+final class SettingsScreens extends SharedSettings {
+    private Runnable refreshChecks;
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private LinearLayout list;
     private LinearLayout secondColumn;
     private LinearLayout group;
-    private static final String[] STEERING_LABELS = {
-            "上一曲 / 接听", "下一曲 / 挂断", "播放 / 暂停", "Siri", "主页", "返回"
-    };
-    private static final int[] STEERING_COMMANDS = {10001, 10002, 203, 10003, 200, 106};
-    /** 按键日志开关，默认关闭。 */
-    static final String STEERING_LOG_PREFERENCE = "steering_log";
-    private int learningCommand = -1;
-    private int learningKey = KeyEvent.KEYCODE_UNKNOWN;
-    /** 学习时按下按键的时刻，用于区分单击/长按槽位。0 表示未按下。 */
-    private long learningDownTime;
-    /** 学习厂家广播时按下时刻。 */
-    private long learningVendorDownTime;
-    private String learningVendor;
-    private TextView steeringHint;
     private TextView overlayPermissionStatus;
-    private TextView steeringLog;
-    private LinearLayout steeringLogCard;
     private TextView boxBluetoothName;
     private TextView boxWifiName;
     private TextView boxModelValue;
     private TextView boxVersionValue;
-    private final java.util.ArrayDeque<String> steeringLogLines = new java.util.ArrayDeque<>();
-    private final TextView[] steeringBindings = new TextView[STEERING_COMMANDS.length];
     private ImageView carLogoPreview;
     private Widgets.LinkIcon bluetoothStatusIcon;
     private Widgets.LinkIcon wifiStatusIcon;
     private TextView advancedRootStatus;
     private TextView advancedUsbStatus;
 
-    /**
-     * 仪表导航调试用的状态机。
-     *
-     * <p>优先复用 {@link ConnectionService} 里的共享实例：自动桥接和手工调试
-     * 必须看到同一个 {@code active} 状态，否则手工点过 ① 之后自动逻辑会重复发 ①。
-     * 服务未就绪（未连接）时退回本地实例，页面仍可操作。
-     */
-    private ClusterNavi clusterNaviInstance;
-
-    private ClusterNavi clusterNavi() {
-        ClusterNavi shared = host.clusterNavi();
-        if (shared != null) {
-            clusterNaviInstance = shared;
-        } else if (clusterNaviInstance == null) {
-            clusterNaviInstance = new ClusterNavi();
-        }
-        return clusterNaviInstance;
-    }
-    /** 当前选中的仪表图标 ID，默认左转（规范 §6.1，已实车验证）。 */
-    private int clusterNaviIconId = 27;
-    private TextView clusterNaviStatus;
-    private TextView clusterNaviIconValue;
-    private TextView clusterNaviStateLabel;
-    private EditText clusterNaviDistance;
-
     private final java.util.ArrayList<Runnable> voiceStatusRefreshers = new java.util.ArrayList<>();
 
     SettingsScreens(MainActivity host) {
-        this.host = host;
-    }
-
-    private SharedPreferences prefs() {
-        return host.getPreferences(MainActivity.MODE_PRIVATE);
-    }
-
-    private int dp(int value) {
-        return Ui.dp(host, value);
+        super(host);
     }
 
     // ---- pages ----
@@ -170,7 +98,7 @@ final class SettingsScreens {
         section("其他");
         navigationRow("更多设置", host::showMore);
         navigationRow("关于软件", host::showAbout);
-        navigationRow("关于盒子", host::showAboutBox);
+        navigationRow(Ui.BOX_SETTINGS, host::showAboutBox);
 
         return page;
     }
@@ -250,7 +178,7 @@ final class SettingsScreens {
     }
 
     View aboutBoxPage() {
-        LinearLayout page = newPage("关于盒子", null, null, host::showSettings, false, true);
+        LinearLayout page = newPage(Ui.BOX_SETTINGS, null, null, host::showSettings, false, true);
         page.setFocusableInTouchMode(true);
         page.requestFocus();
 
@@ -273,6 +201,7 @@ final class SettingsScreens {
 
         useSecondColumn();
         section("连接管理");
+        navigationRow("指定回连手机", host::showAutoConnectDevicePicker);
         navigationRow("断开当前连接的手机", host::onManualDisconnectTapped);
         navigationRow("删除已配对手机", host::showPairedDeviceRemoval);
 
@@ -302,19 +231,7 @@ final class SettingsScreens {
                 host::onBootAutoStartChanged, host::showBootAutoStartHelp);
 
         useSecondColumn();
-        section("交互与音频");
-        sliderRow("麦克风增益", 30, "mic_gain_db", 0, "dB", host::onMicGainChanged);
-        sliderRow("媒体播放增益", 100, "audio_output_gain", 100, "%", host::onOutputGainChanged);
-        choiceRow("媒体延迟", "media_delay_choice",
-                new String[]{"0 ms", "100 ms", "200 ms", "500 ms", "1000 ms"}, 0, () -> {
-                    int[] delays = {0, 100, 200, 500, 1000};
-                    prefs().edit().putInt("media_delay", delays[prefs().getInt("media_delay_choice", 0)]).apply();
-                    host.onBoxSettingsChanged();
-                });
-        toggleRow("自动播放音乐", ConnectionService.PREF_AUTO_PLAY_MUSIC, true,
-                value -> host.onBoxSettingsChanged());
-        sliderRow("导航/提示音期间媒体音量", 100, "navigation_media_gain", 100, "%",
-                host::onNavigationGainChanged);
+        addAudioSettings();
 
         list = primaryColumn;
         section("调试");
@@ -456,300 +373,6 @@ final class SettingsScreens {
         return page;
     }
 
-    /**
-     * 仪表导航调试区（规范 {@code docs/仪表导航控制说明.md}）。
-     *
-     * <p>旧版只发 {@code NAVIGATION_UPDATES}(②)、从不发 {@code 10001} 摘要(③)，
-     * 按规范 §4.1「只发 ② 不发 ③，仪表不会更新」，等于从未真正可用。这里改为
-     * 完整的 ①→②③→④ 序列，并按 §8 加状态机保护。
-     */
-    private void buildClusterNaviDebugSection() {
-        section("仪表手动测试");
-        TextView warning = Ui.text(host, "仅在车辆停稳时测试。这是向原车仪表投送导航，"
-                + "无需连接盒子。\n"
-                + "顺序必须是 ① 开始 → ②③ 发送 → ④ 结束；只发 ② 不发 ③ 仪表不会更新。\n"
-                + "广播提交不代表仪表已接收，实际效果请观察仪表。", 13, Ui.TEXT_SECONDARY, false);
-        warning.setPadding(dp(8), dp(12), dp(8), dp(12));
-        list.addView(warning);
-
-        clusterNaviStatus = Ui.text(host, "", 13, Ui.TEXT_SECONDARY, false);
-        clusterNaviStatus.setTextIsSelectable(true);
-        clusterNaviStatus.setPadding(dp(8), dp(4), dp(8), dp(4));
-        clusterNaviStateLabel = Ui.text(host, "", 12, Ui.TEXT_SECONDARY, false);
-        clusterNaviStateLabel.setPadding(dp(8), 0, dp(8), dp(8));
-        LinearLayout statusCard = Ui.card(host);
-        statusCard.addView(clusterNaviStatus);
-        statusCard.addView(clusterNaviStateLabel);
-        list.addView(statusCard);
-
-        Button checkComponents = clusterNaviButton("原车组件自检", false,
-                view -> checkClusterComponents());
-        Button startNavigation = clusterNaviButton("① 开始导航", true, view -> {
-            sendClusterMessages(host, clusterNavi().start(), "① 开始导航");
-            refreshClusterNaviStatus();
-        });
-        addClusterNaviButtonRow(checkComponents, startNavigation);
-
-        // 图标选择：47 项较多，用弹窗列表而不是下拉框
-        LinearLayout iconRow = baseRow(true);
-        iconRow.addView(title("② 转向图标"), grow());
-        clusterNaviIconValue = Ui.text(host, "", 13, Ui.ACCENT, false);
-        iconRow.addView(clusterNaviIconValue);
-        iconRow.setOnClickListener(view -> showClusterIconPicker());
-        addRow(iconRow);
-
-        LinearLayout distanceRow = baseRow(false);
-        distanceRow.addView(title("路口距离（米）"), grow());
-        clusterNaviDistance = new EditText(host);
-        clusterNaviDistance.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
-        clusterNaviDistance.setSingleLine(true);
-        clusterNaviDistance.setText("300");
-        clusterNaviDistance.setTextSize(14);
-        clusterNaviDistance.setGravity(Gravity.END);
-        clusterNaviDistance.setWidth(dp(96));
-        clusterNaviDistance.setContentDescription("路口距离（米）");
-        distanceRow.addView(clusterNaviDistance);
-        addRow(distanceRow);
-
-        Button sendTurn = clusterNaviButton("②③ 发送", true,
-                view -> sendClusterTurnAndFlush());
-        sendTurn.setContentDescription("②③ 发送转向和摘要，触发提交");
-        Button endNavigation = clusterNaviButton("④ 结束", false,
-                view -> {
-                    sendClusterMessages(host, clusterNavi().stop(), "④ 结束导航");
-                    refreshClusterNaviStatus();
-                });
-        endNavigation.setContentDescription("④ 结束导航，清除图标");
-        Button exitNavigation = clusterNaviButton("退出导航", false, view -> {
-            // 规范 §4.2 可选项：直接让原车退出导航
-            Map<String, Object> extras = new LinkedHashMap<>();
-            extras.put("KEY_TYPE", ClusterNavi.KEY_TYPE_STATE);
-            extras.put("EXTRA_STATE", 2);
-            sendClusterMessages(host, Collections.singletonList(
-                    new ClusterNavi.Message(ClusterNavi.ACT_STANDARD, extras)), "退出导航");
-        });
-        exitNavigation.setContentDescription("退出导航，可选，EXTRA_STATE=2");
-        addClusterNaviButtonRow(sendTurn, endNavigation, exitNavigation);
-
-        refreshClusterNaviStatus();
-    }
-
-    private void addClusterNaviButtonRow(Button... buttons) {
-        LinearLayout row = new LinearLayout(host);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setPadding(dp(8), dp(6), dp(8), dp(6));
-        for (int i = 0; i < buttons.length; i++) {
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1);
-            if (i > 0) params.leftMargin = dp(6);
-            row.addView(buttons[i], params);
-        }
-        addRow(row);
-    }
-
-    private Button clusterNaviButton(String label, boolean primary,
-            View.OnClickListener listener) {
-        Button button = Ui.button(host, label, primary);
-        button.setMinimumHeight(dp(48));
-        button.setPadding(dp(8), dp(8), dp(8), dp(8));
-        button.setOnClickListener(listener);
-        return button;
-    }
-
-    /** ②③ 必须成对发送（规范 §4.1），所以两者合成一个按钮。 */
-    private void sendClusterTurnAndFlush() {
-        int iconId = clusterNaviIconId;
-        ClusterNaviIcons.Icon icon = ClusterNaviIcons.find(iconId);
-        if (icon == null) {
-            android.widget.Toast.makeText(host, "请先选择转向图标",
-                    android.widget.Toast.LENGTH_SHORT).show();
-            return;
-        }
-        if (!ClusterNaviIcons.selectable(icon)) {
-            setClusterNaviMessage(icon.label + "（ID " + icon.id + "）不显示："
-                    + icon.excluded + "，请换一个图标。", Ui.WARNING);
-            return;
-        }
-        int distance;
-        try {
-            distance = Integer.parseInt(clusterNaviDistance.getText().toString().trim());
-        } catch (NumberFormatException exception) {
-            setClusterNaviMessage("路口距离必须是整数（1~" + ClusterNavi.MAX_DISTANCE + " 米）",
-                    Ui.WARNING);
-            return;
-        }
-        if (!clusterNavi().isActive()) {
-            setClusterNaviMessage("未开始导航，已忽略。请先点 ① 开始导航。", Ui.WARNING);
-            return;
-        }
-        List<ClusterNavi.Message> messages;
-        try {
-            messages = ClusterNavi.combine(
-                    clusterNavi().turn(iconId, distance),
-                    clusterNavi().flush(distance, 0, "", 0, "", ""));
-        } catch (IllegalArgumentException exception) {
-            setClusterNaviMessage(exception.getMessage(), Ui.WARNING);
-            return;
-        }
-        clusterNaviDistance.clearFocus();
-        sendClusterMessages(host, messages,
-                "②③ " + ClusterNaviIcons.describe(icon) + "，" + distance + " 米");
-        refreshClusterNaviStatus();
-    }
-
-    private void showClusterIconPicker() {
-        List<ClusterNaviIcons.Icon> icons = ClusterNaviIcons.SELECTABLE;
-        String[] labels = new String[icons.size()];
-        int checked = 0;
-        for (int index = 0; index < labels.length; index++) {
-            ClusterNaviIcons.Icon icon = icons.get(index);
-            labels[index] = ClusterNaviIcons.describe(icon);
-            if (icon.id == clusterNaviIconId) {
-                checked = index;
-            }
-        }
-        new AlertDialog.Builder(host)
-                .setTitle("选择转向图标（规范 §6）")
-                .setSingleChoiceItems(labels, checked, (dialog, which) -> {
-                    clusterNaviIconId = icons.get(which).id;
-                    dialog.dismiss();
-                    refreshClusterNaviStatus();
-                })
-                .setNegativeButton("取消", null)
-                .show();
-    }
-
-    /**
-     * 原车组件自检（规范 §4.5）。
-     *
-     * <p>只报告 {@code tsetservices} 的安装/启用状态——实测没有
-     * {@code com.chinatsp.dual.service} 也能操控仪表，检测它只会误报。
-     *
-     * <p><b>「已安装」不等于「服务在运行」</b>：接收器是动态注册的，
-     * 普通广播不会拉起这些服务。
-     */
-    private void checkClusterComponents() {
-        String[] packages = VehicleComponents.CLUSTER_PACKAGES;
-        StringBuilder report = new StringBuilder("原车组件自检（仅安装/启用状态，"
-                + "不代表服务在运行）：");
-        for (String packageName : packages) {
-            VehicleComponents.Presence state = VehicleComponents.presence(host, packageName);
-            report.append('\n').append(packageName).append('：')
-                    .append(VehicleComponents.describe(state));
-            android.util.Log.i("AutoPlayClusterNavi",
-                    packageName + " → " + VehicleComponents.describe(state));
-        }
-        report.append("\n\n本项只影响仪表能否收到广播。未安装/禁用时先诊断原车服务，"
-                + "不要改本应用的协议字段。");
-        setClusterNaviMessage(report.toString(), Ui.TEXT_SECONDARY);
-    }
-
-    /**
-     * 按 {@link ClusterNavi.Message} 组装并发送广播。
-     *
-     * <p>{@code putExtra} 必须传<b>基本类型 int</b>：传装箱的 {@code Integer} 会走
-     * {@code Serializable} 重载，原车用 {@code getIntExtra} 读会拿到默认值，
-     * 表现为「发出去了但没反应」（规范 §2.2）。
-     */
-    private void sendClusterMessages(android.content.Context context,
-            List<ClusterNavi.Message> messages, String label) {
-        if (messages.isEmpty()) {
-            setClusterNaviMessage("没有可发送的消息（" + label + "）"
-                    + "\n未开始导航时 ②③④ 都会被忽略，请先点 ①。", Ui.WARNING);
-            return;
-        }
-        StringBuilder text = new StringBuilder();
-        int sent = 0;
-        for (ClusterNavi.Message message : messages) {
-            Intent intent = new Intent(message.action);
-            for (Map.Entry<String, Object> entry : message.extras.entrySet()) {
-                Object value = entry.getValue();
-                if (value instanceof Integer) {
-                    // 关键：intValue() 让重载解析到 putExtra(String, int)
-                    intent.putExtra(entry.getKey(), ((Integer) value).intValue());
-                } else {
-                    intent.putExtra(entry.getKey(), String.valueOf(value));
-                }
-            }
-            try {
-                context.sendBroadcast(intent);
-                sent++;
-                text.append("TX ").append(message).append('\n');
-            } catch (SecurityException exception) {
-                android.util.Log.e("AutoPlayClusterNavi", "广播被拒绝：" + message.action, exception);
-                setClusterNaviMessage("发送失败（SecurityException）：" + exception
-                        + "\n" + message.action, Ui.ERROR);
-                return;
-            }
-        }
-        String time = new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.ROOT)
-                .format(new java.util.Date());
-        String summary = time + " 已发送 " + sent + " 条：" + label
-                + "\n" + text + "仅表示本应用调用了发送，不代表仪表已切换。";
-        android.util.Log.i("AutoPlayClusterNavi", label + " → " + text);
-        setClusterNaviMessage(summary, Ui.TEXT_SECONDARY);
-    }
-
-    private void setClusterNaviMessage(String message, int color) {
-        if (clusterNaviStatus == null) {
-            return;
-        }
-        clusterNaviStatus.setText(message);
-        clusterNaviStatus.setTextColor(color);
-    }
-
-    /** 刷新图标/状态显示，让「未开始导航」这类前置条件一眼可见。 */
-    private void refreshClusterNaviStatus() {
-        if (clusterNaviIconValue != null) {
-            ClusterNaviIcons.Icon icon = ClusterNaviIcons.find(clusterNaviIconId);
-            clusterNaviIconValue.setText(icon == null
-                    ? "未选择"
-                    : icon.label + " · ID " + icon.id);
-        }
-        if (clusterNaviStateLabel != null) {
-            clusterNaviStateLabel.setText(clusterNavi().isActive() ? "导航中（可发 ②③）" : "未开始");
-            clusterNaviStateLabel.setTextColor(clusterNavi().isActive() ? Ui.ACCENT : Ui.TEXT_SECONDARY);
-        }
-        if (clusterNaviStatus != null && clusterNaviStatus.getText().length() == 0) {
-            setClusterNaviMessage("尚未发送。顺序：① → ②③ → ④。", Ui.TEXT_SECONDARY);
-        }
-    }
-
-    /**
-     * Activity 销毁时的仪表收尾。
-     *
-     * <p>状态机现在由 {@link ConnectionService} 持有（盒子断开时才真正结束导航），
-     * <b>不能</b>在这里 {@code stop()}：那会让每次退出界面都把仪表清掉，而导航还在继续。
-     *
-     * <p>只有在拿到的是本地兜底实例（服务未就绪）时才需要显式收尾，避免仪表停住。
-     */
-    void releaseClusterNavi() {
-        if (host.clusterNavi() != null) {
-            return;
-        }
-        if (!clusterNavi().isActive()) {
-            return;
-        }
-        List<ClusterNavi.Message> messages = clusterNavi().stop();
-        for (ClusterNavi.Message message : messages) {
-            Intent intent = new Intent(message.action);
-            for (Map.Entry<String, Object> entry : message.extras.entrySet()) {
-                Object value = entry.getValue();
-                if (value instanceof Integer) {
-                    intent.putExtra(entry.getKey(), ((Integer) value).intValue());
-                } else {
-                    intent.putExtra(entry.getKey(), String.valueOf(value));
-                }
-            }
-            try {
-                host.sendBroadcast(intent);
-            } catch (SecurityException exception) {
-                android.util.Log.e("AutoPlayClusterNavi", "退出时清除仪表失败", exception);
-            }
-        }
-        android.util.Log.i("AutoPlayClusterNavi", "页面销毁，已发送仪表导航结束");
-    }
-
     View environmentPage() {
         LinearLayout page = newPage("运行环境检测", "重新检测",
                 host::showEnvironmentCheck, host::showSettings);
@@ -781,7 +404,8 @@ final class SettingsScreens {
         CheckRow cluster = checkRow("仪表投射");
         CheckRow mcu = checkRow("大灯联动");
 
-        handler.postDelayed(() -> {
+        refreshChecks = () -> {
+            if (host.isFinishing() || host.isDestroyed()) return;
             CheckResult micResult = host.checkMicrophone();
             CheckResult usbResult = host.checkUsb();
             CheckResult decodeResult = checkDecoder();
@@ -796,8 +420,15 @@ final class SettingsScreens {
             holder.showResult(allOk);
             summaryTitle.setText(allOk ? "检测完成" : "存在问题");
             summaryTitle.setTextColor(allOk ? Ui.SUCCESS : Ui.WARNING);
-        }, 700);
+        };
+        handler.postDelayed(refreshChecks, 700);
         return page;
+    }
+
+    void refreshEnvironmentCheck() {
+        if (refreshChecks == null) return;
+        handler.removeCallbacks(refreshChecks);
+        refreshChecks.run();
     }
 
     // ---- scaffolding ----
@@ -808,21 +439,7 @@ final class SettingsScreens {
 
     private LinearLayout newPage(String title, String rightText, Runnable rightAction, Runnable back,
             boolean showConnectionIcons, boolean allowTwoColumns) {
-        voiceStatusRefreshers.clear();
-        overlayPermissionStatus = null;
-        cancelSteeringLearning();
-        steeringHint = null;
-        steeringLog = null;
-        steeringLogCard = null;
-        // 仪表调试的视图引用随页面重建失效，状态机本身（clusterNavi）要保留
-        clusterNaviStatus = null;
-        clusterNaviIconValue = null;
-        clusterNaviStateLabel = null;
-        clusterNaviDistance = null;
-        boxBluetoothName = boxWifiName = null;
-        boxModelValue = boxVersionValue = null;
-        java.util.Arrays.fill(steeringBindings, null);
-        bluetoothStatusIcon = wifiStatusIcon = null;
+        releasePageViews();
         LinearLayout page = new LinearLayout(host);
         page.setOrientation(LinearLayout.VERTICAL);
         page.setBackground(Ui.pageBackground());
@@ -933,7 +550,7 @@ final class SettingsScreens {
         boxModelValue.setText(hasVersion ? BoxModel.fromFirmwareVersion(version).label : "—");
     }
 
-    private void section(String title) {
+    @Override void section(String title) {
         LinearLayout heading = new LinearLayout(host);
         heading.setGravity(Gravity.CENTER_VERTICAL);
         heading.setPadding(dp(4), dp(17), 0, dp(10));
@@ -949,7 +566,7 @@ final class SettingsScreens {
         group = null;
     }
 
-    private void addRow(View row) {
+    @Override void addRow(View row) {
         if (group == null) {
             group = Ui.card(host);
             list.addView(group, new LinearLayout.LayoutParams(-1, -2));
@@ -960,7 +577,7 @@ final class SettingsScreens {
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
     }
 
-    private LinearLayout baseRow(boolean clickable) {
+    @Override LinearLayout baseRow(boolean clickable) {
         LinearLayout row = new LinearLayout(host);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
@@ -972,11 +589,11 @@ final class SettingsScreens {
         return row;
     }
 
-    private LinearLayout.LayoutParams grow() {
+    @Override LinearLayout.LayoutParams grow() {
         return new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1);
     }
 
-    private TextView title(String text) {
+    @Override TextView title(String text) {
         return Ui.text(host, text, 16, Ui.TEXT, false);
     }
 
@@ -1124,7 +741,7 @@ final class SettingsScreens {
         return 0;
     }
 
-    private void choiceRow(String title, String key, String[] choices, int defaultIndex, Runnable changed) {
+    @Override void choiceRow(String title, String key, String[] choices, int defaultIndex, Runnable changed) {
         LinearLayout row = baseRow(true);
         row.addView(title(title), grow());
         TextView value = Ui.text(host,
@@ -1192,15 +809,7 @@ final class SettingsScreens {
 
     View steeringPage() {
         SteeringProtocol.migrate(prefs());
-        String[] steeringLabels = STEERING_LABELS.clone();
-        if (SteeringProtocol.vendorEnabled(prefs())) {
-            steeringLabels[0] = "上一曲 / 挂断";
-            steeringLabels[1] = "下一曲 / 接听";
-        }
         LinearLayout page = newPage("方控学习", "取消学习", this::cancelSteeringLearning, host::showSettings);
-        section("协议");
-        choiceRow("方控协议", SteeringProtocol.PREFERENCE, SteeringProtocol.LABELS, 0,
-                host::onSteeringProtocolChanged);
         steeringHint = Ui.text(host, "选择功能后按一下方向盘键：短按绑定单击，按住 0.8 秒绑定长按",
                 15, Ui.TEXT, true);
         steeringHint.setPadding(dp(8), dp(8), dp(8), dp(8));
@@ -1209,7 +818,8 @@ final class SettingsScreens {
                 == android.content.res.Configuration.ORIENTATION_LANDSCAPE ? 3 : 2;
         LinearLayout tileRow = null;
         for (int i = 0; i < STEERING_COMMANDS.length; i++) {
-            final int index = i;
+            int command = STEERING_COMMANDS[i];
+            String actionName = selectedSteeringActionName(command);
             if (i % columns == 0) {
                 tileRow = new LinearLayout(host);
                 tileRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -1226,7 +836,7 @@ final class SettingsScreens {
             LinearLayout labels = new LinearLayout(host);
             labels.setOrientation(LinearLayout.VERTICAL);
             labels.setGravity(Gravity.CENTER);
-            TextView label = Ui.text(host, steeringLabels[i], 16, Ui.TEXT, true);
+            TextView label = Ui.text(host, actionName, 16, Ui.TEXT, true);
             label.setGravity(Gravity.CENTER);
             labels.addView(label);
             steeringBindings[i] = Ui.text(host, "", 13, Ui.TEXT_SECONDARY, false);
@@ -1235,16 +845,8 @@ final class SettingsScreens {
             steeringBindings[i].setPadding(0, dp(6), 0, 0);
             labels.addView(steeringBindings[i]);
             row.addView(labels);
-            row.setContentDescription("学习" + steeringLabels[i]);
-            row.setOnClickListener(view -> {
-                learningCommand = STEERING_COMMANDS[index];
-                learningKey = KeyEvent.KEYCODE_UNKNOWN;
-                learningVendor = null;
-                android.util.Log.i("AutoPlayKeys", "learn_start button=" + steeringLabels[index]
-                        + " action=" + learningCommand);
-                steeringHint.setText("正在学习「" + steeringLabels[index] + "」，请按下并松开方控按键");
-                steeringHint.setTextColor(Ui.ACCENT);
-            });
+            row.setContentDescription("学习" + actionName);
+            row.setOnClickListener(view -> startLearning(row, command));
             LinearLayout.LayoutParams tileParams = new LinearLayout.LayoutParams(
                     0, LinearLayout.LayoutParams.MATCH_PARENT, 1);
             tileParams.setMargins(dp(4), dp(4), dp(4), dp(4));
@@ -1253,21 +855,7 @@ final class SettingsScreens {
         Button clear = Ui.button(host, "清除已学习按键", false);
         clear.setOnClickListener(view -> {
             cancelSteeringLearning();
-            new AlertDialog.Builder(host).setTitle("清除方控绑定")
-                    .setMessage("清除当前协议的所有方控绑定？其他协议和设置不受影响。")
-                    .setNegativeButton("取消", null)
-                    .setPositiveButton("清除", (dialog, which) -> {
-                        SharedPreferences.Editor editor = prefs().edit();
-                        for (String key : prefs().getAll().keySet()) {
-                            if (key.startsWith(SteeringProtocol.androidPrefix(prefs()))
-                                    || (SteeringProtocol.vendorEnabled(prefs())
-                                    && key.startsWith(SteeringProtocol.vendorPrefix()))) editor.remove(key);
-                        }
-                        editor.apply();
-                        android.util.Log.i("AutoPlayKeys", "bindings_cleared");
-                        updateSteeringBindings();
-                        steeringHint.setText("已清除方控绑定，请选择功能重新学习");
-                    }).show();
+            confirmClearSteeringBindings();
         });
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -1293,9 +881,7 @@ final class SettingsScreens {
         clearLogParams.bottomMargin = dp(8);
         logCard.addView(clearLog, clearLogParams);
         logCard.addView(Ui.text(host,
-                SteeringProtocol.vendorEnabled(prefs())
-                        ? "无需学习即可检测按键及广播类型，当前仅检测、不拦截。厂家广播需手动学习，仅应用前台且手机已连接时控制；未知键及长按状态不执行。最新在上，保留 50 条。"
-                        : "无需学习即可检测 Android 按键；默认协议不接收厂家广播。最新在上，保留 50 条。",
+                "记录 Android 按键和厂家广播，保留最近 50 条。",
                 12, Ui.TEXT_SECONDARY, false));
         ScrollView logScroll = new ScrollView(host);
         steeringLog = Ui.text(host, "", 12, Ui.TEXT, false);
@@ -1311,301 +897,23 @@ final class SettingsScreens {
         return page;
     }
 
-    /** 按键日志默认关闭，关闭时隐藏整个日志卡片。 */
-    private void updateSteeringLogCard() {
-        if (steeringLogCard == null) return;
-        boolean enabled = prefs().getBoolean(STEERING_LOG_PREFERENCE, false);
-        steeringLogCard.setVisibility(enabled ? View.VISIBLE : View.GONE);
-    }
-
-    void cancelSteeringLearning() {
-        if (learningCommand >= 0) {
-            android.util.Log.i("AutoPlayKeys", "learn_end button=" + selectedSteeringActionName(learningCommand));
-        }
-        learningCommand = -1;
-        learningKey = KeyEvent.KEYCODE_UNKNOWN;
-        learningDownTime = 0;
-        learningVendor = null;
-        learningVendorDownTime = 0;
-        if (steeringHint != null) {
-            steeringHint.setText("选择功能后按一下方向盘键：短按绑定单击，按住 0.8 秒绑定长按");
-            steeringHint.setTextColor(Ui.TEXT);
-        }
-    }
-
-    boolean handleSteeringKey(KeyEvent event) {
-        if (learningCommand < 0) return false;
-        if (learningVendor != null) return true;
-        int code = event.getKeyCode();
-        if (code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_HOME
-                || code == KeyEvent.KEYCODE_POWER || code == KeyEvent.KEYCODE_APP_SWITCH
-                || code == KeyEvent.KEYCODE_UNKNOWN) return false;
-        if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
-            learningKey = code;
-            learningDownTime = android.os.SystemClock.elapsedRealtime();
-        } else if (event.getAction() == KeyEvent.ACTION_UP && code == learningKey) {
-            if (event.isCanceled()) {
-                cancelSteeringLearning();
-                return true;
-            }
-
-            // 按住时长决定绑定到单击还是长按槽位。
-            long duration = android.os.SystemClock.elapsedRealtime() - learningDownTime;
-            boolean longPress = learningDownTime > 0 && duration >= SteeringProtocol.LONG_PRESS_MS;
-            prefs().edit().putInt(
-                    SteeringProtocol.androidBindingKey(prefs(), code, longPress),
-                    learningCommand).apply();
-            android.util.Log.i("AutoPlayKeys", "learn_bound button=" + selectedSteeringActionName(learningCommand)
-                    + " key=" + KeyEvent.keyCodeToString(code) + " keyCode=" + code
-                    + " longPress=" + longPress + " held=" + duration
-                    + "ms scanCode=" + event.getScanCode());
-            cancelSteeringLearning();
-            updateSteeringBindings();
-            steeringHint.setText((longPress ? "已绑定长按：" : "已绑定单击：")
-                    + KeyEvent.keyCodeToString(code));
-            steeringHint.setTextColor(Ui.ACCENT);
-        }
-        return true;
-    }
-
-    /**
-     * 厂家广播的学习处理。
-     *
-     * <p>语音键（VR）按松手时长决定写入单击还是长按槽位；MAIN 只有按下事件，
-     * 只能学习单击。返回 {@code true} 表示已消费该事件。
-     */
-    boolean handleVendorKey(String code, String state, boolean press, long now) {
-        if (!SteeringProtocol.vendorEnabled(prefs())) return false;
-        if (learningCommand < 0) return false;
-        if (learningKey != KeyEvent.KEYCODE_UNKNOWN) return true;
-        if (press && learningVendor == null) {
-            learningVendor = code;
-            learningVendorDownTime = now;
-        }
-        if (!code.equals(learningVendor)) return true;
-        boolean bind;
-        boolean longPress = false;
-        if ("MAIN".equals(code)) {
-            bind = press;
-        } else if ("UP".equals(state)) {
-            bind = true;
-            longPress = VendorKeys.supportsLongPress(code)
-                    && learningVendorDownTime > 0
-                    && now - learningVendorDownTime >= SteeringProtocol.LONG_PRESS_MS;
-        } else {
-            bind = false;
-        }
-        if (!bind) return true;
-        prefs().edit().putInt(SteeringProtocol.vendorBindingKey(prefs(), code, longPress),
-                learningCommand).apply();
-        android.util.Log.i("AutoPlayKeys", "learn_bound vendor=" + code
-                + " action=" + learningCommand + " longPress=" + longPress);
+    void releasePageViews() {
+        if (refreshChecks != null) handler.removeCallbacks(refreshChecks);
+        refreshChecks = null;
+        list = secondColumn = group = null;
+        advancedRootStatus = advancedUsbStatus = null;
+        carLogoPreview = null;
+        voiceStatusRefreshers.clear();
+        overlayPermissionStatus = null;
         cancelSteeringLearning();
-        updateSteeringBindings();
-        steeringHint.setText((longPress ? "已绑定长按：厂家 " : "已绑定单击：厂家 ") + code);
-        steeringHint.setTextColor(Ui.ACCENT);
-        return true;
-    }
-
-    private String selectedSteeringActionName(int action) {
-        return steeringActionName(SteeringProtocol.playbackAction(prefs(), action));
-    }
-
-    static String steeringActionName(int action) {
-        if (action == 10004) return "上一曲 / 挂断";
-        if (action == 10005) return "下一曲 / 接听";
-        for (int i = 0; i < STEERING_COMMANDS.length; i++) {
-            if (STEERING_COMMANDS[i] == action) return STEERING_LABELS[i];
-        }
-        if (action == 201) return "播放";
-        if (action == 202) return "暂停";
-        if (action == 204) return "下一曲";
-        if (action == 205) return "上一曲";
-        return "未映射(" + action + ")";
-    }
-
-    static void logSteeringKey(String source, KeyEvent event, int action) {
-        android.util.Log.i("AutoPlayKeys", "key source=" + source
-                + " event=" + (event.getAction() == KeyEvent.ACTION_DOWN ? "DOWN"
-                        : event.getAction() == KeyEvent.ACTION_UP ? "UP" : "MULTIPLE")
-                + " key=" + KeyEvent.keyCodeToString(event.getKeyCode())
-                + " keyCode=" + event.getKeyCode() + " scanCode=" + event.getScanCode()
-                + " repeat=" + event.getRepeatCount() + " deviceId=" + event.getDeviceId()
-                + " action=" + action);
-    }
-
-    void recordSteeringKey(KeyEvent event, int action) {
-        String phase = event.getAction() == KeyEvent.ACTION_DOWN ? "按下"
-                : event.getAction() == KeyEvent.ACTION_UP ? "松开" : "连续";
-        String time = android.text.format.DateFormat.format("HH:mm:ss", System.currentTimeMillis()).toString();
-        appendSteeringLog(time + " [Android按键] " + phase + " "
-                + KeyEvent.keyCodeToString(event.getKeyCode())
-                + "\n键码=" + event.getKeyCode() + " 扫描码=" + event.getScanCode()
-                + " 重复=" + event.getRepeatCount() + " 设备=" + event.getDeviceId()
-                + "\n功能：" + selectedSteeringActionName(action)
-                + (learningCommand >= 0 ? " | 正在学习：" + selectedSteeringActionName(learningCommand) : ""));
-    }
-
-    void recordVendorKey(String code, String state, boolean ordered, boolean noAbort) {
-        String safeCode = vendorLogValue(code);
-        String safeState = vendorLogValue(state);
-        android.util.Log.i("AutoPlayKeys", "vendor_broadcast Key_code=" + safeCode + " Key_state=" + safeState);
-        String time = android.text.format.DateFormat.format("HH:mm:ss", System.currentTimeMillis()).toString();
-        int action = VendorKeys.supported(code) ? SteeringProtocol.vendorCommand(prefs(), code) : -1;
-        appendSteeringLog(time + " [厂家广播]\nKey_code=" + safeCode
-                + "\nKey_state=" + safeState
-                + "\n广播类型：" + (ordered ? "有序广播" : "普通广播")
-                + "\n禁止中止标记：" + (noAbort ? "是" : "否")
-                + "\n" + (!ordered ? "普通广播无法通过中止阻止其他软件接收"
-                        : noAbort ? "发送方禁止中止，不能依靠 abortBroadcast 拦截"
-                        : "可进一步测试中止后续接收；不保证最先收到或阻止系统动作")
-                + "\n当前行为：仅检测，不拦截"
-                + "\n功能：" + selectedSteeringActionName(action));
-    }
-
-    private String vendorLogValue(String value) {
-        String bounded = value.length() > 128 ? value.substring(0, 128) + "..." : value;
-        return bounded.replace('\n', ' ').replace('\r', ' ').replace('\t', ' ');
-    }
-
-    void clearSteeringLog() {
-        steeringLogLines.clear();
-        updateSteeringLog();
-    }
-
-    private void appendSteeringLog(String line) {
-        // 日志默认关闭；关闭时不缓存，避免无谓的内存占用。
-        if (!prefs().getBoolean(STEERING_LOG_PREFERENCE, false)) return;
-        steeringLogLines.addFirst(line);
-        while (steeringLogLines.size() > 50) steeringLogLines.removeLast();
-        updateSteeringLog();
-    }
-
-    private void updateSteeringLog() {
-        if (steeringLog == null) return;
-        StringBuilder text = new StringBuilder();
-        for (String line : steeringLogLines) {
-            if (text.length() > 0) text.append("\n\n");
-            text.append(line);
-        }
-        steeringLog.setText(text.length() == 0 ? "等待按键事件..." : text);
-    }
-
-    private void updateSteeringBindings() {
-        SharedPreferences prefs = prefs();
-        boolean vendor = SteeringProtocol.vendorEnabled(prefs);
-        String androidPrefix = SteeringProtocol.androidPrefix(prefs);
-        String vendorPrefix = SteeringProtocol.vendorPrefix();
-        java.util.Map<String, ?> all = prefs.getAll();
-        for (int i = 0; i < STEERING_COMMANDS.length; i++) {
-            StringBuilder single = new StringBuilder();
-            StringBuilder held = new StringBuilder();
-            Integer command = STEERING_COMMANDS[i];
-            for (java.util.Map.Entry<String, ?> entry : all.entrySet()) {
-                if (!command.equals(entry.getValue())) {
-                    continue;
-                }
-                String key = entry.getKey();
-                if (vendor && key.startsWith(vendorPrefix)) {
-                    String suffix = key.substring(vendorPrefix.length());
-                    boolean vendorLong = suffix.startsWith(SteeringProtocol.LONG_SUFFIX);
-                    if (vendorLong) {
-                        suffix = suffix.substring(SteeringProtocol.LONG_SUFFIX.length());
-                    }
-                    appendBinding(vendorLong ? held : single, "厂家 " + suffix);
-                    continue;
-                }
-                AndroidBinding binding = parseAndroidBinding(key, androidPrefix);
-                if (binding == null) {
-                    // 历史遗留或外部写入的脏键，跳过以免崩溃。
-                    android.util.Log.w("AutoPlayKeys", "skip_unknown_binding key=" + key);
-                    continue;
-                }
-                appendBinding(binding.longPress ? held : single,
-                        KeyEvent.keyCodeToString(binding.keyCode));
-            }
-            // 语音键默认值（单击主页 / 长按 Siri）未写入偏好，这里显式提示方便用户理解
-            if (vendor && single.length() == 0
-                    && command == SteeringProtocol.DEFAULT_VR_SINGLE) {
-                appendBinding(single, "厂家 " + SteeringProtocol.VENDOR_VR + "（默认）");
-            }
-            if (vendor && held.length() == 0
-                    && command == SteeringProtocol.DEFAULT_VR_LONG) {
-                appendBinding(held, "厂家 " + SteeringProtocol.VENDOR_VR + "（默认）");
-            }
-            if (steeringBindings[i] != null) {
-                steeringBindings[i].setText(describeBindings(single, held));
-            }
-        }
-    }
-
-    private static void appendBinding(StringBuilder builder, String value) {
-        if (builder.length() > 0) builder.append("、");
-        builder.append(value);
-    }
-
-    /** 单击/长按分别成行展示，都为空时提示「点击学习」。 */
-    private static String describeBindings(StringBuilder single, StringBuilder held) {
-        if (single.length() == 0 && held.length() == 0) return "点击学习";
-        StringBuilder text = new StringBuilder();
-        if (single.length() > 0) text.append("单击：").append(single);
-        if (held.length() > 0) {
-            if (text.length() > 0) text.append('\n');
-            text.append("长按：").append(held);
-        }
-        return text.toString();
-    }
-
-    /** Android 按键绑定的解析结果：键码 + 是否长按槽位。 */
-    static final class AndroidBinding {
-        final int keyCode;
-        final boolean longPress;
-
-        AndroidBinding(int keyCode, boolean longPress) {
-            this.keyCode = keyCode;
-            this.longPress = longPress;
-        }
-    }
-
-    /**
-     * 从 {@code <prefix>[long_]<keyCode>} 形式的偏好键中解析绑定。
-     *
-     * <p>偏好数据的来源不受本应用完全控制（历史版本或外部写入都可能留下非数字后缀），
-     * 因此解析失败时返回 {@code null} 而不是抛出异常。
-     */
-    static AndroidBinding parseAndroidBinding(String key, String prefix) {
-        if (key == null || prefix == null || !key.startsWith(prefix)) {
-            return null;
-        }
-        String suffix = key.substring(prefix.length());
-        boolean longPress = suffix.startsWith(SteeringProtocol.LONG_SUFFIX);
-        if (longPress) {
-            suffix = suffix.substring(SteeringProtocol.LONG_SUFFIX.length());
-        }
-        if (suffix.isEmpty()) {
-            return null;
-        }
-        for (int index = 0; index < suffix.length(); index++) {
-            char value = suffix.charAt(index);
-            // 只接受可选负号加纯数字，避免 NumberFormatException 拖垮界面。
-            if (index == 0 && value == '-' && suffix.length() > 1) {
-                continue;
-            }
-            if (value < '0' || value > '9') {
-                return null;
-            }
-        }
-        try {
-            return new AndroidBinding(Integer.parseInt(suffix), longPress);
-        } catch (NumberFormatException exception) {
-            return null;
-        }
-    }
-
-    /** 仅取键码的兼容版本；长按绑定同样返回其键码。 */
-    static Integer parseAndroidKeyCode(String key, String prefix) {
-        AndroidBinding binding = parseAndroidBinding(key, prefix);
-        return binding == null ? null : binding.keyCode;
+        steeringHint = null;
+        steeringLog = null;
+        steeringLogCard = null;
+        releaseClusterViews();
+        boxBluetoothName = boxWifiName = null;
+        boxModelValue = boxVersionValue = null;
+        java.util.Arrays.fill(steeringBindings, null);
+        bluetoothStatusIcon = wifiStatusIcon = null;
     }
 
     private void navigationRow(String title, Runnable action) {
@@ -1645,7 +953,7 @@ final class SettingsScreens {
         }
     }
 
-    private void toggleRow(String title, String key, boolean defaultValue, MainActivity.BooleanListener listener) {
+    @Override void toggleRow(String title, String key, boolean defaultValue, MainActivity.BooleanListener listener) {
         toggleRow(title, key, defaultValue, listener, null);
     }
 
@@ -1690,7 +998,7 @@ final class SettingsScreens {
         addRow(row);
     }
 
-    private void sliderRow(String title, int max, String key, int defaultValue, String unit,
+    @Override void sliderRow(String title, int max, String key, int defaultValue, String unit,
             MainActivity.IntListener listener) {
         LinearLayout row = new LinearLayout(host);
         row.setOrientation(LinearLayout.VERTICAL);
@@ -1700,7 +1008,7 @@ final class SettingsScreens {
         top.setOrientation(LinearLayout.HORIZONTAL);
         top.setGravity(Gravity.CENTER_VERTICAL);
         top.addView(title(title), grow());
-        int current = prefs().getInt(key, defaultValue);
+        int current = Math.max(0, Math.min(max, prefs().getInt(key, defaultValue)));
         TextView chip = Ui.text(host, current + " " + unit, 13, Ui.ACCENT, true);
         chip.setPadding(dp(10), dp(4), dp(10), dp(4));
         chip.setBackground(Ui.rounded(Ui.ACCENT_SOFT, dp(10)));
@@ -1708,6 +1016,7 @@ final class SettingsScreens {
         row.addView(top);
 
         SeekBar bar = new SeekBar(host);
+        bar.setContentDescription(title);
         bar.setMax(max);
         bar.setProgress(current);
         bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
@@ -1827,41 +1136,5 @@ final class SettingsScreens {
         row.addView(labels, grow());
         addRow(row);
         return new CheckRow(badge, detail);
-    }
-
-    private CheckResult checkDecoder() {
-        try {
-            int bestWidth = 0;
-            int bestHeight = 0;
-            boolean found = false;
-            for (MediaCodecInfo info : AndroidCompat.decoders()) {
-                if (info.isEncoder()) {
-                    continue;
-                }
-                for (String type : info.getSupportedTypes()) {
-                    if (!AndroidCompat.AVC_MIME_TYPE.equalsIgnoreCase(type)) {
-                        continue;
-                    }
-                    found = true;
-                    int[] size = AndroidCompat.videoSize(info, type);
-                    if (size == null) {
-                        continue;
-                    }
-                    int width = size[0];
-                    int height = size[1];
-                    if ((long) width * height > (long) bestWidth * bestHeight) {
-                        bestWidth = width;
-                        bestHeight = height;
-                    }
-                }
-            }
-            if (bestWidth == 0) {
-                if (found) return new CheckResult(true, "支持 H.264；此系统无法查询分辨率上限");
-                return new CheckResult(false, "未找到 H.264 解码器");
-            }
-            return new CheckResult(true, "解码能力: " + bestWidth + "x" + bestHeight);
-        } catch (RuntimeException exception) {
-            return new CheckResult(false, "解码器查询失败");
-        }
     }
 }

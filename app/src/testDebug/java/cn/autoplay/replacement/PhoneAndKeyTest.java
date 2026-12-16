@@ -1,0 +1,351 @@
+package cn.autoplay.replacement;
+
+import android.app.AlertDialog;
+import android.content.ComponentName;
+import android.content.Intent;
+import android.os.AsyncTask;
+import android.os.Looper;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.ViewGroup;
+
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.android.controller.ActivityController;
+import org.robolectric.android.controller.ServiceController;
+import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowAlertDialog;
+
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.Assert.*;
+import static org.robolectric.Shadows.shadowOf;
+import static org.robolectric.util.ReflectionHelpers.*;
+
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk = 19, qualifiers = "w1920dp-h720dp-land-mdpi")
+public class PhoneAndKeyTest {
+    private static final boolean S111 = "s111".equals(BuildConfig.FLAVOR);
+
+    private final BlockingQueue<byte[]> writes = new LinkedBlockingQueue<>();
+    private final BoxProtocolSession session = new BoxProtocolSession(new UsbTransport() {
+        public String name() { return "mock"; }
+        public int bulkRead(byte[] b, int off, int n, int timeout) { return -1; }
+        public int bulkWrite(byte[] b, int off, int n, int timeout) {
+            writes.add(Arrays.copyOfRange(b, off, off + n));
+            return n;
+        }
+        public void close() {}
+    }, 1920, 720, 30, null);
+    private ServiceController<ConnectionService> controller;
+    private ConnectionService service;
+
+    @Before public void setUp() {
+        controller = Robolectric.buildService(ConnectionService.class).create();
+        service = controller.get();
+        setField(session, "protocolReady", true);
+        setField(session, "pairedDevices", BoxProtocolSession.parseBluetoothPairList(
+                "00:11:22:33:44:55Phone\naa:bb:cc:dd:ee:ffPhone\n"));
+    }
+
+    @After public void tearDown() {
+        controller.destroy();
+        session.close();
+    }
+
+    private ActivityController<MainActivity> startActivity() {
+        var app = RuntimeEnvironment.getApplication();
+        shadowOf(app).setComponentNameAndServiceForBindService(
+                new ComponentName(app, ConnectionService.class), service.onBind(new Intent()));
+        return Robolectric.buildActivity(MainActivity.class).setup();
+    }
+
+    @Test public void settingsMatchEditionAndExposePhonePicker() throws Exception {
+        var activity = startActivity();
+        try {
+            MainActivity main = activity.get();
+            main.showSettings();
+            var info = main.getPackageManager().getApplicationInfo(main.getPackageName(),
+                    android.content.pm.PackageManager.GET_META_DATA);
+            assertEquals(BuildConfig.FLAVOR, UpdateChecker.Variant.fromPackage(info).marker);
+            if (!S111) {
+                assertTrue(find(main, "关于软件").isShown());
+                ((View) find(main, "关于盒子").getParent()).performClick();
+                assertTrue(find(main, "指定回连手机").isShown());
+                assertTrue(find(main, "升级成功后重启盒子").isShown());
+                assertTrue(find(main, "立即重启盒子").isShown());
+                return;
+            }
+            View software = find(main, "关于软件");
+            ViewGroup menu = (ViewGroup) software.getParent();
+            assertSame(software, menu.getChildAt(menu.getChildCount() - 1));
+            View box = find(main, "盒子配置");
+            assertSame(box, menu.getChildAt(menu.getChildCount() - 2));
+            box.performClick();
+            assertTrue(find(main, "指定回连手机").isShown());
+            ArrayList<View> switches = new ArrayList<>();
+            main.findViewById(android.R.id.content).findViewsWithText(switches,
+                    "升级成功后重启盒子", View.FIND_VIEWS_WITH_TEXT);
+            assertTrue(switches.isEmpty());
+            assertTrue(find(main, "立即重启盒子").isShown());
+            software.performClick();
+            assertTrue(find(main, "检查更新").isShown());
+        } finally {
+            activity.pause().stop().destroy();
+        }
+    }
+
+    @Test public void upgradeRebootHonorsEditionPreference() throws Exception {
+        service.getSharedPreferences("MainActivity", 0).edit().putBoolean("reboot_after_upgrade", false).commit();
+        setField(session, "protocolReady", false);
+        setField(service, "session", session);
+        service.refreshSettings();
+        setField(session, "protocolReady", true);
+        assertTrue(writes.isEmpty());
+        callInstanceMethod(session, "scheduleRebootAfterUpgrade");
+        callInstanceMethod(session, "scheduleRebootAfterUpgrade");
+        if (!S111) {
+            assertFalse(getField(session, "rebootRequested"));
+            assertTrue(writes.isEmpty());
+            return;
+        }
+        assertArrayEquals(BoxProtocolSession.createRebootFrame(), writes.poll(4, TimeUnit.SECONDS));
+        assertNull(writes.poll(150, TimeUnit.MILLISECONDS));
+    }
+
+    @Test public void boxSettingsShowConnectionDetailsWithoutUnlockOrConnectedBox() {
+        var activity = startActivity();
+        try {
+            MainActivity main = activity.get();
+            main.showSettings();
+            assertFalse(main.advancedFeaturesUnlocked());
+            if (S111) {
+                find(main, "盒子配置").performClick();
+                View row = (View) find(main, "连接详情").getParent();
+                assertTrue(row.performClick());
+            } else {
+                assertTrue(find(main, "查看连接详情").performClick());
+            }
+            AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
+            assertTrue(dialog.isShowing());
+            String message = shadowOf(dialog).getMessage().toString();
+            assertTrue(message.contains("盒子："));
+            assertTrue(message.contains("手机："));
+            assertEquals(message.indexOf("盒子："), message.lastIndexOf("盒子："));
+            assertEquals(message.indexOf("手机："), message.lastIndexOf("手机："));
+            assertTrue(message.contains("USB 设备："));
+            assertTrue(message.contains("当前通道：未连接"));
+            dialog.dismiss();
+            if (S111) assertTrue(find(main, "盒子配置").isSelected());
+            assertTrue(writes.isEmpty());
+        } finally {
+            activity.pause().stop().destroy();
+        }
+    }
+
+    @Test public void pickerOnlyConnectsSelectedAddressAndKeepsPairList() throws Exception {
+        var activity = startActivity();
+        try {
+            setField(service, "session", session);
+            setField(session, "autoConnectSuppressedUntil", Long.MAX_VALUE);
+            ConnectionService.Client client = getField(activity.get(), "connectionClient");
+            client.onConnectionState();
+            activity.get().showAutoConnectDevicePicker();
+            AlertDialog picker = ShadowAlertDialog.getLatestAlertDialog();
+            assertEquals(2, picker.getListView().getCount());
+            assertTrue(writes.isEmpty());
+            shadowOf(picker).clickOnItem(1);
+            shadowOf(Looper.getMainLooper()).idle();
+            CountDownLatch finished = new CountDownLatch(1);
+            AsyncTask.execute(finished::countDown);
+            assertTrue(finished.await(2, TimeUnit.SECONDS));
+            assertWrite(17, "AA:BB:CC:DD:EE:FF".getBytes(StandardCharsets.US_ASCII));
+            assertEquals(2, session.getPairedDevices().size());
+            assertFalse(callInstanceMethod(session, "autoConnectSuppressed"));
+            assertNull(session.manualReconnectTarget());
+        } finally {
+            activity.pause().stop().destroy();
+        }
+    }
+
+    @Test public void selectedPhonePreventsQueuedAutoConnectFromSendingAnotherCommand() throws Exception {
+        setField(session, "boxSupportsAutoConnect", true);
+        setField(session, "firmwareReported", true);
+        assertTrue(callInstanceMethod(session, "canAutoConnect"));
+        assertTrue(session.connectPairedPhone("aa:bb:cc:dd:ee:ff"));
+        assertWrite(17, "AA:BB:CC:DD:EE:FF".getBytes(StandardCharsets.US_ASCII));
+        // A delayed CMD 1002 task may already be queued when a phone is selected.
+        assertTrue(callInstanceMethod(session, "dispatchPendingAutoConnect"));
+        assertTrue(writes.isEmpty());
+    }
+
+    @Test public void pickerOpenedBeforeUsbDisconnectCannotWriteToOldDevice() {
+        var activity = startActivity();
+        try {
+            setField(service, "session", session);
+            ConnectionService.Client client = getField(activity.get(), "connectionClient");
+            client.onConnectionState();
+            activity.get().showAutoConnectDevicePicker();
+            AlertDialog picker = ShadowAlertDialog.getLatestAlertDialog();
+            setField(service, "session", null);
+            shadowOf(picker).clickOnItem(0);
+            shadowOf(Looper.getMainLooper()).idle();
+            assertEquals("盒子连接已变化，请重新选择",
+                    org.robolectric.shadows.ShadowToast.getTextOfLatestToast());
+            assertTrue(writes.isEmpty());
+        } finally {
+            activity.pause().stop().destroy();
+        }
+    }
+
+    @Test public void staleSelectionAndActivePhoneCannotBeOverridden() {
+        assertFalse(session.connectPairedPhone("11:11:11:11:11:11"));
+        setField(session, "phonePlugged", true);
+        assertFalse(session.connectPairedPhone("00:11:22:33:44:55"));
+        setField(session, "phonePlugged", false);
+        session.close();
+        assertFalse(session.connectPairedPhone("00:11:22:33:44:55"));
+        assertTrue(writes.isEmpty());
+    }
+
+    @Test public void srcHonorsExistingBindingInForegroundAndBackground() throws Exception {
+        setField(service, "session", session);
+        setField(session, "phonePlugged", true);
+        service.phonePlugged = true;
+        var prefs = service.getSharedPreferences("MainActivity", 0);
+        prefs.edit().putInt("steering_protocol", 0).commit();
+        assertEquals(-1, SteeringProtocol.vendorCommand(prefs, "SRC"));
+        pressSrc();
+        assertTrue(writes.isEmpty());
+        prefs.edit().putInt("steering_cs35plus_vendor_SRC", 203).commit();
+        for (boolean visible : new boolean[]{true, false}) {
+            setField(service, "clientVisible", visible);
+            pressSrc();
+            assertWrite(8, new byte[]{(byte) 203, 0, 0, 0});
+        }
+    }
+
+    @Test public void sidebarLearnsSrcAndOnlyCapturesWhileLearning() throws Exception {
+        var activity = startActivity();
+        try {
+            MainActivity main = activity.get();
+            var prefs = main.getPreferences(0);
+            main.showSettings();
+            if (S111) find(main, "方控学习").performClick();
+            else main.showSteeringLearning();
+            assertTrue(main.isSteeringPage());
+            assertTrue(find(main, "学习上一曲 / 挂断").isShown());
+            assertTrue(find(main, "学习下一曲 / 接听").isShown());
+            assertEquals(10001, SteeringProtocol.vendorCommand(prefs, "PRE"));
+            find(main, "学习播放 / 暂停").performClick();
+            assertTrue(find(main, "学习播放 / 暂停").isSelected());
+            pressSrc();
+            assertEquals(203, SteeringProtocol.vendorCommand(prefs, "SRC"));
+            assertFalse(find(main, "学习播放 / 暂停").isSelected());
+            assertTrue(find(main, "单击：厂家 SRC").isShown());
+            assertTrue(writes.isEmpty());
+
+            find(main, "学习返回").performClick();
+            find(main, "取消学习").performClick();
+            pressSrc();
+            assertEquals(203, SteeringProtocol.vendorCommand(prefs, "SRC"));
+            find(main, "学习返回").performClick();
+            if (S111) find(main, "仪表投射").performClick();
+            else main.showSettings();
+            if (S111) find(main, "方控学习").performClick();
+            else main.showSteeringLearning();
+            setField(service, "session", session);
+            setField(session, "phonePlugged", true);
+            service.phonePlugged = true;
+            pressSrc();
+            assertWrite(8, new byte[]{(byte) 203, 0, 0, 0});
+            assertEquals(203, SteeringProtocol.vendorCommand(prefs, "SRC"));
+        } finally {
+            activity.pause().stop().destroy();
+        }
+    }
+
+    @Test public void oldGenericSelectionCannotOverrideCs35PlusOrItsLearnedKeys() {
+        var prefs = service.getSharedPreferences("MainActivity", 0);
+        String genericKey = "steering_key_" + KeyEvent.KEYCODE_F8;
+        prefs.edit().putInt("steering_protocol", 0).putBoolean("steering_protocol_migrated", true)
+                .putInt(genericKey, 106).putInt("steering_cs35plus_key_" + KeyEvent.KEYCODE_F8, 200)
+                .putInt("steering_cs35plus_vendor_SRC", 203).commit();
+        var activity = startActivity();
+        try {
+            MainActivity main = activity.get();
+            main.showSteeringLearning();
+            assertTrue(main.isSteeringPage());
+            for (String label : new String[]{"方控协议", "通用", "长安 CS35Plus"}) {
+                ArrayList<View> matches = new ArrayList<>();
+                main.findViewById(android.R.id.content).findViewsWithText(matches, label, View.FIND_VIEWS_WITH_TEXT);
+                assertTrue(label, matches.isEmpty());
+            }
+            assertEquals(200, service.mediaCommand(KeyEvent.KEYCODE_F8));
+            assertTrue(find(main, "单击：厂家 SRC").isShown());
+            assertEquals(10001, SteeringProtocol.vendorCommand(prefs, "PRE"));
+            assertEquals(200, SteeringProtocol.vendorCommand(prefs, "VR"));
+            assertEquals(10003, SteeringProtocol.vendorCommand(prefs, "VR", true));
+            find(main, "学习播放 / 暂停").performClick();
+            pressF8(main);
+            assertEquals(203, SteeringProtocol.androidCommand(prefs, KeyEvent.KEYCODE_F8));
+            find(main, "清除已学习按键").performClick();
+            ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            shadowOf(Looper.getMainLooper()).idle();
+            assertEquals(-1, SteeringProtocol.androidCommand(prefs, KeyEvent.KEYCODE_F8));
+            assertEquals(10002, SteeringProtocol.vendorCommand(prefs, "NEXT"));
+            assertEquals(-1, SteeringProtocol.vendorCommand(prefs, "SRC"));
+            assertEquals(106, prefs.getInt(genericKey, -1));
+            main.onBackPressed();
+            if (!S111) main.onBackPressed();
+            assertFalse(getField(main, "settingsVisible"));
+        } finally {
+            activity.pause().stop().destroy();
+        }
+    }
+
+    private static View find(MainActivity main, String label) {
+        ArrayList<View> matches = new ArrayList<>();
+        main.findViewById(android.R.id.content).findViewsWithText(matches, label,
+                View.FIND_VIEWS_WITH_TEXT | View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
+        for (View view : matches) {
+            if (view.isShown()) return view;
+        }
+        throw new AssertionError("Missing control: " + label);
+    }
+
+    private static void pressF8(MainActivity main) {
+        main.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_F8));
+        main.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_F8));
+    }
+
+    private void pressSrc() throws Exception {
+        for (String phase : new String[]{"DOWN", "DOWN", "UP"}) {
+            service.sendBroadcast(new Intent(ConnectionService.VENDOR_KEY_ACTION)
+                    .putExtra("Key_code", "SRC").putExtra("Key_state", phase));
+            shadowOf(Looper.getMainLooper()).idle();
+        }
+        ExecutorService sender = getField(session, "controlExecutor");
+        sender.submit(() -> {}).get(2, TimeUnit.SECONDS);
+    }
+
+    private void assertWrite(int command, byte[] payload) throws Exception {
+        byte[] header = writes.poll(2, TimeUnit.SECONDS);
+        assertNotNull(header);
+        assertEquals(command, ProtocolFrame.decodeHeader(header, 0, 1024).getCommand());
+        assertArrayEquals(payload, writes.poll(2, TimeUnit.SECONDS));
+        assertTrue(writes.isEmpty());
+    }
+}

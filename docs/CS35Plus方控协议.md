@@ -1,6 +1,6 @@
 # 长安 CS35 Plus 方控与 CarPlay 盒子指令
 
-适用于 PlayAuto 的 CCPA、CCPW 连接会话。本文核对了 `main`（基于 `e69ef8b`，含本次 SRC 扩展）与 `S111-car`（`180fea0`）的应用层代码。范围从车机 Android 广播到 USB Bulk OUT，不包含方向盘至车机的 CAN 帧。
+标准版和 S111 版共用此实现，适用于 CCPA、CCPW。本文记录从车机 Android 广播到 USB Bulk OUT 的处理流程。
 
 **发给盒子的主命令固定为 `CMD 8`。** 每个动作子命令占 4 字节，按小端序编码。例如无通话时按下一曲，车机广播 `NEXT`，应用分发 `10002`，长安协议转换为 `10005`，盒子最终收到 `CMD 8 / 204`。应用内部的 `10001～10005` 不写入 USB 负载。
 
@@ -17,11 +17,7 @@
 | `SRC` 音源键 | 首次 DOWN | 无内置绑定 | 由学习结果决定 | 由学习结果决定 |
 | `MAIN` 面板触摸键 | DOWN | 无内置绑定 | 由学习结果决定 | 由学习结果决定 |
 
-**分支决定默认行为。**
-
-- `main` 在「设置 → 个性化 → 方控学习 → 方控协议」选择「长安 CS35Plus」。选中后 VR 有上述默认绑定，PRE 和 NEXT 需要分别学习「上一曲 / 挂断」与「下一曲 / 接听」。厂家广播只在 Activity 前台接收。
-- `S111-car` 在没有已保存配置时默认使用长安协议，并内置 PRE、NEXT、VR。连接服务存活时可在后台接收厂家广播，设置菜单隐藏了学习入口。若从旧版覆盖安装，已有协议选择和学习记录仍可能生效。
-- 在 `main` 上执行 `build-apk.sh` 生成的两份 APK 共用方控代码。仅凭文件名 `AppleCarplay-S111.apk` 无法判断是否包含 `S111-car` 分支的后台接收和默认绑定。
+两版固定使用长安 CS35Plus，连接服务在前后台都接收厂家广播。覆盖安装后沿用已有的长安绑定，忽略旧版的「通用」协议选择。标准版在「设置 → 个性化」中打开「方控学习」，S111 版直接从设置侧栏打开。
 
 ## 2. 车机发给应用的广播
 
@@ -33,7 +29,8 @@
 
 字段名和取值区分大小写。上一曲是 `PRE`。接收器支持普通广播和有序广播，未调用 `abortBroadcast()`。其他车机应用仍可能响应同一按键。
 
-- SRC 是本次在 `main` 新增的单击学习键，`S111-car` 的 `180fea0` 尚未收录。选择要绑定的功能后按下并松开 SRC，绑定成功会显示「厂家 SRC」。未学习或清除绑定后，PlayAuto 不下发指令。
+- SRC 默认没有绑定动作。在「方控学习」中点击「播放 / 暂停」等目标功能，再按下并松开 SRC。学习成功后该功能下方显示「单击：厂家 SRC」。若绑定播放或暂停，手机接入后前后台均可发送 `8 / 203`。
+- 切换菜单时自动取消正在进行的学习。「清除已学习按键」会恢复长安默认绑定，保留旧版通用协议的学习记录。
 - PRE、NEXT、SRC 在运行时按下触发，松开只复位。学习时需按下再松开。重复 DOWN 不连发，丢失 UP 时，距上次 DOWN 超过 5 秒后允许重新识别。
 - VR 用 DOWN 到 UP 的本地时间差区分长短按。长按触发后松手不补发主页。若计时任务尚未执行，UP 也会按持续时长判定。无需发送 `LONG_EVENT`。
 - MAIN 允许只有 DOWN，相邻有效触发至少间隔 350 ms。
@@ -109,7 +106,7 @@ writeFrame(frame);
 
 ## 6. 验证与排查
 
-在测试设备上连接 CarPlay，确认没有来电或通话，退出按键学习状态。使用长安协议并确认 NEXT 已绑定。多台设备连接时，在每个 `adb` 后加 `-s 设备序列号`。
+在测试设备上连接 CarPlay，确认没有来电或通话，退出按键学习状态。确认 NEXT 使用默认绑定。多台设备连接时，在每个 `adb` 后加 `-s 设备序列号`。
 
 先在一个终端观察日志。
 
@@ -126,7 +123,7 @@ adb shell am broadcast -a com.coagent.intent.action.KEY_CHANGED -p cn.autoplay.r
 
 | 观察到的日志 | 如何判断 |
 |---|---|
-| 没有 `vendor_broadcast` | 检查协议选择、前后台接收条件、广播 Action 和包名 |
+| 没有 `vendor_broadcast` | 检查连接服务是否运行、广播 Action 和包名 |
 | 只有 `vendor_broadcast` | 检查两个字符串字段、绑定、学习状态及手机接入状态 |
 | `Duplicate steering event suppressed` | 同一个动作由不同来源重复上报，已去重 |
 | `command_queued ... callState=0 wireCommands=[204]` | 下一曲映射正确，接下来检查 USB 写入和手机响应 |
@@ -136,6 +133,6 @@ adb shell am broadcast -a com.coagent.intent.action.KEY_CHANGED -p cn.autoplay.r
 ## 7. 源码索引
 
 - [VendorKeys.java](../app/src/main/java/cn/autoplay/replacement/VendorKeys.java) 和 [SteeringProtocol.java](../app/src/main/java/cn/autoplay/replacement/SteeringProtocol.java) 定义按键、长按判定和协议映射。
-- [MainActivity.java](../app/src/main/java/cn/autoplay/replacement/MainActivity.java) 和 [ConnectionService.java](../app/src/main/java/cn/autoplay/replacement/ConnectionService.java) 负责接收、去重与分发。
+- [CarPlayActivity.java](../app/src/main/java/cn/autoplay/replacement/CarPlayActivity.java) 和 [ConnectionService.java](../app/src/main/java/cn/autoplay/replacement/ConnectionService.java) 负责接收、去重与分发。
 - [BoxProtocolSession.java](../app/src/main/java/cn/autoplay/replacement/BoxProtocolSession.java) 处理电话状态、子命令和分段写入。[ProtocolFrame.java](../app/src/main/java/cn/autoplay/replacement/ProtocolFrame.java) 负责帧编码。
 - [盒子 USB 协议](box-protocol.md) 提供基础协议背景。方控行为以上述版本的发送代码为准。

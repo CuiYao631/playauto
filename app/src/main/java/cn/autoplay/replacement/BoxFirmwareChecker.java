@@ -172,7 +172,11 @@ public final class BoxFirmwareChecker {
                     if (code != 200) {
                         return "下载失败，HTTP " + code;
                     }
-                    long total = conn.getContentLengthLong();
+                    // The 50 MiB limit fits an int. getContentLengthLong() is absent on KitKat.
+                    long total = conn.getContentLength();
+                    if (total > BoxProtocolSession.MAX_FIRMWARE_SIZE) {
+                        return "固件包超过 50MB 上限";
+                    }
                     File target = new File(targetDir, FIRMWARE_FILE_NAME);
                     if (targetDir != null && !targetDir.exists() && !targetDir.mkdirs()) {
                         return "无法创建固件缓存目录";
@@ -184,18 +188,21 @@ public final class BoxFirmwareChecker {
                         byte[] buffer = new byte[64 * 1024];
                         int read;
                         while ((read = input.read(buffer)) != -1) {
+                            if (downloaded + read > BoxProtocolSession.MAX_FIRMWARE_SIZE) {
+                                throw new IOException("固件包超过 50MB 上限");
+                            }
                             output.write(buffer, 0, read);
                             digest.update(buffer, 0, read);
                             downloaded += read;
                             publishProgress(downloaded, total);
                         }
-                    }
-                    if (downloaded <= 0) {
-                        return "下载内容为空";
-                    }
-                    if (downloaded > BoxProtocolSession.MAX_FIRMWARE_SIZE) {
+                    } catch (IOException failure) {
                         target.delete();
-                        return "固件包超过 50MB 上限";
+                        throw failure;
+                    }
+                    if (downloaded <= 0 || (total > 0 && downloaded != total)) {
+                        target.delete();
+                        return "固件下载不完整";
                     }
                     String md5 = toHex(digest.digest());
                     if (!info.id.isEmpty() && !info.id.equalsIgnoreCase(md5)) {

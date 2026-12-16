@@ -919,13 +919,23 @@ public final class ProtocolFrameSelfTest {
         check(state.isPressed(key), "matching key recognized");
         state.reset();
 
-        testVendorVoiceDefaults();
+        testVendorDefaults();
     }
 
-    /** 厂家语音键：单击主页、长按 Siri 的默认绑定与学习覆盖。 */
-    private static void testVendorVoiceDefaults() {
-        check(SteeringProtocol.DEFAULT_VR_SINGLE == 200, "default single is home");
-        check(SteeringProtocol.DEFAULT_VR_LONG == 10003, "default long is siri");
+    private static void testVendorDefaults() {
+        check(SteeringProtocol.playbackAction(10001) == 10004
+                        && SteeringProtocol.playbackAction(10002) == 10005,
+                "CS35Plus previous hangs up and next answers");
+        check(SteeringProtocol.defaultVendorCommand("PRE", false) == 10001, "PRE defaults to previous");
+        check(SteeringProtocol.defaultVendorCommand("NEXT", false) == 10002, "NEXT defaults to next");
+        check(SteeringProtocol.defaultVendorCommand("PRE", true) == -1
+                        && SteeringProtocol.defaultVendorCommand("NEXT", true) == -1,
+                "track buttons have no long-press default");
+        check(SteeringProtocol.defaultVendorCommand("MAIN", false) == -1, "MAIN remains unbound");
+        int vrSingle = SteeringProtocol.defaultVendorCommand("VR", false);
+        int vrLong = SteeringProtocol.defaultVendorCommand("VR", true);
+        check(vrSingle == 200, "default single is home");
+        check(vrLong == 10003, "default long is siri");
         check(SteeringProtocol.vendorBindingSuffix("VR", false).equals("VR"),
                 "vendor single suffix is bare code");
         check(SteeringProtocol.vendorBindingSuffix("VR", true).equals("long_VR"),
@@ -938,13 +948,11 @@ public final class ProtocolFrameSelfTest {
 
         // 状态机同样适用于厂家广播码
         SteeringProtocol.PressState vendor = new SteeringProtocol.PressState();
-        vendor.begin("VR", SteeringProtocol.DEFAULT_VR_SINGLE,
-                SteeringProtocol.DEFAULT_VR_LONG, 1000);
-        check(vendor.longActionIfDue(1800) == SteeringProtocol.DEFAULT_VR_LONG,
+        vendor.begin("VR", vrSingle, vrLong, 1000);
+        check(vendor.longActionIfDue(1800) == vrLong,
                 "vendor VR long press fires siri at 800ms");
-        vendor.begin("VR", SteeringProtocol.DEFAULT_VR_SINGLE,
-                SteeringProtocol.DEFAULT_VR_LONG, 3000);
-        check(vendor.finish(3150) == SteeringProtocol.DEFAULT_VR_SINGLE,
+        vendor.begin("VR", vrSingle, vrLong, 3000);
+        check(vendor.finish(3150) == vrSingle,
                 "vendor VR short press sends home");
     }
 

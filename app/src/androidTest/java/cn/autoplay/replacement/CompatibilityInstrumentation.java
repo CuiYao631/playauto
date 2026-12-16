@@ -6,7 +6,6 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.ServiceConnection;
-import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.drawable.Drawable;
@@ -32,9 +31,6 @@ public final class CompatibilityInstrumentation extends Instrumentation {
     @Override public void onStart() {
         Bundle result = new Bundle();
         Context context = getTargetContext();
-        SharedPreferences prefs = context.getSharedPreferences("MainActivity", Context.MODE_PRIVATE);
-        boolean hadTheme = prefs.contains("theme_mode");
-        int theme = prefs.getInt("theme_mode", 0);
         MainActivity activity = null;
         try {
             activity = (MainActivity) startActivitySync(new Intent(context, MainActivity.class)
@@ -49,21 +45,30 @@ public final class CompatibilityInstrumentation extends Instrumentation {
             require(android.graphics.Color.alpha(bitmap.getPixel(96, 96)) == 255,
                     "Launcher icon must render");
             bitmap.recycle();
-            for (int mode : new int[]{1, 2}) {
-                runOnMainSync(() -> {
-                    prefs.edit().putInt("theme_mode", mode).commit();
-                    main.refreshTheme();
-                    main.showSettings();
-                    main.showMore();
-                    main.showSteeringLearning();
-                    main.showEnvironmentCheck();
-                });
-                android.os.SystemClock.sleep(850);
-                waitForIdleSync();
-                runOnMainSync(main::showMain);
-                require(main.getWindow().getDecorView().getWidth() > 0,
-                        "Light/dark home and settings must remain laid out");
-            }
+            runOnMainSync(() -> {
+                main.showSettings();
+                android.view.View root = main.findViewById(android.R.id.content);
+                String[] controls = Ui.USE_WALLPAPER
+                        ? new String[]{"返回车机主页", "用户中心", "原车语音"}
+                        : new String[]{"查看连接详情"};
+                for (String label : controls) {
+                    java.util.ArrayList<android.view.View> found = new java.util.ArrayList<>();
+                    root.findViewsWithText(found, label, android.view.View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
+                    require(found.size() == 1 && found.get(0).isClickable(), "Missing corner action: " + label);
+                }
+                main.showMore();
+                main.showSteeringLearning();
+                main.showSettings();
+                java.util.ArrayList<android.view.View> tabs = new java.util.ArrayList<>();
+                main.getWindow().getDecorView().findViewsWithText(tabs, "环境检测",
+                        android.view.View.FIND_VIEWS_WITH_TEXT);
+                require(tabs.size() == 1 && tabs.get(0).performClick(), "Environment tab must open");
+            });
+            android.os.SystemClock.sleep(850);
+            waitForIdleSync();
+            runOnMainSync(main::showMain);
+            require(main.getWindow().getDecorView().getWidth() > 0,
+                    "Home and settings must remain laid out");
             require(AndroidCompat.decoders().length > 0, "Codec enumeration must work");
             require(cn.manstep.phonemirrorBox.BoxInterface.BoxCore.isAvailable(),
                     "Native protocol library must load: "
@@ -77,17 +82,7 @@ public final class CompatibilityInstrumentation extends Instrumentation {
         } catch (Exception | AssertionError failure) {
             result.putString("failure", android.util.Log.getStackTraceString(failure));
         } finally {
-            SharedPreferences.Editor editor = prefs.edit();
-            if (hadTheme) editor.putInt("theme_mode", theme);
-            else editor.remove("theme_mode");
-            editor.commit();
-            if (activity != null) {
-                MainActivity main = activity;
-                runOnMainSync(() -> {
-                    main.refreshTheme();
-                    main.finish();
-                });
-            }
+            if (activity != null) runOnMainSync(activity::finish);
         }
         finish(result.getBoolean("compatibility_passed", false)
                 ? Activity.RESULT_OK : Activity.RESULT_CANCELED, result);

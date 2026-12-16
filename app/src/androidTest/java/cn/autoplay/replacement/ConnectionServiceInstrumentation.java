@@ -50,7 +50,7 @@ public final class ConnectionServiceInstrumentation extends Instrumentation {
                     "Hardware-free foreground test requires API 28-33; API 34+ needs a real USB grant");
             Activity activity = launchActivity();
             testOriginalVideoPreferences();
-            testThemeTransitionBackground((MainActivity) activity);
+            testWallpaperBackground((MainActivity) activity);
             android.graphics.drawable.Drawable launcherIcon =
                     context.getPackageManager().getApplicationIcon(context.getPackageName());
             require(launcherIcon instanceof android.graphics.drawable.BitmapDrawable,
@@ -138,33 +138,18 @@ public final class ConnectionServiceInstrumentation extends Instrumentation {
     }
 
     private void testNativeUsbTransport(MainActivity activity) throws Exception {
-        SharedPreferences prefs = getTargetContext().getSharedPreferences("MainActivity", Context.MODE_PRIVATE);
-        boolean hadMode = prefs.contains("usb_transport");
-        int previousMode = prefs.getInt("usb_transport", 0);
-        try {
-            runOnMainSync(() -> {
-                prefs.edit().remove("usb_transport").commit();
-                require(observed.usbDiagnostics().contains("选择通道：Android USB"),
-                        "Android USB must remain the default");
-                activity.showSettings();
-                require(containsText(activity.getWindow().getDecorView(), "USB 通道"),
-                        "Settings must expose the USB transport selector");
-                prefs.edit().putInt("usb_transport", 1).commit();
-                activity.onUsbTransportChanged();
-                observed.retryUsbPermission();
-                require(observed.usbDiagnostics().contains("选择通道：Native USB")
-                                && !observed.isNativeUsbConnected(),
-                        "Selecting native USB without a box must not claim a connection");
-                require(observed.boxStatus.contains("未检测到支持的 USB 设备"),
-                        "Native retry without a box must report absence");
-                activity.showMain();
-            });
-        } finally {
-            SharedPreferences.Editor editor = prefs.edit();
-            if (hadMode) editor.putInt("usb_transport", previousMode);
-            else editor.remove("usb_transport");
-            editor.commit();
-        }
+        runOnMainSync(() -> {
+            activity.showSettings();
+            require(!containsText(activity.getWindow().getDecorView(), "USB 通道"),
+                    "The retired USB transport selector should not be exposed");
+            observed.retryUsbPermission();
+            require(observed.usbDiagnostics().contains("当前通道：未连接")
+                            && !observed.isNativeUsbConnected(),
+                    "USB retry without a box must not claim a connection");
+            require(observed.boxStatus.contains("未检测到支持的 USB 设备"),
+                    "USB retry without a box must report absence");
+            activity.showMain();
+        });
 
         FakeUsbDriver driver = new FakeUsbDriver();
         NativeUsbConnection transport = NativeUsbConnection.open(driver, 0x1314, 0x1520);
@@ -337,56 +322,31 @@ public final class ConnectionServiceInstrumentation extends Instrumentation {
         public void release() { releases++; }
     }
 
-    private void testThemeTransitionBackground(MainActivity activity) {
+    private void testWallpaperBackground(MainActivity activity) {
         SharedPreferences prefs = getTargetContext().getSharedPreferences("MainActivity", Context.MODE_PRIVATE);
         boolean hadTheme = prefs.contains("theme_mode");
         int previous = prefs.getInt("theme_mode", 0);
         try {
+            prefs.edit().putInt("theme_mode", 1).commit();
             runOnMainSync(() -> {
-                prefs.edit().remove("theme_mode").commit();
-                activity.refreshTheme();
-                require(Ui.TEXT == android.graphics.Color.parseColor("#F3F4F6"),
-                        "No saved theme, including after reset, must select dark mode");
+                activity.refreshUiLayout();
+                Runnable[] pages = {activity::showSettings, activity::showMore,
+                        activity::showSteeringLearning, activity::showMain};
+                for (Runnable page : pages) {
+                    page.run();
+                    android.graphics.drawable.Drawable background =
+                            activity.getWindow().getDecorView().getBackground();
+                    require(background instanceof android.graphics.drawable.ColorDrawable
+                                    && ((android.graphics.drawable.ColorDrawable) background).getColor()
+                                    == android.graphics.Color.TRANSPARENT,
+                            "An old light theme preference must not cover the vehicle wallpaper");
+                }
             });
-            for (int mode : new int[]{2, 1, 2}) {
-                runOnMainSync(() -> {
-                    prefs.edit().putInt("theme_mode", mode).commit();
-                    activity.refreshTheme();
-                    Runnable[] pages = {activity::showSettings, activity::showMore,
-                            activity::showAdvanced, activity::showSteeringLearning, activity::showMain};
-                    for (Runnable page : pages) {
-                        page.run();
-                        android.graphics.drawable.Drawable background =
-                                activity.getWindow().getDecorView().getBackground();
-                        android.graphics.Rect originalBounds =
-                                new android.graphics.Rect(background.getBounds());
-                        android.graphics.Bitmap pixel = android.graphics.Bitmap.createBitmap(
-                                1, 1, android.graphics.Bitmap.Config.ARGB_8888);
-                        try {
-                            background.setBounds(0, 0, 1, 1);
-                            background.draw(new android.graphics.Canvas(pixel));
-                            int color = pixel.getPixel(0, 0);
-                            require(android.graphics.Color.alpha(color) == 255,
-                                    "Page fade must expose an opaque window background");
-                            require(mode == 2
-                                            ? android.graphics.Color.red(color) < 40
-                                            : android.graphics.Color.red(color) > 220,
-                                    "Window behind page fades must follow the selected theme");
-                        } finally {
-                            background.setBounds(originalBounds);
-                            pixel.recycle();
-                        }
-                    }
-                });
-            }
         } finally {
-            runOnMainSync(() -> {
-                SharedPreferences.Editor editor = prefs.edit();
-                if (hadTheme) editor.putInt("theme_mode", previous);
-                else editor.remove("theme_mode");
-                editor.commit();
-                activity.refreshTheme();
-            });
+            SharedPreferences.Editor editor = prefs.edit();
+            if (hadTheme) editor.putInt("theme_mode", previous);
+            else editor.remove("theme_mode");
+            editor.commit();
         }
     }
 
@@ -428,13 +388,13 @@ public final class ConnectionServiceInstrumentation extends Instrumentation {
 
 
     private Object activityField(Activity activity, String name) throws Exception {
-        Field field = MainActivity.class.getDeclaredField(name);
+        Field field = CarPlayActivity.class.getDeclaredField(name);
         field.setAccessible(true);
         return field.get(activity);
     }
 
     private void setActivityField(Activity activity, String name, int value) throws Exception {
-        Field field = MainActivity.class.getDeclaredField(name);
+        Field field = CarPlayActivity.class.getDeclaredField(name);
         field.setAccessible(true);
         field.setInt(activity, value);
     }
@@ -587,10 +547,8 @@ public final class ConnectionServiceInstrumentation extends Instrumentation {
                 host.addView(renderer, new android.widget.FrameLayout.LayoutParams(64, 64));
                 activity.setContentView(host);
                 if (mode == 3) {
-                    View original = renderer.getChildAt(0);
-                    renderer.setTextureRendering(true);
-                    require(original == renderer.getChildAt(0) && original instanceof OpenH264GlView,
-                            "System Texture preference must not replace original GLES2 rendering");
+                    require(renderer.getChildAt(0) instanceof OpenH264GlView,
+                            "Software decoding must use GLES2 rendering");
                 }
             });
             waitForIdleSync();
@@ -683,13 +641,13 @@ public final class ConnectionServiceInstrumentation extends Instrumentation {
                         "Home logo and prompt must not overlap");
                 require(centerBounds.height() == center.getHeight(), "Home logo must not be clipped");
                 require(promptBounds.height() == prompt.getHeight(), "Home prompt must not be clipped");
-                Method requested = MainActivity.class.getDeclaredMethod("getRequestedVideoSize");
+                Method requested = CarPlayActivity.class.getDeclaredMethod("getRequestedVideoSize");
                 requested.setAccessible(true);
                 int[] canvas = (int[]) requested.invoke(activity);
                 require(canvas[0] >= canvas[1], "Session canvas must be landscape in either orientation");
             }
 
-            Method projection = MainActivity.class.getDeclaredMethod("setProjectionMode", boolean.class);
+            Method projection = CarPlayActivity.class.getDeclaredMethod("setProjectionMode", boolean.class);
             projection.setAccessible(true);
             int[] homeBeforeProjection = homeGeometry(activity);
             for (int[] stream : new int[][]{{1280, 720}, {1080, 2350}, {1920, 1080}}) {
@@ -834,7 +792,7 @@ public final class ConnectionServiceInstrumentation extends Instrumentation {
             {"盒子：协议握手完成", "手机：连接失败：车机 Wi-Fi 异常", "手机连接失败，请检查蓝牙与Wi-Fi后重试", "false"},
             {"盒子：协议通信失败：test", "手机：未连接", "设备连接失败，请重新插拔设备", "false"},
         };
-        Field plugged = MainActivity.class.getDeclaredField("phonePlugged");
+        Field plugged = CarPlayActivity.class.getDeclaredField("phonePlugged");
         plugged.setAccessible(true);
         for (int i = 0; i < cases.length; i++) {
             String[] test = cases[i];
@@ -895,18 +853,11 @@ public final class ConnectionServiceInstrumentation extends Instrumentation {
         } finally {
             removeMonitor(overlayMonitor);
         }
-        Field bluetoothField = SettingsScreens.class.getDeclaredField("bluetoothStatusText");
-        Field wifiField = SettingsScreens.class.getDeclaredField("wifiStatusText");
-        bluetoothField.setAccessible(true);
-        wifiField.setAccessible(true);
-        TextView bluetooth = (TextView) bluetoothField.get(screens);
-        TextView wifi = (TextView) wifiField.get(screens);
-        runOnMainSync(() -> screens.updateConnectionStatus(true, false));
-        require("已连接".contentEquals(bluetooth.getText()) && "未连接".contentEquals(wifi.getText()),
-                "Settings must display independent radio link states");
-        runOnMainSync(() -> screens.updateConnectionStatus(false, true));
-        require("未连接".contentEquals(bluetooth.getText()) && "已连接".contentEquals(wifi.getText()),
-                "Settings radio states must update while visible");
+        View settingsDecor = main.getWindow().getDecorView();
+        require(countViews(settingsDecor, Widgets.LinkIcon.class) == 1,
+                "Settings header must only show the back arrow");
+        require(containsText(settingsDecor, "环境检测") && containsText(settingsDecor, "重新检测"),
+                "Settings must provide environment checks and a retry action");
         runOnMainSync(() -> {
             box.setText("盒子：未连接");
             phone.setText("手机：未连接");
@@ -943,22 +894,23 @@ public final class ConnectionServiceInstrumentation extends Instrumentation {
 
     private void testSteeringLearning(MainActivity main) throws Exception {
         SharedPreferences prefs = getTargetContext().getSharedPreferences("MainActivity", Context.MODE_PRIVATE);
-        boolean hadProtocol = prefs.contains(SteeringProtocol.PREFERENCE);
-        int previousProtocol = prefs.getInt(SteeringProtocol.PREFERENCE, 0);
+        String logKey = SettingsScreens.STEERING_LOG_PREFERENCE;
+        boolean hadLog = prefs.contains(logKey);
+        boolean previousLog = prefs.getBoolean(logKey, false);
         String key = "steering_cs35plus_key_" + android.view.KeyEvent.KEYCODE_F8;
         boolean existed = prefs.contains(key);
         int previous = prefs.getInt(key, -1);
         try {
             testSteeringProtocolMigration();
-            prefs.edit().putInt(SteeringProtocol.PREFERENCE, 1).commit();
+            prefs.edit().putBoolean(logKey, true).commit();
             runOnMainSync(main::showSteeringLearning);
             waitForIdleSync();
             SettingsScreens screens = (SettingsScreens) activityField(main, "screens");
-            Field logField = SettingsScreens.class.getDeclaredField("steeringLog");
+            Field logField = SharedSettings.class.getDeclaredField("steeringLog");
             logField.setAccessible(true);
             TextView log = (TextView) logField.get(screens);
             java.util.concurrent.CountDownLatch delivered = new java.util.concurrent.CountDownLatch(1);
-            getTargetContext().sendOrderedBroadcast(new Intent(MainActivity.VENDOR_KEY_ACTION)
+            getTargetContext().sendOrderedBroadcast(new Intent(ConnectionService.VENDOR_KEY_ACTION)
                             .setPackage(getTargetContext().getPackageName())
                             .putExtra("Key_code", "NEXT").putExtra("Key_state", "UP"),
                     null, new android.content.BroadcastReceiver() {
@@ -977,7 +929,7 @@ public final class ConnectionServiceInstrumentation extends Instrumentation {
                             && log.getText().toString().contains("禁止中止标记：否")
                             && log.getText().toString().contains("当前行为：仅检测，不拦截"),
                     "Ordered broadcast must expose its real delivery type without claiming interception");
-            getTargetContext().sendBroadcast(new Intent(MainActivity.VENDOR_KEY_ACTION)
+            getTargetContext().sendBroadcast(new Intent(ConnectionService.VENDOR_KEY_ACTION)
                     .setPackage(getTargetContext().getPackageName())
                     .putExtra("Key_code", "DIAGNOSTIC").putExtra("Key_state", "NONE"));
             long diagnosticDeadline = SystemClock.elapsedRealtime() + 3000;
@@ -989,7 +941,7 @@ public final class ConnectionServiceInstrumentation extends Instrumentation {
             require(log.getText().toString().contains("广播类型：普通广播"),
                     "Unordered vendor broadcast must be identified as ordinary");
             CountDownLatch noAbortDelivered = new CountDownLatch(1);
-            getTargetContext().sendOrderedBroadcast(new Intent(MainActivity.VENDOR_KEY_ACTION)
+            getTargetContext().sendOrderedBroadcast(new Intent(ConnectionService.VENDOR_KEY_ACTION)
                             .setPackage(getTargetContext().getPackageName())
                             .addFlags(Intent.FLAG_RECEIVER_NO_ABORT)
                             .putExtra("Key_code", "DIAGNOSTIC").putExtra("Key_state", "NONE"),
@@ -1017,7 +969,7 @@ public final class ConnectionServiceInstrumentation extends Instrumentation {
                     "On-page log must detect press/release without learning");
             require(prefs.getInt(key, -1) == previous,
                     "Passive logging must not change learned bindings");
-            Field field = SettingsScreens.class.getDeclaredField("steeringBindings");
+            Field field = SharedSettings.class.getDeclaredField("steeringBindings");
             field.setAccessible(true);
             TextView[] bindings = (TextView[]) field.get(screens);
             require(bindings.length == 6 && bindings[0].isShown(),
@@ -1026,20 +978,20 @@ public final class ConnectionServiceInstrumentation extends Instrumentation {
             java.util.Map<String, ?> savedVendor = prefs.getAll();
             try {
                 for (String code : vendorCodes) {
-                    prefs.edit().remove(SteeringProtocol.vendorPrefix() + code).commit();
+                    prefs.edit().remove(SteeringProtocol.VENDOR_PREFIX + code).commit();
                     if ("SRC".equals(code)) {
                         require(SteeringProtocol.vendorCommand(prefs, code) == -1,
                                 "SRC must not trigger any action before learning");
                     }
                     runOnMainSync(() -> ((View) bindings[3].getParent().getParent()).performClick());
                     sendVendorBroadcast(code, "UP");
-                    require(!prefs.contains(SteeringProtocol.vendorPrefix() + code), "Orphan UP must not learn");
+                    require(!prefs.contains(SteeringProtocol.VENDOR_PREFIX + code), "Orphan UP must not learn");
                     sendVendorBroadcast(code, "DOWN");
                     if (!"MAIN".equals(code)) {
-                        require(!prefs.contains(SteeringProtocol.vendorPrefix() + code), "Physical key needs release");
+                        require(!prefs.contains(SteeringProtocol.VENDOR_PREFIX + code), "Physical key needs release");
                         sendVendorBroadcast(code, "UP");
                     }
-                    require(prefs.getInt(SteeringProtocol.vendorPrefix() + code, -1) == 10003
+                    require(prefs.getInt(SteeringProtocol.VENDOR_PREFIX + code, -1) == 10003
                                     && SteeringProtocol.vendorCommand(prefs, code) == 10003,
                             "Vendor key must bind through broadcast: " + code);
                     require(bindings[3].getText().toString().contains("厂家 " + code),
@@ -1047,12 +999,12 @@ public final class ConnectionServiceInstrumentation extends Instrumentation {
                 }
                 runOnMainSync(() -> ((View) bindings[0].getParent().getParent()).performClick());
                 sendVendorBroadcast("VR", "LONG_EVENT");
-                require(prefs.getInt(SteeringProtocol.vendorPrefix() + "VR", -1) == 10003, "Long state must not rebind");
+                require(prefs.getInt(SteeringProtocol.VENDOR_PREFIX + "VR", -1) == 10003, "Long state must not rebind");
                 runOnMainSync(screens::cancelSteeringLearning);
             } finally {
                 SharedPreferences.Editor editor = prefs.edit();
                 for (String code : vendorCodes) {
-                    String vendorKey = SteeringProtocol.vendorPrefix() + code;
+                    String vendorKey = SteeringProtocol.VENDOR_PREFIX + code;
                     Object value = savedVendor.get(vendorKey);
                     if (value instanceof Integer) editor.putInt(vendorKey, (Integer) value);
                     else editor.remove(vendorKey);
@@ -1072,7 +1024,7 @@ public final class ConnectionServiceInstrumentation extends Instrumentation {
             }
             require(java.util.Arrays.equals(BoxProtocolSession.steeringCommands(10001, 2), new int[]{300}),
                     "Incoming-call previous action must answer instead of skipping");
-            require(BoxProtocolSession.steeringCommands(10001, 1).length == 0,
+            require(java.util.Arrays.equals(BoxProtocolSession.steeringCommands(10001, 1), new int[]{300}),
                     "Answer button must not skip music during an active call");
             require(java.util.Arrays.equals(BoxProtocolSession.steeringCommands(10002, 2), new int[]{301})
                             && java.util.Arrays.equals(BoxProtocolSession.steeringCommands(10002, 1), new int[]{301}),
@@ -1132,32 +1084,19 @@ public final class ConnectionServiceInstrumentation extends Instrumentation {
                     android.view.KeyEvent.KEYCODE_F8)), "Leaving page must stop capturing keys");
             runOnMainSync(() -> {
                 main.showSteeringLearning();
-                ((View) bindings[0].getParent().getParent()).performClick();
-                prefs.edit().putInt(SteeringProtocol.PREFERENCE, 0).commit();
-                main.onSteeringProtocolChanged();
-                require(!screens.handleSteeringKey(new android.view.KeyEvent(android.view.KeyEvent.ACTION_UP,
-                                android.view.KeyEvent.KEYCODE_F8)),
-                        "Changing protocols must cancel learning");
-                require(containsText(main.getWindow().getDecorView(), "方控协议"),
-                        "Learning page must expose protocol selection");
-                require(!containsText(main.getWindow().getDecorView(), "已绑定：KEYCODE_F8"),
-                        "Default protocol must not display CS35Plus bindings");
-            });
-            sendVendorBroadcast("NEXT", "DOWN");
-            TextView currentLog = (TextView) logField.get(screens);
-            require("等待按键事件...".contentEquals(currentLog.getText()),
-                    "Default protocol must ignore vendor broadcasts and reset its log");
-            runOnMainSync(() -> {
-                prefs.edit().putInt(SteeringProtocol.PREFERENCE, 1).commit();
-                main.onSteeringProtocolChanged();
+                View page = main.getWindow().getDecorView();
+                require(!containsText(page, "方控协议") && !containsText(page, "长安 CS35Plus"),
+                        "CS35Plus learning must not show a protocol selector");
+                require(containsText(page, "上一曲 / 挂断") && containsText(page, "下一曲 / 接听"),
+                        "Learning must display the CS35Plus call actions");
                 require(observed.mediaCommand(android.view.KeyEvent.KEYCODE_F8) == 10002,
-                        "Media-session lookup must use the selected protocol bindings");
+                        "Media-session lookup must use the CS35Plus binding");
             });
         } finally {
             SharedPreferences.Editor editor = prefs.edit();
             if (existed) editor.putInt(key, previous); else editor.remove(key);
-            if (hadProtocol) editor.putInt(SteeringProtocol.PREFERENCE, previousProtocol);
-            else editor.remove(SteeringProtocol.PREFERENCE);
+            if (hadLog) editor.putBoolean(logKey, previousLog);
+            else editor.remove(logKey);
             editor.commit();
             runOnMainSync(main::showMain);
         }
@@ -1383,40 +1322,48 @@ public final class ConnectionServiceInstrumentation extends Instrumentation {
         SharedPreferences prefs = getTargetContext().getSharedPreferences("steering_protocol_test", Context.MODE_PRIVATE);
         String androidKey = "steering_key_138";
         String vendorKey = "steering_vendor_NEXT";
-        String migratedKey = SteeringProtocol.vendorPrefix() + "NEXT";
+        String migratedKey = SteeringProtocol.VENDOR_PREFIX + "NEXT";
         try {
-            prefs.edit().remove("steering_protocol_migrated").remove(SteeringProtocol.PREFERENCE)
+            prefs.edit().remove("steering_protocol_migrated").remove("steering_protocol")
                     .remove("steering_cs35plus_key_138").remove(migratedKey)
                     .putInt(androidKey, 10001).putInt(vendorKey, 10003).commit();
             SteeringProtocol.migrate(prefs);
-            require(!SteeringProtocol.vendorEnabled(prefs)
-                            && SteeringProtocol.androidCommand(prefs, 138) == 10001
-                            && SteeringProtocol.vendorCommand(prefs, "NEXT") == -1,
-                    "Default protocol must preserve Android bindings but disable vendor execution");
+            require(SteeringProtocol.vendorCommand(prefs, "PRE") == 10001
+                            && SteeringProtocol.vendorCommand(prefs, "NEXT") == 10003,
+                    "CS35Plus defaults must respect a migrated NEXT binding");
             require(!prefs.contains(vendorKey) && prefs.getInt(migratedKey, -1) == 10003,
                     "Legacy vendor bindings must migrate to CS35Plus");
-            prefs.edit().putInt(SteeringProtocol.PREFERENCE, 1).commit();
+            prefs.edit().remove(migratedKey).commit();
             require(SteeringProtocol.androidCommand(prefs, 138) == -1
-                            && SteeringProtocol.vendorCommand(prefs, "NEXT") == 10003,
-                    "CS35Plus must have independent Android bindings and migrated vendor bindings");
+                            && SteeringProtocol.vendorCommand(prefs, "NEXT") == 10002,
+                    "CS35Plus must use separate Android bindings and restore NEXT after clearing");
+            int previous = SteeringProtocol.playbackAction(SteeringProtocol.vendorCommand(prefs, "PRE"));
+            int next = SteeringProtocol.playbackAction(SteeringProtocol.vendorCommand(prefs, "NEXT"));
+            require(java.util.Arrays.equals(BoxProtocolSession.steeringCommands(previous, 0), new int[]{205})
+                            && java.util.Arrays.equals(BoxProtocolSession.steeringCommands(next, 0), new int[]{204})
+                            && java.util.Arrays.equals(BoxProtocolSession.steeringCommands(previous, 2), new int[]{301})
+                            && java.util.Arrays.equals(BoxProtocolSession.steeringCommands(next, 2), new int[]{300}),
+                    "CS35Plus PRE/NEXT must switch tracks or hang up/answer an incoming call");
             prefs.edit().putInt("steering_cs35plus_key_138", 10002).putInt(migratedKey, 203).commit();
             SteeringProtocol.migrate(prefs);
             require(SteeringProtocol.androidCommand(prefs, 138) == 10002
                             && SteeringProtocol.vendorCommand(prefs, "NEXT") == 203,
                     "Migration must not overwrite subsequently learned bindings");
-            prefs.edit().putInt(SteeringProtocol.PREFERENCE, 0).commit();
-            require(SteeringProtocol.androidCommand(prefs, 138) == 10001,
-                    "Switching back must restore the default Android binding");
+            prefs.edit().putInt("steering_protocol", 0).commit();
+            require(SteeringProtocol.androidCommand(prefs, 138) == 10002
+                            && SteeringProtocol.vendorCommand(prefs, "PRE") == 10001
+                            && SteeringProtocol.vendorCommand(prefs, "NEXT") == 203,
+                    "A legacy generic selection must not override CS35Plus bindings");
         } finally {
             prefs.edit().remove(androidKey).remove(vendorKey).remove(migratedKey)
                     .remove("steering_cs35plus_key_138").remove("steering_protocol_migrated")
-                    .remove(SteeringProtocol.PREFERENCE).commit();
+                    .remove("steering_protocol").commit();
         }
     }
 
     private void sendVendorBroadcast(String code, String state) throws InterruptedException {
         CountDownLatch delivered = new CountDownLatch(1);
-        getTargetContext().sendOrderedBroadcast(new Intent(MainActivity.VENDOR_KEY_ACTION)
+        getTargetContext().sendOrderedBroadcast(new Intent(ConnectionService.VENDOR_KEY_ACTION)
                         .setPackage(getTargetContext().getPackageName())
                         .putExtra("Key_code", code).putExtra("Key_state", state),
                 null, new android.content.BroadcastReceiver() {

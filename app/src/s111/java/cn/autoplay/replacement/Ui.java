@@ -15,81 +15,40 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 final class Ui {
-    static final int STATE_IDLE = 0;
-    static final int STATE_OK = 1;
-    static final int STATE_WAIT = 2;
-    static final int STATE_ERROR = 3;
+    static final boolean USE_WALLPAPER = true;
+    static final String BOX_SETTINGS = "盒子配置";
+    static final String BOX_ERROR = "CarPlay初始化失败";
+    static final String BOX_WAIT = "CarPlay初始化中";
+    static final String BOX_IDLE = "CarPlay未初始化";
+    static final int BAR_TEXT = Ui.TEXT, BAR_IDLE = Ui.IDLE, BAR_HIGHLIGHT = Ui.HIGHLIGHT,
+            BAR_CONTROL = Ui.CONTROL, BAR_SUCCESS = Ui.SUCCESS, BAR_WARNING = Ui.WARNING, BAR_ERROR = Ui.ERROR;
+    static int promptSize(boolean wide) { return wide ? 22 : 17; }
 
-    // Palette is swapped by applyTheme(); views read it when they are built.
-    static int BACKGROUND;
-    static int CARD;
-    static int TEXT;
-    static int TEXT_SECONDARY;
-    static int TEXT_DISABLED;
-    static int ACCENT;
-    static int ACCENT_SOFT;
-    static int CONTROL;
-    static int CONTROL_BORDER;
-    static int ON_ACCENT;
-    static int DIVIDER;
-    static int WARNING;
-    static int ERROR;
-    static int IDLE;
-    static int HIGHLIGHT;
-    static int SUCCESS;
-    static int RIPPLE;
-    static int BG_TOP;
-    static int BG_BOTTOM;
-
-    static {
-        applyTheme(false);
-    }
+    static final int BACKGROUND = 0xFF101B28;
+    static final int CARD = android.graphics.Color.TRANSPARENT;
+    static final int TEXT = 0xFFEAF3FF;
+    static final int TEXT_SECONDARY = 0xFFB0C6DC;
+    static final int ACCENT = 0xFFFFA451;
+    static final int ACCENT_SOFT = 0x663D5064;
+    static final int CONTROL = 0xFF203348;
+    static final int CONTROL_BORDER = 0xFF50677B;
+    static final int ON_ACCENT = 0xFF101B28;
+    static final int DIVIDER = 0x664D708A;
+    static final int WARNING = 0xFFFBC471;
+    static final int ERROR = 0xFFFF929E;
+    static final int IDLE = 0xFF909090;
+    static final int TEXT_DISABLED = 0xFF909090;
+    static final int SUCCESS = 0xFF67DCB2;
+    static final int HIGHLIGHT = 0xFF68DAFE;
+    static final int RIPPLE = 0x22FFFFFF;
+    static final int BG_TOP = 0xFF101C29;
+    static final int BG_BOTTOM = 0xFF101C29;
 
     private Ui() {
     }
 
-    static void applyTheme(boolean dark) {
-        if (dark) {
-            BACKGROUND = 0xFF080808;
-            CARD = 0xFF131417;
-            TEXT = 0xFFF5F5F5;
-            TEXT_SECONDARY = 0xFFB3B3B3;
-            ACCENT = 0xFF80B8FF;
-            ACCENT_SOFT = 0xFF242424;
-            CONTROL = 0xFF202226;
-            CONTROL_BORDER = 0xFF3D3D3D;
-            ON_ACCENT = 0xFF080808;
-            DIVIDER = 0xFF2B2D32;
-            WARNING = 0xFFFBC471;
-            ERROR = 0xFFFF929E;
-            IDLE = 0xFF909090;
-            TEXT_DISABLED = 0xFF909090;
-            SUCCESS = 0xFF67DCB2;
-            HIGHLIGHT = 0xFF68DAFE;
-            RIPPLE = 0x22FFFFFF;
-            BG_TOP = 0xFF000000;
-            BG_BOTTOM = 0xFF000000;
-        } else {
-            BACKGROUND = 0xFFEDF3FA;
-            CARD = 0xFFFFFFFF;
-            TEXT = 0xFF10223A;
-            TEXT_SECONDARY = 0xFF53637B;
-            TEXT_DISABLED = 0xFF637792;
-            ACCENT = 0xFF175ABA;
-            ACCENT_SOFT = 0xFFE3EEFF;
-            CONTROL = 0xFFE5EFFC;
-            CONTROL_BORDER = 0xFFAFC6E6;
-            ON_ACCENT = 0xFFFFFFFF;
-            DIVIDER = 0xFFDDE6F1;
-            WARNING = 0xFFB45309;
-            ERROR = 0xFFB42318;
-            IDLE = 0xFF637792;
-            SUCCESS = 0xFF13785D;
-            HIGHLIGHT = 0xFF176B9D;
-            RIPPLE = 0x14000000;
-            BG_TOP = 0xFFF5F9FE;
-            BG_BOTTOM = 0xFFE7EFF9;
-        }
+    static Drawable wallpaperTint() {
+        return new ColorDrawable(0x3307111D);
     }
 
     static GradientDrawable pageBackground() {
@@ -140,13 +99,13 @@ final class Ui {
 
     static void surfaceButton(View view) {
         Context context = view.getContext();
-        view.setBackground(ripple(RIPPLE, outlined(context, CONTROL, 14, DIVIDER), null));
+        view.setBackground(ripple(RIPPLE, outlined(context, CONTROL, 4, DIVIDER), null));
     }
 
     static LinearLayout card(Context context) {
         LinearLayout card = new LinearLayout(context);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(outlined(context, CARD, 18, DIVIDER));
+        card.setBackground(rounded(CARD, 0));
         if (Build.VERSION.SDK_INT >= 21) {
             card.setClipToOutline(true);
             card.setElevation(0);
@@ -180,7 +139,7 @@ final class Ui {
         Button button = new Button(context);
         button.setText(label);
         button.setAllCaps(false);
-        button.setTextSize(14 * fontScale(context));
+        button.setTextSize(17 * fontScale(context));
         button.setTypeface(Typeface.DEFAULT_BOLD);
         button.setTextColor(textColor);
         if (Build.VERSION.SDK_INT >= 21) button.setStateListAnimator(null);
@@ -190,7 +149,7 @@ final class Ui {
         button.setMinimumWidth(0);
         button.setPadding(dp(context, 16), dp(context, 10), dp(context, 16), dp(context, 10));
         button.setBackground(ripple(rippleColor,
-                rounded(fill, dp(context, 12)), null));
+                rounded(fill, dp(context, 4)), null));
         return button;
     }
 
@@ -222,91 +181,5 @@ final class Ui {
         states.addState(new int[0], content == null
                 ? new ColorDrawable(android.graphics.Color.TRANSPARENT) : content);
         return states;
-    }
-
-    /** Maps a free-form status message to the new state; unknown messages keep the current one. */
-    interface Classifier {
-        int classify(String message, int current);
-    }
-
-    static int classifyBox(String message, int current) {
-        // 音频、图标、视频解码都是「链路已建立」之后的功能问题，
-        // 拔插盒子也无法解决，不能据此把首页判定成「设备连接失败」。
-        if (message.contains("音频") || message.contains("图标") || message.contains("解码")) {
-            return current;
-        }
-        if (containsAny(message, "失败", "未通过", "无效", "异常", "未响应", "未加载", "已中断", "无法绑定")) {
-            return STATE_ERROR;
-        }
-        if (containsAny(message, "未连接", "已断开", "未检测到支持的 USB 设备", "USB 设备已拔出")) {
-            return STATE_IDLE;
-        }
-        if (containsAny(message, "握手完成", "Legacy CMD_OPEN", "视频帧")) {
-            return STATE_OK;
-        }
-        if (containsAny(message, "等待", "USB 通道已建立", "重发", "已发送", "正在")) {
-            return STATE_WAIT;
-        }
-        return current;
-    }
-
-    static int classifyPhone(String message, int current) {
-        if (message.contains("麦克风") && !message.contains("失败")) {
-            return current;
-        }
-        if (containsAny(message, "失败", "异常")) {
-            return STATE_ERROR;
-        }
-        if (containsAny(message, "未连接", "已断开", "等待手机连接", "等待盒子状态", "没有已配对手机")) {
-            return STATE_IDLE;
-        }
-        if (containsAny(message, "已连接", "工作中")) {
-            return STATE_OK;
-        }
-        if (containsAny(message, "等待", "已检测到", "唤醒", "连接阶段", "正在连接手机")) {
-            return STATE_WAIT;
-        }
-        return current;
-    }
-
-    private static boolean containsAny(String message, String... keywords) {
-        for (String keyword : keywords) {
-            if (message.contains(keyword)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /** Off-screen holder of the latest status message; the UI only shows its state as an icon. */
-    static final class StatusText extends TextView {
-        private final Classifier classifier;
-        private int state = STATE_IDLE;
-        private Runnable onChange;
-
-        StatusText(Context context, Classifier classifier) {
-            super(context);
-            this.classifier = classifier;
-        }
-
-        void setOnChange(Runnable onChange) {
-            this.onChange = onChange;
-        }
-
-        int getState() {
-            return state;
-        }
-
-        @Override
-        public void setText(CharSequence text, BufferType type) {
-            super.setText(text, type);
-            if (classifier == null) {
-                return;
-            }
-            state = classifier.classify(text == null ? "" : text.toString(), state);
-            if (onChange != null) {
-                onChange.run();
-            }
-        }
     }
 }

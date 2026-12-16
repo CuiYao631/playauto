@@ -29,28 +29,11 @@ BUILD_VERSION=$(TZ=Asia/Shanghai date '+%Y.%m.%d.%H%M')
 BUILD_VERSION_CODE=$(TZ=Asia/Shanghai date '+%y%m%d%H')
 
 rm -rf "$OUT_DIR"
-mkdir -p "$OUT_DIR/classes" "$OUT_DIR/dex" "$OUT_DIR/native"
-
+mkdir -p "$OUT_DIR/native" "$S111_DIR"
 mkdir -p "$OUT_DIR/mcu-api"
 find "$PROJECT_DIR/app/src/mcuApi/java" -name '*.java' -print0 |
     xargs -0 javac -source 17 -target 17 -d "$OUT_DIR/mcu-api"
 
-find "$PROJECT_DIR/app/src/main/java" -name '*.java' -print0 |
-    xargs -0 javac -source 17 -target 17 \
-        -classpath "$ANDROID_JAR:$OUT_DIR/mcu-api" \
-        -d "$OUT_DIR/classes"
-
-jar --create --file "$OUT_DIR/classes.jar" -C "$OUT_DIR/classes" .
-mkdir -p "$OUT_DIR/test-classes"
-find "$PROJECT_DIR/app/src/test/java" -name '*.java' -print0 |
-    xargs -0 javac -source 17 -target 17 \
-        -classpath "$OUT_DIR/classes:$ANDROID_JAR" \
-        -d "$OUT_DIR/test-classes"
-java -cp "$OUT_DIR/test-classes:$OUT_DIR/classes:$ANDROID_JAR" \
-    cn.autoplay.replacement.ProtocolFrameSelfTest
-
-"$BUILD_TOOLS/d8" --lib "$ANDROID_JAR" --classpath "$OUT_DIR/mcu-api" --min-api 19 \
-    --output "$OUT_DIR/dex" "$OUT_DIR/classes.jar"
 if [ -d "$APP_DIR/jniLibs" ]; then
     cp -R "$APP_DIR/jniLibs" "$OUT_DIR/native/lib"
 fi
@@ -73,15 +56,38 @@ if [ ! -f "$KEYSTORE" ]; then
     exit 1
 fi
 
-package_apk() {
-    manifest=$1
+build_edition() (
+    edition=$1
     variant_dir=$2
     apk=$3
-    shift 3
+    launcher=$4
+    edition_src="$PROJECT_DIR/app/src/$edition"
+    mkdir -p "$variant_dir/classes" "$variant_dir/dex"
+    echo "Building $edition ($BUILD_VERSION)"
+    sed -e "s|[$]{launcherIcon}|$launcher|g" \
+        -e "s|[$]{updateVariant}|$edition|g" \
+        "$APP_DIR/AndroidManifest.xml" > "$variant_dir/AndroidManifest.xml"
+
+    find "$APP_DIR/java" "$edition_src/java" -name '*.java' -print0 |
+        xargs -0 javac -source 17 -target 17 \
+            -classpath "$ANDROID_JAR:$OUT_DIR/mcu-api" \
+            -d "$variant_dir/classes"
+
+    jar --create --file "$variant_dir/classes.jar" -C "$variant_dir/classes" .
+    mkdir -p "$variant_dir/test-classes"
+    find "$PROJECT_DIR/app/src/test/java" -name '*.java' -print0 |
+        xargs -0 javac -source 17 -target 17 \
+            -classpath "$variant_dir/classes:$ANDROID_JAR" \
+            -d "$variant_dir/test-classes"
+    java -cp "$variant_dir/test-classes:$variant_dir/classes:$ANDROID_JAR" \
+        cn.autoplay.replacement.ProtocolFrameSelfTest
+
+    "$BUILD_TOOLS/d8" --lib "$ANDROID_JAR" --classpath "$OUT_DIR/mcu-api" --min-api 19 \
+        --output "$variant_dir/dex" "$variant_dir/classes.jar"
 
     "$BUILD_TOOLS/aapt" package -f \
-        -M "$manifest" \
-        "$@" \
+        -M "$variant_dir/AndroidManifest.xml" \
+        --auto-add-overlay -S "$edition_src/res" \
         -S "$APP_DIR/res" \
         -A "$APP_DIR/assets" \
         -I "$ANDROID_JAR" \
@@ -92,7 +98,7 @@ package_apk() {
         --rename-manifest-package cn.autoplay.replacement \
         -F "$variant_dir/base.apk"
     (
-        cd "$OUT_DIR/dex"
+        cd "$variant_dir/dex"
         zip -q -u "$variant_dir/base.apk" classes.dex
     )
     if [ -d "$OUT_DIR/native/lib" ]; then
@@ -109,19 +115,24 @@ package_apk() {
         --key-pass "pass:$KEY_PASS" \
         --out "$apk" "$variant_dir/aligned.apk"
     "$BUILD_TOOLS/apksigner" verify --verbose "$apk"
-}
 
-S111_STAGE="$OUT_DIR/s111"
-mkdir -p "$S111_STAGE/res/mipmap-mdpi" "$S111_DIR"
-sed -e 's|@mipmap/playauto_launcher|@mipmap/playauto_s111|g' \
-    -e 's|\(android:name="cn.autoplay.replacement.update_variant" android:value="\)standard"|\1s111"|' \
-    "$APP_DIR/AndroidManifest.xml" > "$S111_STAGE/AndroidManifest.xml"
-cp "$PROJECT_DIR/tools/s111/playauto_s111.png" "$S111_STAGE/res/mipmap-mdpi/"
+    # The installed marker selects the release asset on every subsequent update.
+    "$BUILD_TOOLS/aapt" dump xmltree "$apk" AndroidManifest.xml > "$variant_dir/manifest-tree.txt"
+    if ! grep -F -A 1 'cn.autoplay.replacement.update_variant' "$variant_dir/manifest-tree.txt" |
+            grep -Fq "=\"$edition\""; then
+        echo "Unexpected update channel for $apk" >&2
+        exit 1
+    fi
+)
 
 STANDARD_APK="$OUT_DIR/AppleCarplay-Release.apk"
+S111_STAGE="$OUT_DIR/s111"
 S111_APK="$S111_DIR/AppleCarplay-S111.apk"
-package_apk "$APP_DIR/AndroidManifest.xml" "$OUT_DIR" "$STANDARD_APK"
-package_apk "$S111_STAGE/AndroidManifest.xml" "$S111_STAGE" "$S111_STAGE/AppleCarplay-S111.apk" \
-    --auto-add-overlay -S "$S111_STAGE/res"
+build_edition standard "$OUT_DIR" "$STANDARD_APK" playauto_launcher
+build_edition s111 "$S111_STAGE" "$S111_STAGE/AppleCarplay-S111.apk" playauto_s111
+if cmp -s "$OUT_DIR/dex/classes.dex" "$S111_STAGE/dex/classes.dex"; then
+    echo "Standard and S111 unexpectedly share the same UI code" >&2
+    exit 1
+fi
 mv -f "$S111_STAGE/AppleCarplay-S111.apk" "$S111_APK"
 printf 'Built: %s\n' "$STANDARD_APK" "$S111_APK"

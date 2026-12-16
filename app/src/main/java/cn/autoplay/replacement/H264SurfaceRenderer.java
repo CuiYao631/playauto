@@ -93,6 +93,10 @@ public final class H264SurfaceRenderer extends FrameLayout
         addView(view, new FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
     }
 
+    void discardPendingFrames() {
+        frameQueue.clear();
+    }
+
     public void submitFrame(VideoFrame frame) {
         if (closed || frame == null) {
             return;

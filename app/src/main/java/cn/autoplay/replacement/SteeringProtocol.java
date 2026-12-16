@@ -3,8 +3,9 @@ package cn.autoplay.replacement;
 import android.content.SharedPreferences;
 
 final class SteeringProtocol {
-    static final String PREFERENCE = "steering_protocol";
-    static final String[] LABELS = {"默认", "长安 CS35Plus"};
+    // 两个版本固定使用长安 CS35Plus，忽略旧版的协议选择，保留两套历史绑定。
+    static final String ANDROID_PREFIX = "steering_cs35plus_key_";
+    static final String VENDOR_PREFIX = "steering_cs35plus_vendor_";
     private static final String MIGRATED = "steering_protocol_migrated";
 
     private SteeringProtocol() { }
@@ -15,7 +16,7 @@ final class SteeringProtocol {
         for (java.util.Map.Entry<String, ?> entry : prefs.getAll().entrySet()) {
             String key = entry.getKey();
             if (key.startsWith("steering_vendor_") && entry.getValue() instanceof Integer) {
-                String target = "steering_cs35plus_vendor_" + key.substring("steering_vendor_".length());
+                String target = VENDOR_PREFIX + key.substring("steering_vendor_".length());
                 if (!prefs.contains(target)) editor.putInt(target, (Integer) entry.getValue());
                 editor.remove(key);
             }
@@ -23,16 +24,11 @@ final class SteeringProtocol {
         editor.putBoolean(MIGRATED, true).apply();
     }
 
-    static boolean vendorEnabled(SharedPreferences prefs) {
-        return prefs.getInt(PREFERENCE, 0) == 1;
-    }
-
-    static int playbackAction(SharedPreferences prefs, int action) {
-        if (!vendorEnabled(prefs)) return action;
+    static int playbackAction(int action) {
         return action == 10001 ? 10004 : action == 10002 ? 10005 : action;
     }
 
-    /** 长按绑定的键名前缀，完整键形如 {@code steering_key_long_25}。 */
+    /** 长按绑定的键名前缀，完整键形如 {@code steering_cs35plus_key_long_25}。 */
     static final String LONG_SUFFIX = "long_";
     /** 区分单击与长按的按住时长阈值。 */
     static final long LONG_PRESS_MS = 800L;
@@ -134,17 +130,9 @@ final class SteeringProtocol {
         }
     }
 
-    static String androidPrefix(SharedPreferences prefs) {
-        return vendorEnabled(prefs) ? "steering_cs35plus_key_" : "steering_key_";
-    }
-
-    static String vendorPrefix() {
-        return "steering_cs35plus_vendor_";
-    }
-
     /** 学习时写入的偏好键：{@code <prefix>[long_]<keyCode>}。 */
-    static String androidBindingKey(SharedPreferences prefs, int keyCode, boolean longPress) {
-        return androidPrefix(prefs) + androidBindingSuffix(keyCode, longPress);
+    static String androidBindingKey(int keyCode, boolean longPress) {
+        return ANDROID_PREFIX + androidBindingSuffix(keyCode, longPress);
     }
 
     /** 键名后缀，不含协议前缀，便于离线自测。 */
@@ -164,19 +152,37 @@ final class SteeringProtocol {
      */
     static int androidCommand(SharedPreferences prefs, int keyCode, boolean longPress) {
         migrate(prefs);
-        return prefs.getInt(androidBindingKey(prefs, keyCode, longPress), -1);
+        return prefs.getInt(androidBindingKey(keyCode, longPress), -1);
     }
 
-    /** 厂家语音键的广播码。 */
-    static final String VENDOR_VR = "VR";
-    /** 语音键默认：单击返回主页。 */
-    static final int DEFAULT_VR_SINGLE = 200;
-    /** 语音键默认：长按唤醒 Siri。 */
-    static final int DEFAULT_VR_LONG = 10003;
+    /** 长安协议的内置绑定只在对应按键未学习时生效，清除学习记录即可恢复。 */
+    enum VendorDefault {
+        PREVIOUS("PRE", false, 10001),
+        NEXT("NEXT", false, 10002),
+        HOME("VR", false, 200),
+        SIRI("VR", true, 10003);
+
+        final String code;
+        final boolean longPress;
+        final int command;
+
+        VendorDefault(String code, boolean longPress, int command) {
+            this.code = code;
+            this.longPress = longPress;
+            this.command = command;
+        }
+    }
+
+    static int defaultVendorCommand(String code, boolean longPress) {
+        for (VendorDefault binding : VendorDefault.values()) {
+            if (binding.longPress == longPress && binding.code.equals(code)) return binding.command;
+        }
+        return -1;
+    }
 
     /** 学习时写入的厂家广播偏好键：{@code steering_cs35plus_vendor_[long_]<code>}。 */
-    static String vendorBindingKey(SharedPreferences prefs, String code, boolean longPress) {
-        return vendorPrefix() + vendorBindingSuffix(code, longPress);
+    static String vendorBindingKey(String code, boolean longPress) {
+        return VENDOR_PREFIX + vendorBindingSuffix(code, longPress);
     }
 
     /** 厂家广播键名后缀，不含协议前缀，便于离线自测。 */
@@ -188,23 +194,9 @@ final class SteeringProtocol {
         return vendorCommand(prefs, code, false);
     }
 
-    /**
-     * 读取厂家广播按键绑定的功能。
-     *
-     * <p>语音键（{@link #VENDOR_VR}）未学习时使用默认值：单击返回主页、长按唤醒 Siri，
-     * 可用「方控学习」覆盖。其他键保持原有行为（未学习即不响应）。
-     *
-     * @param longPress {@code true} 读取长按绑定，否则读取单击绑定
-     * @return 功能号；未绑定且无默认值时为 -1
-     */
     static int vendorCommand(SharedPreferences prefs, String code, boolean longPress) {
         migrate(prefs);
-        if (!vendorEnabled(prefs)) return -1;
-        int learned = prefs.getInt(vendorBindingKey(prefs, code, longPress), -1);
-        if (learned >= 0) return learned;
-        if (VENDOR_VR.equals(code)) {
-            return longPress ? DEFAULT_VR_LONG : DEFAULT_VR_SINGLE;
-        }
-        return -1;
+        int learned = prefs.getInt(vendorBindingKey(code, longPress), -1);
+        return learned >= 0 ? learned : defaultVendorCommand(code, longPress);
     }
 }

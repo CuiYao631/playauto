@@ -3,6 +3,7 @@ package cn.autoplay.replacement;
 import android.media.AudioFormat;
 import android.media.AudioRecord;
 import android.media.MediaRecorder;
+import android.util.Log;
 
 import java.io.IOException;
 
@@ -16,13 +17,17 @@ public final class AudioCapture implements AutoCloseable {
     }
 
     private final Listener listener;
-    private volatile boolean running;
+    private final Object recorderLock = new Object();
     private volatile AudioRecord recorder;
     private volatile float gain = 1.0f;
     private Thread captureThread;
 
     public AudioCapture(Listener listener) {
         this.listener = listener;
+    }
+
+    synchronized boolean ownsReader(Thread reader) {
+        return captureThread == reader;
     }
 
     public void setGainDb(int decibels) {
@@ -65,84 +70,80 @@ public final class AudioCapture implements AutoCloseable {
                     channelMask,
                     AudioFormat.ENCODING_PCM_16BIT,
                     bufferSize);
-        } catch (SecurityException exception) {
-            throw new IOException("Microphone permission denied", exception);
+        } catch (SecurityException denied) {
+            throw new IOException("Microphone permission denied", denied);
+        } catch (RuntimeException exception) {
+            throw new IOException("Microphone initialization failed", exception);
         }
-        if (newRecorder.getState() != AudioRecord.STATE_INITIALIZED) {
-            newRecorder.release();
-            throw new IOException("Android AudioRecord initialization failed");
-        }
-
         try {
+            if (newRecorder.getState() != AudioRecord.STATE_INITIALIZED) {
+                throw new IOException("Android AudioRecord initialization failed");
+            }
             newRecorder.startRecording();
-        } catch (SecurityException exception) {
-            newRecorder.release();
-            throw new IOException("Microphone recording permission denied", exception);
-        }
-        if (newRecorder.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) {
-            newRecorder.release();
-            throw new IOException("Android microphone did not enter recording state");
+            if (newRecorder.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) {
+                throw new IOException("Android microphone did not enter recording state");
+            }
+        } catch (IOException | RuntimeException failure) {
+            release(newRecorder);
+            throw new IOException("Microphone start failed", failure);
         }
 
         recorder = newRecorder;
-        running = true;
-        captureThread = new Thread(() -> captureLoop(decodeType, frameBytes, sink), "autoplay-microphone");
+        captureThread = new Thread(() -> captureLoop(newRecorder, decodeType, frameBytes, sink),
+                "autoplay-microphone");
         captureThread.start();
     }
 
-    private void captureLoop(int decodeType, int frameBytes, FrameSink sink) {
-        AudioRecord activeRecorder = recorder;
-        if (activeRecorder == null) {
-            return;
-        }
-        byte[] buffer = new byte[frameBytes];
-        while (running) {
-            int count = activeRecorder.read(buffer, 0, buffer.length);
-            if (!running) {
-                break;
-            }
-            if (count < 0) {
-                reportError("AudioRecord read failed: " + count);
-                break;
-            }
-            if (count == 0) {
-                continue;
-            }
-            if ((count & 1) != 0) {
-                reportError("AudioRecord returned an unaligned PCM16 frame");
-                break;
-            }
-            applyGain(buffer, count);
-            byte[] pcm = new byte[count];
-            System.arraycopy(buffer, 0, pcm, 0, count);
-            try {
+    private void captureLoop(AudioRecord active, int decodeType, int frameBytes, FrameSink sink) {
+        try {
+            byte[] buffer = new byte[frameBytes];
+            while (recorder == active) {
+                int count = active.read(buffer, 0, buffer.length);
+                if (recorder != active) break;
+                if (count < 0) throw new IOException("AudioRecord read failed: " + count);
+                if (count == 0) continue;
+                if ((count & 1) != 0 || count > buffer.length) {
+                    throw new IOException("Invalid PCM16 frame length: " + count);
+                }
+                applyGain(buffer, count);
+                byte[] pcm = new byte[count];
+                System.arraycopy(buffer, 0, pcm, 0, count);
                 sink.onPcmFrame(decodeType, pcm);
-            } catch (IOException exception) {
-                reportError(exception.getMessage());
-                break;
+            }
+        } catch (IOException | RuntimeException failure) {
+            if (recorder == active && listener != null) {
+                listener.onCaptureError(failure.toString());
+            }
+        } finally {
+            // Only the reader may release the native recorder, even if stop() timed out.
+            synchronized (recorderLock) {
+                if (recorder == active) recorder = null;
+                release(active);
             }
         }
-        running = false;
     }
 
-    private void reportError(String error) {
-        if (listener != null && running) {
-            listener.onCaptureError(error);
+    private static void release(AudioRecord active) {
+        try {
+            active.release();
+        } catch (RuntimeException failure) {
+            Log.w("AutoPlayAudio", "释放麦克风失败", failure);
         }
     }
 
     public synchronized void stop() {
-        running = false;
-        AudioRecord activeRecorder = recorder;
-        recorder = null;
-        if (activeRecorder != null) {
-            try {
-                if (activeRecorder.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) {
-                    activeRecorder.stop();
+        synchronized (recorderLock) {
+            AudioRecord activeRecorder = recorder;
+            recorder = null;
+            if (activeRecorder != null) {
+                try {
+                    if (activeRecorder.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) {
+                        activeRecorder.stop();
+                    }
+                } catch (RuntimeException failure) {
+                    Log.w("AutoPlayAudio", "停止麦克风失败", failure);
                 }
-            } catch (IllegalStateException ignored) {
             }
-            activeRecorder.release();
         }
         Thread activeThread = captureThread;
         captureThread = null;

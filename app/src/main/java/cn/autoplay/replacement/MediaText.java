@@ -27,6 +27,10 @@ final class MediaText {
         duration = playTime = playStatus = -1;
     }
 
+    String song() { return song; }
+    String artist() { return artist; }
+    int playStatus() { return playStatus; }
+
     void update(JSONObject data) {
         if (data == null) return;
 

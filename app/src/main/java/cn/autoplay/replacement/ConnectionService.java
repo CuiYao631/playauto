@@ -31,6 +31,8 @@ import cn.manstep.phonemirrorBox.BoxInterface.BoxCore;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /** Owns the USB session and audio independently of the projection Activity. */
 public final class ConnectionService extends Service {
@@ -81,6 +83,7 @@ public final class ConnectionService extends Service {
     private SecondaryScreenOverlay secondaryScreen;
     /** 盒子指令日志悬浮窗（调试用），与副屏独立开关。 */
     private BoxLogOverlay boxLogOverlay;
+    private IncomingCallOverlay incomingCallOverlay;
     private volatile boolean clientVisible;
     private boolean foreground;
     private boolean microphoneForeground;
@@ -279,6 +282,7 @@ public final class ConnectionService extends Service {
         wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "AutoPlay:connection");
         wakeLock.setReferenceCounted(false);
         mediaSession = MediaControls.create(this);
+        incomingCallOverlay = new IncomingCallOverlay(this);
         refreshSettings();
         // 提前在 :crypto-probe 进程探测 libnx1 是否可用，避免主进程调用时被 native 直接杀进程
         IntentFilter filter = new IntentFilter(USB_PERMISSION);
@@ -287,6 +291,8 @@ public final class ConnectionService extends Service {
         AndroidCompat.registerReceiver(this, usbReceiver, filter, false);
         // One receiver across foreground/background transitions, including a held VR key.
         AndroidCompat.registerReceiver(this, vendorKeyReceiver, new IntentFilter(VENDOR_KEY_ACTION), true);
+        AndroidCompat.registerReceiver(this, s111MusicReceiver,
+                new IntentFilter(S111_MUSIC_REQUEST), true);
         Log.i(TAG, "Connection service created");
     }
 
@@ -785,7 +791,8 @@ public final class ConnectionService extends Service {
                             && (phonePlugged || bluetoothLinked || wifiLinked)) {
                         stopNavCapture("手机链路已断开");
                     }
-                    if (phonePlugged != plugged) resetVendorKeys();
+                    boolean phoneChanged = phonePlugged != plugged;
+                    if (phoneChanged) resetVendorKeys();
                     phonePlugged = plugged;
                     bluetoothLinked = bluetooth;
                     wifiLinked = wifi;
@@ -797,6 +804,7 @@ public final class ConnectionService extends Service {
                         capturingDecodeType = -1;
                         capture.stop();
                     }
+                    if (phoneChanged) publishS111Music();
                     notifyClient();
                 });
             }
@@ -862,6 +870,12 @@ public final class ConnectionService extends Service {
             }
             @Override public void onMediaUpdate(org.json.JSONObject data) {
                 dispatch(epoch, () -> updateMediaText(data));
+            }
+            @Override public void onIncomingCallChanged(BoxProtocolSession.IncomingCall call) {
+                dispatch(epoch, () -> incomingCallOverlay.onCallChanged(call));
+            }
+            @Override public void onCallerInfo(String name, String number) {
+                dispatch(epoch, () -> incomingCallOverlay.updateCaller(name, number));
             }
             @Override public void onNavigationEnded() {
                 dispatch(epoch, () -> {
@@ -981,6 +995,14 @@ public final class ConnectionService extends Service {
         return current.requestManualDisconnect();
     }
 
+    void previewIncomingCall() {
+        if (session != null && session.hasActiveCall()) {
+            android.widget.Toast.makeText(this, "请在通话结束后测试", android.widget.Toast.LENGTH_SHORT).show();
+            return;
+        }
+        incomingCallOverlay.preview();
+    }
+
     // ---- 副屏悬浮窗 ----
 
     /** 按设置开关与悬浮窗权限决定副屏窗口是否显示。 */
@@ -1068,6 +1090,7 @@ public final class ConnectionService extends Service {
 
     void refreshSettings() {
         SharedPreferences prefs = prefs();
+        fullCluster.setEnabled(prefs.getBoolean(FullClusterNavigation.PREF_ENABLED, false));
         boolean headlightLinked = prefs.getInt("night_mode", 2) == 3;
         if (headlightLinked) headlightNightMode.start();
         else headlightNightMode.stop();
@@ -1499,6 +1522,9 @@ public final class ConnectionService extends Service {
      */
     private final ClusterNavi clusterNavi = new ClusterNavi();
     private final ClusterNaviBridge clusterNaviBridge = new ClusterNaviBridge(clusterNavi);
+    private final ExecutorService clusterWorker = Executors.newSingleThreadExecutor();
+    private final FullClusterNavigation fullCluster = new FullClusterNavigation(handler, clusterWorker,
+            new FullClusterNavigation.Mcu(), this::onFullClusterResult);
     private final Object clusterBroadcastToken = new Object();
     private long clusterMergeDeadline;
     /** 只保留末包用于日志，发送时从 navigationText 读取合并后的最新状态。 */
@@ -1560,6 +1586,7 @@ public final class ConnectionService extends Service {
     void finishClusterNavi() {
         handler.removeCallbacks(dashboardTextRefresh);
         cancelClusterRefresh();
+        fullCluster.end();
         List<ClusterNavi.Message> messages = clusterNaviBridge.onNavigationEnded();
         sendClusterMessages(messages, "结束导航（会话结束）");
         if (!messages.isEmpty()) recordNavCapture(null, messages);
@@ -1678,6 +1705,7 @@ public final class ConnectionService extends Service {
         // 形成 ①→④ 抖动。
         navigationText.expireEnd(now);
         if (!navigationText.shouldShow(now)) {
+            fullCluster.end();
             java.util.List<ClusterNavi.Message> messages = clusterNaviBridge.onNavigationEnded();
             sendClusterMessages(messages, "导航结束");
             recordNavCapture(source, messages);
@@ -1685,6 +1713,7 @@ public final class ConnectionService extends Service {
         }
         // 结束防抖期间保留已显示的转向，不能将队列中旧路线的更新重新发出。
         if (navigationText.endPending() && !navigationText.isArrivalInstruction()) {
+            fullCluster.cancelPending();
             recordNavCapture(source, java.util.Collections.emptyList());
             return;
         }
@@ -1697,7 +1726,30 @@ public final class ConnectionService extends Service {
             return;
         }
         sendClusterMessages(messages, "自动同步");
+        if (fullCluster.enabled() && !messages.isEmpty()) {
+            // 等待 ①、②、③ 按原有间隔发出。即使 MCU 不可用也不改变普通广播。
+            clusterNaviBridge.sendFullUpdate(fullCluster, navigationText, 3 * CLUSTER_BROADCAST_GAP_MS);
+        }
         recordNavCapture(source, messages);
+    }
+
+    void setFullClusterEnabled(boolean enabled) {
+        fullCluster.setEnabled(enabled);
+    }
+
+    void testFullCluster(int iconId, int distance, int meters, int seconds) {
+        fullCluster.update(iconId, distance, meters, seconds, false, true, CLUSTER_BROADCAST_GAP_MS);
+    }
+
+    void endFullClusterTest() {
+        fullCluster.end();
+    }
+
+    private void onFullClusterResult(String message, boolean manual, boolean diagnostic) {
+        if (destroyed) return;
+        if (diagnostic) recordDiagnostic("完整仪表导航 · " + message);
+        if (!manual && navCaptureArmed) appendNavigationLog("完整仪表导航", message);
+        if (manual) android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_LONG).show();
     }
 
     /**
@@ -1767,8 +1819,47 @@ public final class ConnectionService extends Service {
     }
 
     private void updateMediaText(org.json.JSONObject data) {
+        String oldSong = mediaText.song();
+        String oldArtist = mediaText.artist();
+        int oldStatus = mediaText.playStatus();
         mediaText.update(data);
+        if (phonePlugged && (!oldSong.equals(mediaText.song())
+                || !oldArtist.equals(mediaText.artist()) || oldStatus != mediaText.playStatus())) {
+            publishS111Music();
+        }
         pushDashboardText();
+    }
+
+    private static final String S111_MUSIC_REQUEST = "cn.autoplay.replacement.s111.MUSIC_REQUEST";
+    private static final String S111_MUSIC_STATE = "cn.autoplay.replacement.s111.MUSIC_STATE";
+    private final Runnable s111MusicHeartbeat = this::publishS111Music;
+    private final BroadcastReceiver s111MusicReceiver = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            if (!S111_MUSIC_REQUEST.equals(intent.getAction())) return;
+            String command = intent.getStringExtra("command");
+            if (command == null) {
+                publishS111Music();
+                return;
+            }
+            if (!phonePlugged) return;
+            switch (command) {
+                case "com.incall.apps.music.action.play": sendMediaCommand(201); break;
+                case "com.incall.apps.music.action.pause": sendMediaCommand(202); break;
+                case "com.incall.apps.music.action.next": sendMediaCommand(204); break;
+                case "com.incall.apps.music.action.pre": sendMediaCommand(205); break;
+            }
+        }
+    };
+
+    private void publishS111Music() {
+        handler.removeCallbacks(s111MusicHeartbeat);
+        Intent state = new Intent(S111_MUSIC_STATE).setPackage("com.incall.apps.launcher")
+                .putExtra("connected", phonePlugged)
+                .putExtra("musicName", mediaText.song().isEmpty() ? "CarPlay" : mediaText.song())
+                .putExtra("artist", mediaText.artist())
+                .putExtra("playState", mediaText.playStatus() == 1 ? 1 : 2);
+        sendBroadcast(state);
+        if (phonePlugged) handler.postDelayed(s111MusicHeartbeat, 5000);
     }
 
     /**
@@ -1828,6 +1919,7 @@ public final class ConnectionService extends Service {
     }
 
     private void closeConnection() {
+        incomingCallOverlay.close();
         handler.removeCallbacks(reconnectRunnable);
         handler.removeCallbacks(boxFrameFlush);
         handler.removeCallbacks(dashboardTextRefresh);
@@ -1856,7 +1948,9 @@ public final class ConnectionService extends Service {
         hideSecondaryScreen();
         if (wakeLock.isHeld()) wakeLock.release();
         resetVendorKeys();
+        boolean wasPlugged = phonePlugged;
         phonePlugged = bluetoothLinked = wifiLinked = false;
+        if (wasPlugged) publishS111Music();
         boxVersion = null;
         boxUuid = null;
         boxManufacturer = null;
@@ -1876,8 +1970,10 @@ public final class ConnectionService extends Service {
         headlightNightMode.stop();
         handler.removeCallbacksAndMessages(null);
         unregisterReceiver(vendorKeyReceiver);
+        unregisterReceiver(s111MusicReceiver);
         unregisterReceiver(usbReceiver);
         closeConnection();
+        clusterWorker.shutdown();
         SecondaryScreenOverlay overlay = secondaryScreen;
         secondaryScreen = null;
         if (overlay != null) {

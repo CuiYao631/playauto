@@ -155,6 +155,37 @@ public class PhoneAndKeyTest {
         assertNull(writes.poll(150, TimeUnit.MILLISECONDS));
     }
 
+    @Test public void advancedNavigationSwitchEnablesManualTotalsWithoutUsbWrites() {
+        var activity = startActivity();
+        try {
+            MainActivity main = activity.get();
+            main.showSettings();
+            for (int i = 0; i < 6; i++) main.onVersionTapped();
+            assertTrue(main.advancedFeaturesUnlocked());
+            View help = find(main, "完整仪表导航说明");
+            assertTrue(help.performClick());
+            AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
+            assertTrue(shadowOf(dialog).getMessage().toString().contains("600 秒"));
+            dialog.dismiss();
+            setField(service, "session", session);
+            View row = (View) help.getParent().getParent();
+            assertTrue(row.performClick());
+            assertTrue(main.getPreferences(0).getBoolean(FullClusterNavigation.PREF_ENABLED, false));
+            FullClusterNavigation output = getField(service, "fullCluster");
+            assertTrue(output.enabled());
+            main.showNavigationTest();
+            assertEquals("剩余距离（米）", find(main, "3500").getContentDescription());
+            assertEquals("剩余时间（秒）", find(main, "600").getContentDescription());
+            assertTrue(find(main, "① 开始导航").performClick());
+            assertTrue(find(main, "②③ 发送转向和摘要，触发提交").performClick());
+            assertTrue(find(main, "④ 结束导航，清除图标").performClick());
+            assertTrue(writes.isEmpty());
+        } finally {
+            setStaticField(CarPlayActivity.class, "advancedUnlocked", false);
+            activity.pause().stop().destroy();
+        }
+    }
+
     @Test public void boxSettingsShowConnectionDetailsWithoutUnlockOrConnectedBox() {
         var activity = startActivity();
         try {
@@ -344,6 +375,38 @@ public class PhoneAndKeyTest {
         } finally {
             activity.pause().stop().destroy();
         }
+    }
+
+    @Test public void incomingCallActionsExpireAndMicMuteEndsWithCall() throws Exception {
+        setField(session, "phonePlugged", true);
+        setField(session, "phoneType", 3);
+        phoneAudioControl(14);
+        BoxProtocolSession.IncomingCall first = getField(session, "incomingCall");
+        assertTrue(first.respond(true));
+        assertWrite(8, new byte[]{44, 1, 0, 0});
+        first.setMuted(true);
+        phoneAudioControl(4);
+        assertFalse(first.respond(false));
+        byte[] audio = new byte[]{12, 34};
+        session.sendMicrophonePcm(5, audio);
+        assertArrayEquals(new byte[]{0, 0}, Arrays.copyOfRange(readPayload(7), 12, 14));
+        phoneAudioControl(5);
+        session.sendMicrophonePcm(5, audio);
+        assertArrayEquals(audio, Arrays.copyOfRange(readPayload(7), 12, 14));
+
+        phoneAudioControl(14);
+        BoxProtocolSession.IncomingCall second = getField(session, "incomingCall");
+        assertFalse(first.respond(true));
+        assertTrue(second.respond(false));
+        assertWrite(8, new byte[]{45, 1, 0, 0});
+        phoneAudioControl(5);
+        assertNull(getField(session, "incomingCall"));
+    }
+
+    private void phoneAudioControl(int control) {
+        byte[] frame = ByteBuffer.allocate(AudioFrame.HEADER_SIZE + 1).order(ByteOrder.LITTLE_ENDIAN)
+                .putInt(5).putFloat(1f).putInt(1).put((byte) control).array();
+        callInstanceMethod(session, "handleAudioPacket", ClassParameter.from(byte[].class, frame));
     }
 
     private static View find(MainActivity main, String label) {

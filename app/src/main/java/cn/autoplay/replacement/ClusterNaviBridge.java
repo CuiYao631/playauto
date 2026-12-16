@@ -59,6 +59,12 @@ final class ClusterNaviBridge {
         return retryAt;
     }
 
+    /** 跟随刚下发的 ②，沿用已修正的方向、环岛保持和终点预告距离。 */
+    void sendFullUpdate(FullClusterNavigation output, NavigationText text, long delayMs) {
+        output.update(lastIconId, lastDistance, text.destinationDistance(), text.destinationSeconds(),
+                text.destinationReached(), false, delayMs);
+    }
+
     /** 丢弃全部状态（会话断开/重连）。不会产生结束广播。 */
     void reset() {
         navi.reset();

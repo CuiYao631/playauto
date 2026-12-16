@@ -312,6 +312,9 @@ final class SettingsScreens extends SharedSettings {
 
     View advancedPage() {
         LinearLayout page = newPage("高级功能", host::showMore, false);
+        section("仪表导航测试");
+        toggleRow("完整仪表导航", FullClusterNavigation.PREF_ENABLED, false,
+                host::onFullClusterChanged, host::showFullClusterHelp);
         section("盒子指令日志");
         toggleRow("盒子指令日志窗口", BoxLogOverlay.PREF_ENABLED, false,
                 host::onBoxLogOverlayChanged, host::showBoxLogOverlayHelp);

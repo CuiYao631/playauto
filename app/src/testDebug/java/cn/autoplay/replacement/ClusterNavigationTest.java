@@ -1,6 +1,7 @@
 package cn.autoplay.replacement;
 
 import android.content.Intent;
+import android.os.Handler;
 import android.os.Looper;
 
 import org.json.JSONObject;
@@ -177,6 +178,146 @@ public class ClusterNavigationTest {
         advance(2000);
         assertFalse(service.clusterNavi().isActive());
         assertTrue(turns().isEmpty());
+    }
+
+    private final List<String> mcu = new ArrayList<>();
+    private final List<String> reports = new ArrayList<>();
+    private int mcuResult;
+
+    private FullClusterNavigation installMcu() {
+        FullClusterNavigation output = new FullClusterNavigation(new Handler(Looper.getMainLooper()),
+                Runnable::run, (distance, steer2, steer1, progress, meters, seconds, road, status) -> {
+                    mcu.add(distance + "/" + steer2 + "/" + steer1 + "/" + meters + "/" + seconds + "/" + status);
+                    return mcuResult;
+                }, (text, manual, diagnostic) -> reports.add(text));
+        ReflectionHelpers.setField(service, "fullCluster", output);
+        service.refreshSettings();
+        return output;
+    }
+
+    @Test public void fullNavigationOptInKeepsTotalsSeparateFromCcpwTurn() throws Exception {
+        FullClusterNavigation output = installMcu();
+        assertFalse(output.enabled());
+        packet(0, "{\"NaviDistanceToDestination\":3500,\"NaviTimeToDestination\":600}");
+        turn(10, 1);
+        distance(10, 43);
+        advance(1200);
+        assertTrue(mcu.isEmpty());
+        assertEquals(Arrays.asList("27@43,m"), turns());
+
+        service.setFullClusterEnabled(true);
+        distance(0, 38);
+        advance(200);
+        assertEquals(Arrays.asList("27@43,m", "27@38,m"), turns());
+        assertTrue(mcu.isEmpty()); // 先等普通 ②③
+        advance(40);
+        assertEquals(Arrays.asList("38/0/19/3500/600/1"), mcu);
+        packet(50, "{\"NaviTimeToDestination\":540}");
+        advance(1100);
+        assertEquals("38/0/19/3500/540/1", mcu.get(1));
+        service.finishClusterNavi();
+        service.finishClusterNavi();
+        assertEquals("38/0/0/0/0/2", mcu.get(2));
+        assertEquals(3, mcu.size());
+    }
+
+    @Test public void partialDataAndCcpaFlagDoNotFakeArrival() throws Exception {
+        installMcu().setEnabled(true);
+        service.boxVersion = "2025.10.15.1127";
+        packet(0, "{\"NaviDistanceToDestination\":301,\"NaviOrderTypeNew\":3,\"NaviRemainDistance\":42}");
+        advance(1200);
+        assertTrue(mcu.isEmpty());
+        packet(0, "{\"NaviTimeToDestination\":60}");
+        advance(300);
+        assertEquals(Arrays.asList("42/0/20/301/60/1"), mcu);
+        packet(0, "{\"NaviOrderType\":2,\"NaviManeuverType\":12,\"NaviOrderTypeNew\":15}");
+        distance(10, 100);
+        advance(300);
+        assertEquals("100/0/3/301/60/1", mcu.get(1));
+        distance(0, 0);
+        advance(300);
+        assertEquals("1/0/3/0/0/3", mcu.get(2));
+        packet(0, "{\"NaviStatus\":0}");
+        advance(4000);
+        assertEquals("1/0/0/0/0/2", mcu.get(3));
+    }
+
+    @Test public void rejectedFullPacketLeavesBothTurnsAndStopsRetrying() throws Exception {
+        installMcu().setEnabled(true);
+        mcuResult = -99;
+        packet(0, "{\"NaviDistanceToDestination\":381,\"NaviTimeToDestination\":120}");
+        turn(10, 1);
+        distance(10, 25);
+        turn(1300, 2);
+        distance(10, 166);
+        advance(500);
+        service.finishClusterNavi();
+        assertEquals(Arrays.asList("27@25,m", "22@166,m"), turns());
+        assertEquals(Arrays.asList("25/0/19/381/120/1"), mcu);
+        assertTrue(reports.get(0).contains("-99"));
+    }
+
+    @Test public void manualTestHandlesAlternateSteerAndPendingCancellation() {
+        FullClusterNavigation output = installMcu();
+        output.setEnabled(true);
+        service.testFullCluster(332, 300, 3500, 600);
+        output.setEnabled(false);
+        advance(200);
+        assertTrue(mcu.isEmpty());
+        output.setEnabled(true);
+        service.testFullCluster(332, 300, 3500, 600);
+        advance(200);
+        assertEquals(Arrays.asList("300/3/16/3500/600/1"), mcu);
+        service.testFullCluster(22, 80, 3400, 590);
+        service.endFullClusterTest();
+        advance(200);
+        assertEquals(Arrays.asList("300/3/16/3500/600/1", "300/0/0/0/0/2"), mcu);
+    }
+
+    @Test public void disablingMidRouteKeepsBroadcastAndEndsOnlyAtDisconnect() throws Exception {
+        FullClusterNavigation output = installMcu();
+        output.setEnabled(true);
+        packet(0, "{\"NaviTimeToDestination\":600,\"NaviDistanceToDestination\":3500}");
+        turn(10, 1);
+        distance(10, 43);
+        advance(300);
+        output.setEnabled(false);
+        turn(1100, 2);
+        distance(10, 168);
+        advance(300);
+        assertEquals(Arrays.asList("27@43,m", "22@168,m"), turns());
+        assertEquals(Arrays.asList("43/0/19/3500/600/1"), mcu);
+        ReflectionHelpers.callInstanceMethod(service, "closeConnection");
+        assertEquals(Arrays.asList("43/0/19/3500/600/1", "43/0/0/0/0/2"), mcu);
+    }
+
+    @Test public void missingOemServiceOnKitKatKeepsBroadcast() throws Exception {
+        FullClusterNavigation output = new FullClusterNavigation(new Handler(Looper.getMainLooper()),
+                Runnable::run, new FullClusterNavigation.Mcu(), (text, manual, diagnostic) -> reports.add(text));
+        ReflectionHelpers.setField(service, "fullCluster", output);
+        output.setEnabled(true);
+        packet(0, "{\"NaviTimeToDestination\":600,\"NaviDistanceToDestination\":3500}");
+        turn(10, 1);
+        distance(10, 43);
+        advance(300);
+        assertEquals(Arrays.asList("27@43,m"), turns());
+        assertTrue(reports.get(0).contains("保留原有广播"));
+    }
+
+    @Test public void slowWorkerCannotReplayQueuedTurnsAfterEnd() {
+        List<Runnable> tasks = new ArrayList<>();
+        FullClusterNavigation output = new FullClusterNavigation(new Handler(Looper.getMainLooper()),
+                tasks::add, (d, s2, s1, p, m, s, road, status) -> {
+                    fail("Pending navigation must not outlive the trip");
+                    return 0;
+                }, (text, manual, diagnostic) -> reports.add(text));
+        output.setEnabled(true);
+        output.update(27, 25, 381, 120, false, false, 120);
+        advance(200);
+        output.end();
+        assertEquals(2, tasks.size());
+        for (Runnable task : tasks) task.run();
+        assertTrue(reports.isEmpty());
     }
 
     @Test public void navigationParsingAndSpecialIcons() throws Exception {

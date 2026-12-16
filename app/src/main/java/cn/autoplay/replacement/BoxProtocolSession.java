@@ -179,6 +179,8 @@ public final class BoxProtocolSession implements AutoCloseable {
          * <p>只包含发生变化的字段，接收方必须做字段级合并，详见 {@code MediaText}。
          */
         default void onMediaUpdate(org.json.JSONObject data) { }
+        default void onIncomingCallChanged(IncomingCall call) { }
+        default void onCallerInfo(String name, String number) { }
         default void onHostUiRequested() { }
         void onStatus(String status);
 
@@ -517,6 +519,35 @@ public final class BoxProtocolSession implements AutoCloseable {
     }
 
     private volatile int callState;
+    private volatile IncomingCall incomingCall;
+
+    // Bind actions to one ring. A late tap must never operate on the next call or skip a track.
+    final class IncomingCall {
+        private volatile boolean muted;
+
+        boolean ringing() {
+            return this == incomingCall && callState == 2 && phonePlugged && !closed;
+        }
+
+        boolean respond(boolean answer) {
+            if (!protocolReady || !ringing()) return false;
+            runOnControlExecutor(() -> {
+                if (protocolReady && ringing()) writeCarPlayCommand(answer ? 300 : 301);
+            });
+            return true;
+        }
+
+        void setMuted(boolean value) { muted = value; }
+        boolean isMuted() { return muted; }
+    }
+
+    private void setCallState(int state) {
+        if (callState == state && state != 0) return;
+        callState = state;
+        if (state == 0) incomingCall = null;
+        if (state == 2 && phoneType == 3 && phonePlugged) incomingCall = new IncomingCall();
+        if (listener != null) listener.onIncomingCallChanged(incomingCall);
+    }
 
     boolean hasActiveCall() {
         return callState != 0;
@@ -540,14 +571,16 @@ public final class BoxProtocolSession implements AutoCloseable {
     }
 
     private void sendCarPlayCommand(int value) {
+        runOnControlExecutor(() -> writeCarPlayCommand(value));
+    }
+
+    private void writeCarPlayCommand(int value) throws IOException {
         byte[] payload = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(value).array();
-        runOnControlExecutor(() -> {
-            writeFrame(ProtocolFrame.encode(CMD_CARPLAY, payload, cryptEnabled, nonce));
-            if (value == 300 || value == 301) {
-                Log.i("AutoPlayKeys", "已写入 USB：CMD 8 / " + value
-                        + "（不代表手机已执行）");
-            }
-        });
+        writeFrame(ProtocolFrame.encode(CMD_CARPLAY, payload, cryptEnabled, nonce));
+        if (value == 300 || value == 301) {
+            Log.i("AutoPlayKeys", "已写入 USB：CMD 8 / " + value
+                    + "（不代表手机已执行）");
+        }
     }
 
     private interface IoTask {
@@ -697,7 +730,7 @@ public final class BoxProtocolSession implements AutoCloseable {
                     autoConnectRequested = false;
                     autoConnectRetried = false;
                     phonePlugged = false;
-                    callState = 0;
+                    setCallState(0);
                     wifiConnected = false;
                     // 新会话必须重新下发仪表配置，不能沿用上一轮的「已发送」标记
                     resetDashboardConfigState();
@@ -1194,7 +1227,9 @@ public final class BoxProtocolSession implements AutoCloseable {
         payload.putInt(decodeType);
         payload.putFloat(0.0f);
         payload.putInt(3);
-        payload.put(pcmData);
+        // Keep the USB audio cadence while muting only this call's car microphone.
+        IncomingCall call = incomingCall;
+        if (call == null || !call.isMuted()) payload.put(pcmData);
         writeFrame(ProtocolFrame.encode(7, payload.array(), cryptEnabled, nonce));
     }
 
@@ -1229,7 +1264,7 @@ public final class BoxProtocolSession implements AutoCloseable {
 
         phonePlugged = true;
         earlyBluetoothDropAt = -1;
-        callState = 0;
+        setCallState(0);
         wifiConnected = payload.length == 8 && data.getInt(4) == 1;
         // 手机类型决定链路（CarPlay / Android Auto / HiCar…），
         // 42/200 导航数据只对 CarPlay 生效，必须能在 adb 侧直接看到
@@ -1254,9 +1289,9 @@ public final class BoxProtocolSession implements AutoCloseable {
         }
         if (payload.length == AudioFrame.HEADER_SIZE + 1) {
             int control = payload[AudioFrame.HEADER_SIZE] & 0xFF;
-            if (control == 14) callState = 2;
-            else if (control == 4) callState = 1;
-            else if (control == 5) callState = 0;
+            if (control == 14) setCallState(2);
+            else if (control == 4) setCallState(1);
+            else if (control == 5) setCallState(0);
             if (control == 14 || control == 4 || control == 5) {
                 android.util.Log.i("AutoPlayKeys", "phone_audio_control=" + control
                         + " callState=" + callState);
@@ -1493,13 +1528,13 @@ public final class BoxProtocolSession implements AutoCloseable {
     /**
      * 记录 {@code CMD 42} 的子类型与内容摘要，供排查「只有歌词没有导航」。
      *
-     * <p>导航（200）与来电（100）低频且关键，每次都记；媒体（1）约 0.5 s 一条，
+     * <p>导航（200）每次都记；媒体（1）约 0.5 s 一条，
      * 只每 5 秒记一次，避免刷屏。
      */
     private void logDashboardSubtype(int subtype, int length, String data) {
         long now = SystemClock.elapsedRealtime();
         Long last = dashboardSubtypeLogAt.get(subtype);
-        boolean key = subtype == 200 || subtype == 100;
+        boolean key = subtype == 200;
         if (!key && last != null && now - last < 5000L) {
             return;
         }
@@ -1528,6 +1563,20 @@ public final class BoxProtocolSession implements AutoCloseable {
             }
             return;
         }
+        // Caller details can arrive before or after the ring. Keep them out of diagnostic logs.
+        if (subtype == 100) {
+            if (!phonePlugged || phoneType != 3 || listener == null || end - 4 > 16384) return;
+            try {
+                org.json.JSONObject call = new org.json.JSONObject(
+                        new String(payload, 4, end - 4, java.nio.charset.StandardCharsets.UTF_8));
+                String name = call.isNull("CallName") ? "" : call.optString("CallName").trim();
+                String number = call.isNull("CallNumber") ? "" : call.optString("CallNumber").trim();
+                if (!name.isEmpty() || !number.isEmpty()) listener.onCallerInfo(name, number);
+            } catch (org.json.JSONException invalid) {
+                Log.w(TAG, "无法解析来电信息，继续使用默认来电提示");
+            }
+            return;
+        }
         String data = new String(payload, 4, end - 4, java.nio.charset.StandardCharsets.UTF_8);
         logDashboardSubtype(subtype, payload.length, data);
 
@@ -1547,7 +1596,7 @@ public final class BoxProtocolSession implements AutoCloseable {
         }
         if (subtype != 200) {
             if (listener != null) listener.onNavigationData("收到 CMD 42 / " + subtype
-                    + "，载荷 " + payload.length + " 字节（媒体封面/来电或未使用子类型，不记录内容）");
+                    + "，载荷 " + payload.length + " 字节（媒体封面或未使用子类型，不记录内容）");
             return;
         }
         if (end - 4 > 16384) {

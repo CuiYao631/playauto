@@ -38,6 +38,9 @@ abstract class SharedSettings {
     final void addAudioSettings() {
         section("交互与音频");
         sliderRow("麦克风增益", 30, "mic_gain_db", 0, "dB", host::onMicGainChanged);
+        Button preview = Ui.button(host, "测试来电弹窗", false);
+        preview.setOnClickListener(view -> host.previewIncomingCall());
+        addRow(preview);
         sliderRow("媒体播放增益", 100, "audio_output_gain", 100, "%", host::onOutputGainChanged);
         choiceRow("媒体延迟", "media_delay_choice",
                 new String[]{"0 ms", "100 ms", "200 ms", "500 ms", "1000 ms"}, 0, () -> {
@@ -481,6 +484,8 @@ abstract class SharedSettings {
     private TextView clusterNaviIconValue;
     private TextView clusterNaviStateLabel;
     private EditText clusterNaviDistance;
+    private EditText clusterRemainingMeters;
+    private EditText clusterRemainingSeconds;
 
     final void releaseClusterViews() {
         // 仪表调试的视图引用随页面重建失效，状态机本身（clusterNavi）要保留
@@ -488,6 +493,7 @@ abstract class SharedSettings {
         clusterNaviIconValue = null;
         clusterNaviStateLabel = null;
         clusterNaviDistance = null;
+        clusterRemainingMeters = clusterRemainingSeconds = null;
     }
 
     /**
@@ -532,29 +538,24 @@ abstract class SharedSettings {
         iconRow.setOnClickListener(view -> showClusterIconPicker());
         addRow(iconRow);
 
-        LinearLayout distanceRow = baseRow(false);
-        distanceRow.addView(title("路口距离（米）"), grow());
-        clusterNaviDistance = new EditText(host);
-        clusterNaviDistance.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
-        clusterNaviDistance.setSingleLine(true);
-        clusterNaviDistance.setText("300");
-        clusterNaviDistance.setTextSize(14);
-        clusterNaviDistance.setGravity(Gravity.END);
-        clusterNaviDistance.setWidth(dp(96));
-        clusterNaviDistance.setContentDescription("路口距离（米）");
-        distanceRow.addView(clusterNaviDistance);
-        addRow(distanceRow);
+        clusterNaviDistance = clusterNumberRow("路口距离（米）", "300");
+        if (prefs().getBoolean(FullClusterNavigation.PREF_ENABLED, false)) {
+            clusterRemainingMeters = clusterNumberRow("剩余距离（米）", "3500");
+            clusterRemainingSeconds = clusterNumberRow("剩余时间（秒）", "600");
+        }
 
         Button sendTurn = clusterNaviButton("②③ 发送", true,
                 view -> sendClusterTurnAndFlush());
         sendTurn.setContentDescription("②③ 发送转向和摘要，触发提交");
         Button endNavigation = clusterNaviButton("④ 结束", false,
                 view -> {
+                    if (host.connectionService != null) host.connectionService.endFullClusterTest();
                     sendClusterMessages(host, clusterNavi().stop(), "④ 结束导航");
                     refreshClusterNaviStatus();
                 });
         endNavigation.setContentDescription("④ 结束导航，清除图标");
         Button exitNavigation = clusterNaviButton("退出导航", false, view -> {
+            if (host.connectionService != null) host.connectionService.endFullClusterTest();
             // 规范 §4.2 可选项：直接让原车退出导航
             Map<String, Object> extras = new LinkedHashMap<>();
             extras.put("KEY_TYPE", ClusterNavi.KEY_TYPE_STATE);
@@ -566,6 +567,22 @@ abstract class SharedSettings {
         addClusterNaviButtonRow(sendTurn, endNavigation, exitNavigation);
 
         refreshClusterNaviStatus();
+    }
+
+    private EditText clusterNumberRow(String label, String initial) {
+        LinearLayout row = baseRow(false);
+        row.addView(title(label), grow());
+        EditText field = new EditText(host);
+        field.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        field.setSingleLine(true);
+        field.setText(initial);
+        field.setTextSize(14);
+        field.setGravity(Gravity.END);
+        field.setWidth(dp(96));
+        field.setContentDescription(label);
+        row.addView(field);
+        addRow(row);
+        return field;
     }
 
     private void addClusterNaviButtonRow(Button... buttons) {
@@ -616,18 +633,42 @@ abstract class SharedSettings {
             setClusterNaviMessage("未开始导航，已忽略。请先点 ① 开始导航。", Ui.WARNING);
             return;
         }
+        boolean full = clusterRemainingMeters != null && clusterRemainingSeconds != null;
+        int meters = distance, seconds = 0;
+        if (full) {
+            try {
+                meters = Integer.parseInt(clusterRemainingMeters.getText().toString().trim());
+                seconds = Integer.parseInt(clusterRemainingSeconds.getText().toString().trim());
+            } catch (NumberFormatException exception) {
+                setClusterNaviMessage("剩余距离和时间都需要填写整数。", Ui.WARNING);
+                return;
+            }
+            if (meters < 0 || meters > FullClusterNavigation.MAX_METERS
+                    || seconds < 0 || seconds > FullClusterNavigation.MAX_SECONDS) {
+                setClusterNaviMessage("剩余距离范围 0～" + FullClusterNavigation.MAX_METERS
+                        + " 米，剩余时间范围 0～" + FullClusterNavigation.MAX_SECONDS + " 秒。", Ui.WARNING);
+                return;
+            }
+        }
         List<ClusterNavi.Message> messages;
         try {
             messages = ClusterNavi.combine(
                     clusterNavi().turn(iconId, distance),
-                    clusterNavi().flush(distance, 0, "", 0, "", ""));
+                    clusterNavi().flush(meters, seconds, ClusterNaviBridge.remainText(seconds), 0, "", ""));
         } catch (IllegalArgumentException exception) {
             setClusterNaviMessage(exception.getMessage(), Ui.WARNING);
             return;
         }
         clusterNaviDistance.clearFocus();
-        sendClusterMessages(host, messages,
+        boolean sent = sendClusterMessages(host, messages,
                 "②③ " + ClusterNaviIcons.describe(icon) + "，" + distance + " 米");
+        if (sent && full) {
+            if (host.connectionService != null) {
+                host.connectionService.testFullCluster(iconId, distance, meters, seconds);
+            } else {
+                setClusterNaviMessage("连接服务未就绪，仅已发送普通广播。", Ui.WARNING);
+            }
+        }
         refreshClusterNaviStatus();
     }
 
@@ -685,12 +726,12 @@ abstract class SharedSettings {
      * {@code Serializable} 重载，原车用 {@code getIntExtra} 读会拿到默认值，
      * 表现为「发出去了但没反应」（规范 §2.2）。
      */
-    private void sendClusterMessages(android.content.Context context,
+    private boolean sendClusterMessages(android.content.Context context,
             List<ClusterNavi.Message> messages, String label) {
         if (messages.isEmpty()) {
             setClusterNaviMessage("没有可发送的消息（" + label + "）"
                     + "\n未开始导航时 ②③④ 都会被忽略，请先点 ①。", Ui.WARNING);
-            return;
+            return false;
         }
         StringBuilder text = new StringBuilder();
         int sent = 0;
@@ -713,7 +754,7 @@ abstract class SharedSettings {
                 android.util.Log.e("AutoPlayClusterNavi", "广播被拒绝：" + message.action, exception);
                 setClusterNaviMessage("发送失败（SecurityException）：" + exception
                         + "\n" + message.action, Ui.ERROR);
-                return;
+                return false;
             }
         }
         String time = new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.ROOT)
@@ -722,6 +763,7 @@ abstract class SharedSettings {
                 + "\n" + text + "仅表示本应用调用了发送，不代表仪表已切换。";
         android.util.Log.i("AutoPlayClusterNavi", label + " → " + text);
         setClusterNaviMessage(summary, Ui.TEXT_SECONDARY);
+        return true;
     }
 
     private void setClusterNaviMessage(String message, int color) {

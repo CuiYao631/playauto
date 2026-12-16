@@ -901,6 +901,17 @@ public abstract class CarPlayActivity extends Activity {
 
 
 
+    void previewIncomingCall() {
+        if (!AndroidCompat.canDrawOverlays(this)) {
+            Toast.makeText(this, "请开启「显示在其他应用上层」后再次测试", Toast.LENGTH_LONG).show();
+            openOverlayPermission();
+        } else if (connectionService == null) {
+            Toast.makeText(this, "连接服务尚未就绪，请稍后重试", Toast.LENGTH_SHORT).show();
+        } else {
+            connectionService.previewIncomingCall();
+        }
+    }
+
     /** 设置页切换「副屏悬浮窗」。 */
     void onSecondaryScreenChanged(boolean enabled) {
         if (enabled && !AndroidCompat.canDrawOverlays(this)) {
@@ -933,6 +944,25 @@ public abstract class CarPlayActivity extends Activity {
                         + "副屏坐标属于另一块屏，直接按主屏坐标发送会被盒子误判。"
                         + "\n\n导航数据要求手机处于真实路线引导中且 CarPlay 在前台；"
                         + "歌词依赖 CarPlay NowPlaying。没有数据时窗口会停在「等待盒子画面」。")
+                .setPositiveButton("知道了", null)
+                .show();
+    }
+
+    // ---- 完整仪表导航 ----
+
+    void onFullClusterChanged(boolean enabled) {
+        if (connectionService != null) connectionService.setFullClusterEnabled(enabled);
+        if (enabled) Toast.makeText(this, "完整仪表导航已开启，请停车后测试", Toast.LENGTH_SHORT).show();
+    }
+
+    void showFullClusterHelp() {
+        new AlertDialog.Builder(this)
+                .setTitle("完整仪表导航（测试）")
+                .setMessage("保留原有转向提示，额外向兼容的 S111 仪表发送到目的地的剩余距离（米）和时间（秒）。"
+                        + "原车服务不可用时，仍使用普通广播。"
+                        + "\n\n停车后可在「仪表投射 → 仪表导航调试」手动测试。"
+                        + "建议先发送 3500 米、600 秒，核对仪表是否显示 3.5 公里、10 分钟。"
+                        + "服务接收请求后，实际显示仍取决于仪表固件。")
                 .setPositiveButton("知道了", null)
                 .show();
     }

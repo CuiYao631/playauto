@@ -401,6 +401,13 @@ public abstract class CarPlayActivity extends Activity {
         super.onNewIntent(intent);
         cancelBootNotification();
         setIntent(intent);
+        if (intent.getBooleanExtra("s111ReturnToProjection", false) && phonePlugged
+                && !firmwarePageVisible && !appUpdatePageVisible) {
+            // 用户从桌面卡片显式返回投屏。保留升级页面及普通图标的既有行为。
+            if (settingsVisible) showMain();
+            if (hostPageRequested || !projectionMode) resumeProjection(true);
+            return;
+        }
         if (connectionService != null) connectionService.connectAttached();
     }
 

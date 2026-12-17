@@ -1819,20 +1819,15 @@ public final class ConnectionService extends Service {
     }
 
     private void updateMediaText(org.json.JSONObject data) {
-        String oldSong = mediaText.song();
-        String oldArtist = mediaText.artist();
-        int oldStatus = mediaText.playStatus();
         mediaText.update(data);
-        if (phonePlugged && (!oldSong.equals(mediaText.song())
-                || !oldArtist.equals(mediaText.artist()) || oldStatus != mediaText.playStatus())) {
-            publishS111Music();
-        }
         pushDashboardText();
     }
 
     private static final String S111_MUSIC_REQUEST = "cn.autoplay.replacement.s111.MUSIC_REQUEST";
-    private static final String S111_MUSIC_STATE = "cn.autoplay.replacement.s111.MUSIC_STATE";
+    private final S111HomeState homeState = new S111HomeState();
     private final Runnable s111MusicHeartbeat = this::publishS111Music;
+    private boolean homeUpdateQueued;
+    private final Runnable homeUpdate = this::publishS111Music;
     private final BroadcastReceiver s111MusicReceiver = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
             if (!S111_MUSIC_REQUEST.equals(intent.getAction())) return;
@@ -1853,12 +1848,10 @@ public final class ConnectionService extends Service {
 
     private void publishS111Music() {
         handler.removeCallbacks(s111MusicHeartbeat);
-        Intent state = new Intent(S111_MUSIC_STATE).setPackage("com.incall.apps.launcher")
-                .putExtra("connected", phonePlugged)
-                .putExtra("musicName", mediaText.song().isEmpty() ? "CarPlay" : mediaText.song())
-                .putExtra("artist", mediaText.artist())
-                .putExtra("playState", mediaText.playStatus() == 1 ? 1 : 2);
-        sendBroadcast(state);
+        handler.removeCallbacks(homeUpdate);
+        homeUpdateQueued = false;
+        sendBroadcast(homeState.snapshot(phonePlugged, mediaText, navigationText,
+                SystemClock.uptimeMillis(), System.currentTimeMillis()));
         if (phonePlugged) handler.postDelayed(s111MusicHeartbeat, 5000);
     }
 
@@ -1868,6 +1861,11 @@ public final class ConnectionService extends Service {
      * <p>盒子自己会在 44 流里画 HUD，这里只做叠加；悬浮窗没开时直接跳过。
      */
     private void pushDashboardText() {
+        // 同一路口的距离、方向、路名分包抵达。合并短时间内的变化，持续来包也不会推迟刷新。
+        // 主页联动独立于副屏开关，连接变化和桌面主动查询仍立即发送完整状态。
+        if (phonePlugged && !destroyed && !homeUpdateQueued) {
+            homeUpdateQueued = handler.postDelayed(homeUpdate, 180L);
+        }
         SecondaryScreenOverlay overlay = secondaryScreen;
         if (overlay == null || !overlay.isShowing()) {
             return;

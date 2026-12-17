@@ -131,6 +131,10 @@ final class NavigationText {
         return road;
     }
 
+    String destinationName() {
+        return destination;
+    }
+
     /** 高德转向图标编号；{@code -1} 表示未下发。 */
     int orderTypeNew() {
         return orderTypeNew;

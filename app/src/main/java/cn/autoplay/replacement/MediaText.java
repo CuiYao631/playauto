@@ -30,11 +30,20 @@ final class MediaText {
     String song() { return song; }
     String artist() { return artist; }
     int playStatus() { return playStatus; }
+    String lyrics() { return lyrics; }
+    int durationMs() { return duration; }
+    int positionMs() { return playTime; }
 
     void update(JSONObject data) {
         if (data == null) return;
 
-        song = string(data, "MediaSongName", song);
+        String nextSong = string(data, "MediaSongName", song);
+        if (!song.isEmpty() && !song.equals(nextSong)) {
+            // 新曲目的歌词和进度可能晚于歌名下发，不能沿用上一首。
+            lyrics = "";
+            duration = playTime = -1;
+        }
+        song = nextSong;
         artist = string(data, "MediaArtistName", artist);
         album = string(data, "MediaAlbumName", album);
         app = string(data, "MediaAPPName", app);

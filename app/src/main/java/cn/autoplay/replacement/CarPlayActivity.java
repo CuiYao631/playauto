@@ -935,6 +935,11 @@ public abstract class CarPlayActivity extends Activity {
         if (service != null) service.applySecondaryScreenScale();
     }
 
+    void onAlbumCoverChanged(boolean enabled) {
+        ConnectionService service = connectionService;
+        if (service != null) service.setAlbumCoverEnabled(enabled);
+    }
+
     void showSecondaryScreenHelp() {
         new AlertDialog.Builder(this)
                 .setTitle("副屏悬浮窗")

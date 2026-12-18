@@ -84,6 +84,7 @@ final class SettingsScreens extends SharedSettings {
                 host::onSecondaryScreenChanged, host::showSecondaryScreenHelp);
         segmentedRow("副屏大小", new String[]{"小", "中", "大"},
                 SecondaryScreenOverlay.PREF_SCALE, 1, host::onSecondaryScreenScaleChanged);
+        toggleRow("歌曲封面显示", S111AlbumCover.PREF_ENABLED, true, host::onAlbumCoverChanged);
         navigationRow("仪表导航调试", host::showNavigationTest);
 
         useSecondColumn();

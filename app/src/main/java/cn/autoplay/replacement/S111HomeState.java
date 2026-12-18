@@ -2,25 +2,33 @@ package cn.autoplay.replacement;
 
 import android.content.Intent;
 
-/** 通过原有定向广播同时更新四张卡片。各次广播自包含，桌面重建时可直接恢复。 */
+/** 同一次更新只计算一次到达时间，两个桌面各自接收定向广播。 */
 final class S111HomeState {
     private static final String ACTION = "cn.autoplay.replacement.s111.MUSIC_STATE";
     private int lastRemaining = -1;
     private long arrivalAt;
 
-    Intent snapshot(boolean connected, MediaText media, NavigationText nav, long now, long wallClock) {
-        Intent state = new Intent(ACTION).setPackage("com.incall.apps.launcher")
-                .putExtra("connected", connected);
-        if (!connected) {
-            lastRemaining = -1;
-            return state;
-        }
-        state.putExtra("musicName", media.song().isEmpty() ? "CarPlay" : media.song())
+    Intent forTech(Intent snapshot) {
+        return new Intent(snapshot).setPackage("com.incall.apps.launchertechnology");
+    }
+
+    private Intent music(boolean connected, MediaText media) {
+        Intent state = new Intent(ACTION).putExtra("connected", connected);
+        if (!connected) return state;
+        return state.putExtra("musicName", media.song().isEmpty() ? "CarPlay" : media.song())
                 .putExtra("artist", media.artist())
                 .putExtra("playState", media.playStatus() == 1 ? 1 : 2)
                 .putExtra("lyric", media.lyrics())
                 .putExtra("positionMs", media.positionMs())
                 .putExtra("durationMs", media.durationMs());
+    }
+
+    Intent snapshot(boolean connected, MediaText media, NavigationText nav, long now, long wallClock) {
+        Intent state = music(connected, media).setPackage("com.incall.apps.launcher");
+        if (!connected) {
+            lastRemaining = -1;
+            return state;
+        }
 
         boolean active = nav.shouldShow(now) || nav.isReplanning();
         state.putExtra("navigating", active);

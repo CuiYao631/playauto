@@ -799,6 +799,7 @@ public final class ConnectionService extends Service {
                     if (!plugged) {
                         clearNavigationState("手机未连接，等待导航数据");
                         mediaText.clear();
+                        albumCover.clear();
                         pushDashboardText();
                         microphoneDecodeType = -1;
                         capturingDecodeType = -1;
@@ -870,6 +871,11 @@ public final class ConnectionService extends Service {
             }
             @Override public void onMediaUpdate(org.json.JSONObject data) {
                 dispatch(epoch, () -> updateMediaText(data));
+            }
+            @Override public void onAlbumCover(byte[] packet) {
+                dispatch(epoch, () -> {
+                    if (phonePlugged && !destroyed) albumCover.receive(packet);
+                });
             }
             @Override public void onIncomingCallChanged(BoxProtocolSession.IncomingCall call) {
                 dispatch(epoch, () -> incomingCallOverlay.onCallChanged(call));
@@ -1090,6 +1096,7 @@ public final class ConnectionService extends Service {
 
     void refreshSettings() {
         SharedPreferences prefs = prefs();
+        setAlbumCoverEnabled(prefs.getBoolean(S111AlbumCover.PREF_ENABLED, true));
         fullCluster.setEnabled(prefs.getBoolean(FullClusterNavigation.PREF_ENABLED, false));
         boolean headlightLinked = prefs.getInt("night_mode", 2) == 3;
         if (headlightLinked) headlightNightMode.start();
@@ -1819,12 +1826,16 @@ public final class ConnectionService extends Service {
     }
 
     private void updateMediaText(org.json.JSONObject data) {
+        String previous = mediaText.song();
         mediaText.update(data);
+        // 初次接收时图片有可能先于歌名抵达。歌词、进度、暂停更新都保留当前封面。
+        if (!previous.isEmpty() && !previous.equals(mediaText.song())) albumCover.clear();
         pushDashboardText();
     }
 
     private static final String S111_MUSIC_REQUEST = "cn.autoplay.replacement.s111.MUSIC_REQUEST";
     private final S111HomeState homeState = new S111HomeState();
+    private final S111AlbumCover albumCover = new S111AlbumCover(handler, this::publishS111Music);
     private final Runnable s111MusicHeartbeat = this::publishS111Music;
     private boolean homeUpdateQueued;
     private final Runnable homeUpdate = this::publishS111Music;
@@ -1833,7 +1844,7 @@ public final class ConnectionService extends Service {
             if (!S111_MUSIC_REQUEST.equals(intent.getAction())) return;
             String command = intent.getStringExtra("command");
             if (command == null) {
-                publishS111Music();
+                publishS111Music(intent.getBooleanExtra("requestCover", false));
                 return;
             }
             if (!phonePlugged) return;
@@ -1846,12 +1857,24 @@ public final class ConnectionService extends Service {
         }
     };
 
+    void setAlbumCoverEnabled(boolean enabled) {
+        albumCover.setEnabled(enabled);
+    }
+
     private void publishS111Music() {
+        publishS111Music(false);
+    }
+
+    private void publishS111Music(boolean requestCover) {
         handler.removeCallbacks(s111MusicHeartbeat);
         handler.removeCallbacks(homeUpdate);
         homeUpdateQueued = false;
-        sendBroadcast(homeState.snapshot(phonePlugged, mediaText, navigationText,
-                SystemClock.uptimeMillis(), System.currentTimeMillis()));
+        Intent snapshot = homeState.snapshot(phonePlugged, mediaText, navigationText,
+                SystemClock.uptimeMillis(), System.currentTimeMillis());
+        sendBroadcast(snapshot);
+        Intent tech = homeState.forTech(snapshot);
+        if (phonePlugged) albumCover.attach(tech, requestCover);
+        sendBroadcast(tech);
         if (phonePlugged) handler.postDelayed(s111MusicHeartbeat, 5000);
     }
 
@@ -1922,6 +1945,7 @@ public final class ConnectionService extends Service {
         handler.removeCallbacks(boxFrameFlush);
         handler.removeCallbacks(dashboardTextRefresh);
         mediaText.clear();
+        albumCover.clear();
         stopNavCapture("盒子连接已结束");
         clearNavigationState("盒子未连接，等待导航数据");
         generation++;
@@ -1972,6 +1996,7 @@ public final class ConnectionService extends Service {
         unregisterReceiver(usbReceiver);
         closeConnection();
         clusterWorker.shutdown();
+        albumCover.close();
         SecondaryScreenOverlay overlay = secondaryScreen;
         secondaryScreen = null;
         if (overlay != null) {

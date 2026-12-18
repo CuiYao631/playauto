@@ -34,6 +34,30 @@ public final class S111HomeStateSelfTest {
         check(state.getIntExtra("playState", 0) == 1 && state.getIntExtra("durationMs", -1) == 220000
                 && state.getIntExtra("positionMs", -1) == 4000
                 && "verse".equals(state.getStringExtra("lyric")), "media remains in navigation snapshot");
+        Intent tech = home.forTech(state);
+        check("com.incall.apps.launchertechnology".equals(tech.getPackage())
+                && state.getAction().equals(tech.getAction()), "Tech destination");
+        check(tech.getBooleanExtra("connected", false)
+                && "track".equals(tech.getStringExtra("musicName"))
+                && "artist".equals(tech.getStringExtra("artist"))
+                && "verse".equals(tech.getStringExtra("lyric"))
+                && tech.getIntExtra("playState", 0) == 1
+                && tech.getIntExtra("durationMs", 0) == 220000
+                && tech.getIntExtra("positionMs", 0) == 4000, "Tech music snapshot");
+        check(tech.getBooleanExtra("navigating", false)
+                && "人民大道".equals(tech.getStringExtra("road"))
+                && "音乐厅".equals(tech.getStringExtra("destination"))
+                && "RIGHT".equals(tech.getStringExtra("maneuver"))
+                && "右转".equals(tech.getStringExtra("guidance"))
+                && tech.getIntExtra("turnMeters",-1) == 300
+                && tech.getIntExtra("remainingMeters",-1) == 12600
+                && tech.getIntExtra("remainingSeconds",-1) == 1080
+                && tech.getLongExtra("arrivalAt",0) == wall + 1080000L, "Tech route snapshot");
+        tech.removeExtra("road");
+        check("com.incall.apps.launcher".equals(state.getPackage())
+                && state.hasExtra("road"), "red snapshot retained");
+        media.update(new JSONObject().put("MediaPlayStatus", 2));
+        check(home.forTech(home.snapshot(true, media, nav, 1200, wall)).getIntExtra("playState", 0) == 2, "Tech pause");
         nav.update(new JSONObject().put("NaviRemainDistance", 150), 2500);
         state = home.snapshot(true, media, nav, 2700, wall + 1500);
         check(state.getLongExtra("arrivalAt", -1) == wall + 1080000L, "ETA stable on heartbeats");
@@ -56,6 +80,11 @@ public final class S111HomeStateSelfTest {
         state = home.snapshot(false, media, nav, 7800, wall);
         check(!state.getBooleanExtra("connected", true)
                 && !state.hasExtra("musicName") && !state.hasExtra("road"), "disconnect reset");
+        Intent disconnected = home.forTech(state);
+        check(!disconnected.getBooleanExtra("connected", true)
+                && !disconnected.hasExtra("musicName") && !disconnected.hasExtra("lyric")
+                && !disconnected.hasExtra("positionMs") && !disconnected.hasExtra("road")
+                && !disconnected.hasExtra("arrivalAt"), "Tech clears on disconnect");
         System.out.println("S111HomeStateSelfTest passed");
     }
 

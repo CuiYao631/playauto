@@ -179,6 +179,8 @@ public final class BoxProtocolSession implements AutoCloseable {
          * <p>只包含发生变化的字段，接收方必须做字段级合并，详见 {@code MediaText}。
          */
         default void onMediaUpdate(org.json.JSONObject data) { }
+        /** 只读的 CMD 42 原包，前 4 字节为子类型，空封面传 null。 */
+        default void onAlbumCover(byte[] packet) { }
         default void onIncomingCallChanged(IncomingCall call) { }
         default void onCallerInfo(String name, String number) { }
         default void onHostUiRequested() { }
@@ -1554,6 +1556,15 @@ public final class BoxProtocolSession implements AutoCloseable {
             return;
         }
         int subtype = ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN).getInt();
+        if (subtype == 2 || subtype == 3) {
+            // 图片可能包含 0 字节。保留原包供后台采样解码，不转换为字符串或写入日志。
+            logDashboardSubtype(subtype, payload.length, "");
+            if (listener != null) {
+                int size = payload.length - 4;
+                listener.onAlbumCover(size > 1 && size <= 4 * 1024 * 1024 ? payload : null);
+            }
+            return;
+        }
         // 子类型 1 / 100 / 200 的 JSON 末尾带 \0，先裁掉再解析
         int end = payload.length;
         while (end > 4 && payload[end - 1] == 0) end--;
@@ -1596,7 +1607,7 @@ public final class BoxProtocolSession implements AutoCloseable {
         }
         if (subtype != 200) {
             if (listener != null) listener.onNavigationData("收到 CMD 42 / " + subtype
-                    + "，载荷 " + payload.length + " 字节（媒体封面或未使用子类型，不记录内容）");
+                    + "，载荷 " + payload.length + " 字节（未使用子类型，不记录内容）");
             return;
         }
         if (end - 4 > 16384) {

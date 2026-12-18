@@ -110,6 +110,54 @@ public class PhoneAndKeyTest {
         }
     }
 
+    @Test public void albumCoverToggleHidesRequestsAndRestoresCurrentSong() {
+        var activity = startActivity();
+        try {
+            MainActivity main = activity.get();
+            main.showSettings();
+            if (S111) find(main, "仪表投射").performClick();
+            var row = (ViewGroup) find(main, "歌曲封面显示").getParent();
+            var toggle = (android.widget.Switch) row.getChildAt(row.getChildCount() - 1);
+            assertTrue(toggle.isChecked());
+
+            service.phonePlugged = true;
+            S111AlbumCover cover = getField(service, "albumCover");
+            byte[] image = {1, 2, 3};
+            setField(cover, "jpeg", image);
+            setField(cover, "id", 42L);
+            var prefs = service.getSharedPreferences("MainActivity", 0);
+            row.performClick();
+            assertFalse(prefs.getBoolean(S111AlbumCover.PREF_ENABLED, true));
+            assertEquals(0L, lastTechState().getLongExtra("coverId", -1));
+            assertFalse(lastTechState().hasExtra("coverJpeg"));
+
+            service.refreshSettings();
+            callInstanceMethod(service, "publishS111Music", ClassParameter.from(boolean.class, true));
+            assertTrue(lastTechState().getBooleanExtra("connected", false));
+            assertEquals(0L, lastTechState().getLongExtra("coverId", -1));
+            assertFalse(lastTechState().hasExtra("coverJpeg"));
+
+            toggle.performClick();
+            assertTrue(prefs.getBoolean(S111AlbumCover.PREF_ENABLED, false));
+            assertEquals(42L, lastTechState().getLongExtra("coverId", -1));
+            assertArrayEquals(image, lastTechState().getByteArrayExtra("coverJpeg"));
+            callInstanceMethod(service, "publishS111Music");
+            assertFalse(lastTechState().hasExtra("coverJpeg"));
+        } finally {
+            activity.pause().stop().destroy();
+        }
+    }
+
+    private static Intent lastTechState() {
+        var broadcasts = shadowOf(RuntimeEnvironment.getApplication()).getBroadcastIntents();
+        for (int i = broadcasts.size() - 1; i >= 0; --i) {
+            Intent intent = broadcasts.get(i);
+            if ("com.incall.apps.launchertechnology".equals(intent.getPackage())
+                    && "cn.autoplay.replacement.s111.MUSIC_STATE".equals(intent.getAction())) return intent;
+        }
+        throw new AssertionError("Missing Tech music state");
+    }
+
     @Test public void oemIconAndLabelMatchEditionAfterSwitchingFromStandard() throws Exception {
         var prefs = service.getSharedPreferences("MainActivity", 0);
         assertEquals("CarLogo/Changan.png", EditionPreferences.carLogo(prefs));

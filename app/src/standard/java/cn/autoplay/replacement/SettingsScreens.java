@@ -22,6 +22,7 @@ import android.widget.TextView;
 final class SettingsScreens extends SharedSettings {
     private Runnable refreshChecks;
     private CheckRow mcuRow;
+    private CheckRow gpsRow;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private LinearLayout secondColumn;
     private LinearLayout group;
@@ -86,6 +87,8 @@ final class SettingsScreens extends SharedSettings {
         segmentedRow("副屏大小", new String[]{"小", "中", "大"},
                 SecondaryScreenOverlay.PREF_SCALE, 1, host::onSecondaryScreenScaleChanged);
         toggleRow("歌曲封面显示", S111AlbumCover.PREF_ENABLED, true, host::onAlbumCoverChanged);
+        gpsToggle = toggleRow("车机 GPS 定位共享", CarGps.PREF_ENABLED, false,
+                host::onGpsSharingChanged, host::showGpsSharingHelp);
         navigationRow("仪表导航调试", host::showNavigationTest);
 
         useSecondColumn();
@@ -409,6 +412,7 @@ final class SettingsScreens extends SharedSettings {
         CheckRow cluster = checkRow("仪表投射");
         CheckRow mcu = checkRow("大灯联动");
         mcuRow = mcu;
+        gpsRow = checkRow("车机 GPS");
 
         refreshChecks = () -> {
             if (host.isFinishing() || host.isDestroyed()) return;
@@ -422,6 +426,7 @@ final class SettingsScreens extends SharedSettings {
             decode.show(decodeResult);
             cluster.show(clusterResult);
             mcu.show(mcuResult);
+            refreshGpsCheck();
             boolean allOk = micResult.ok && usbResult.ok && decodeResult.ok;
             holder.showResult(allOk);
             summaryTitle.setText(allOk ? "检测完成" : "存在问题");
@@ -903,12 +908,23 @@ final class SettingsScreens extends SharedSettings {
         return page;
     }
 
+    void refreshGpsCheck() {
+        if (gpsRow == null || !gpsRow.badge.isShown()) return;
+        CheckResult result = host.checkGps();
+        gpsRow.detail.setVisibility(View.VISIBLE);
+        gpsRow.detail.setText(result.text);
+        gpsRow.badge.setText(result.ok ? "✓" : "—");
+        gpsRow.badge.setTextColor(result.ok ? Ui.SUCCESS : Ui.TEXT_SECONDARY);
+    }
+
     void refreshMcuCheck() {
         if (mcuRow != null && mcuRow.badge.isShown()) mcuRow.show(host.checkMcu());
     }
 
     void releasePageViews() {
         mcuRow = null;
+        gpsRow = null;
+        gpsToggle = null;
         if (refreshChecks != null) handler.removeCallbacks(refreshChecks);
         refreshChecks = null;
         list = secondColumn = group = null;
@@ -968,7 +984,7 @@ final class SettingsScreens extends SharedSettings {
         toggleRow(title, key, defaultValue, listener, null);
     }
 
-    private void toggleRow(String title, String key, boolean defaultValue,
+    private Switch toggleRow(String title, String key, boolean defaultValue,
             MainActivity.BooleanListener listener, Runnable help) {
         LinearLayout row = baseRow(true);
         if (help == null) {
@@ -1007,6 +1023,7 @@ final class SettingsScreens extends SharedSettings {
         row.addView(toggle);
         row.setOnClickListener(view -> toggle.toggle());
         addRow(row);
+        return toggle;
     }
 
     @Override void sliderRow(String title, int max, String key, int defaultValue, String unit,

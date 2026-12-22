@@ -501,7 +501,8 @@ rootView.setBackgroundColor(0xFF000000);
 > 见 [仪表导航控制说明.md](./仪表导航控制说明.md)；调试入口在
 > 设置 → 副屏（仪表投射）→「仪表导航调试」，实现为 `ClusterNavi` /
 > `ClusterNaviIcons`。两条链路互不影响，副屏记录的数据不会自动转到仪表。
-| 无 `MapThemeMode` / `cornerMasks` / `ViewAreaInfo` / `GNSSCapability` | 见 `box-protocol.md` §16 |
+| 无 `MapThemeMode` / `cornerMasks` / `ViewAreaInfo` | 见 `box-protocol.md` §16 |
+| 车机 GPS 定位共享（可选） | 见 `box-protocol.md` §16.5，独立于仪表导航数据 |
 
 ---
 

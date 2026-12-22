@@ -77,6 +77,7 @@ USB 层不做任何加解密，字节流原样收发。
 | 22 | `CMD_CAMERA_INFO` | 4 + N | 首 int 固定 `1`，后接数据（**车机无摄像头，不实现**） |
 | 23 | `CMD_MULTI_TOUCH` | N | 多点触摸原始包 |
 | 25 | `CMD_BOX_SETTINGS` | JSON | DockPosition / ViewAreaInfo / naviScreenInfo 等 |
+| 41 | `CMD_GNSS_DATA` | 4 + N | 小端字节数及 GPGGA、GPRMC 两条 NMEA 语句，见 §16.5 |
 | 119 | `CMD_APP_RESET` | 4 B int | 通知盒子 App 已重置 |
 | 136 | `CMD_DEBUG_TEST` | 4 B int | 调试用 |
 | 153 | `CMD_FILE` | 见 §8 | 写文件到盒子（含 `/tmp/*`、`/etc/*`） |
@@ -118,6 +119,7 @@ USB 层不做任何加解密，字节流原样收发。
 | 11 / 12 / 13 | 单指按下 / 移动 / 抬起（走 cmd 8 通道的旧式触摸） |
 | 15 | 手动断开 |
 | 16 / 17 | 夜间模式开 / 关 |
+| 18 / 19 | 开始 / 停止上报车机 GPS |
 | 21 | — |
 | 22 / 23 | 音频传输模式开 / 关 |
 | 24 / 25 | WiFi 类型 24 / 25 |
@@ -523,7 +525,7 @@ sequenceDiagram
 - `42 CMD_DASHBOARD_DATA` 只处理 subtype `200`（导航 JSON）；缺 `1` 文本、`2/3` 封面图、`100` JSON、`202/203` 原始
 - `8 CMD_CARPLAY` 上报缺 `500/501`（断连/重连提示）、`1000`（支持 WiFi）、`1003~1006`、`1011/1012`（需 KO）；`7/8/15` 麦克风协商按上表不做
 - `6 CMD_VIDEO_FRAME` 的 `flags` 解析出来但未使用：`bit2-3` 压缩方式因固定 H.264 无需切换；`bit0` 熄屏编码未处理（原版广播 10/11）
-- `25 CMD_BOX_SETTINGS` 只发单键 JSON；已实现 `DashboardInfo`、`naviScreenInfo`（副屏画布）、DPI、名称等，缺 `ViewAreaInfo`（多窗口）、`cornerMasks`、`MapThemeMode`、`GNSSCapability`
+- `25 CMD_BOX_SETTINGS` 只发单键 JSON，已实现 `DashboardInfo`、`naviScreenInfo`（副屏画布）、`GNSSCapability`、DPI、名称等，缺 `ViewAreaInfo`（多窗口）、`cornerMasks`、`MapThemeMode`
 - `4 CMD_PLUGOUT` 未区分值 `1`（手机端主动断开）
 - `1 CMD_OPEN` 收到空负载时不会按原版重发 `g_Open`
 - 未知命令被静默丢弃，无日志
@@ -623,12 +625,13 @@ adb logcat -s AutoPlayHeadlights
 ### 16.4 环境检测里的原车组件探测
 
 「更多设置 → 运行环境检测」除了麦克风/USB/解码三项，还多了一组**原车组件**检测
-（`VehicleComponents`）。两个来源各自独立，不要把结论混在一起：
+（`VehicleComponents`）。车机 GPS 另由连接服务提供实时状态。
 
 | 检测项 | 判据 | 行内文案 |
 |---|---|---|
 | 仪表投射 | `com.chinatsp.tsetservices` 的安装/启用状态 | `可用` / `不可用：<缺失或禁用的包名>` |
 | 大灯联动 | 反射 `com.chinatsp.mcumanager.McuManager` 是否存在 **+ 本次会话是否已绑定** | `可用（灯光：…）` / `不可用：<原因>` |
+| 车机 GPS | 定位权限、GPS 开关、CarPlay 会话、最新定位与 USB 写入结果 | 共享状态、卫星数、发送状态，不计入总体检测结果 |
 
 两个判据的取舍值得说明：
 
@@ -654,6 +657,17 @@ adb logcat -s AutoPlayHeadlights
 
 诊断日志：仪表 → `logcat -s AutoPlayClusterNavi`，MCU → `-s AutoPlayHeadlights`，
 每项检测都会把完整结论打一行。
+
+### 16.5 车机 GPS 定位共享
+
+标准版和 S111 版均在「设置 → 仪表投射」提供开关，默认关闭。开启精确定位权限和系统 GPS 后，连接 CarPlay 即可在「环境检测 → 车机 GPS」查看状态。共享独立于仪表导航和副屏悬浮窗。应用切到后台时，已有的连接服务继续共享。新版 Android 可能需要先在前台打开应用。
+
+- 开启且具备定位条件时，通过 `CMD 25` 请求 `GNSSCapability=3`，对应 GPGGA 和 GPRMC。默认关闭时不增加握手命令。
+- 仅在 CarPlay 会话中订阅 GPS。首个有效定位触发 `CMD 8/18`，随后约每秒发送一次 `CMD 41`。负载前四字节为后续 ASCII 数据的字节数，每条语句含校验和及 CRLF。
+- 不使用网络定位或上次缓存位置。定位失效、超过 3 秒未更新、关闭开关或手机断开时停止上报。车机缺少卫星计数时显示「卫星数未知」。共享功能不在日志中记录坐标。
+- 「已发往盒子」表示 USB 写入成功。部分固件可能需要重新连接 CarPlay 才能协商定位能力。盒子转发和 iPhone 是否采用定位需实车确认。
+
+报文格式依据 [CCPA USB 协议资料](https://github.com/lvalen91/CPC200-CCPA_resources/blob/main/documentation/02_Protocol_Reference/usb_protocol.md)和[控制命令说明](https://github.com/lvalen91/CPC200-CCPA_resources/blob/main/documentation/02_Protocol_Reference/command_details.md)。
 
 ### 固件升级链路（已打通）
 

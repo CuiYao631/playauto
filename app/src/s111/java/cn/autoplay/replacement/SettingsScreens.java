@@ -28,6 +28,7 @@ final class SettingsScreens extends SharedSettings {
     private TextView environmentTab;
     private Runnable refreshChecks;
     private CheckRow mcuRow;
+    private CheckRow gpsRow;
     private TextView advancedRootStatus;
     private TextView advancedUsbStatus;
 
@@ -91,6 +92,8 @@ final class SettingsScreens extends SharedSettings {
         segmentedRow("副屏大小", new String[]{"小", "中", "大"},
                 SecondaryScreenOverlay.PREF_SCALE, 1, host::onSecondaryScreenScaleChanged);
         toggleRow("歌曲封面显示", S111AlbumCover.PREF_ENABLED, true, host::onAlbumCoverChanged);
+        gpsToggle = toggleRow("车机 GPS 定位共享", CarGps.PREF_ENABLED, false,
+                host::onGpsSharingChanged, host::showGpsSharingHelp);
         navigationRow("仪表导航调试", host::showNavigationTest);
 
         if (targetPage == MainActivity.PAGE_STEERING) selectedCategory = menu.getChildCount();
@@ -481,8 +484,9 @@ final class SettingsScreens extends SharedSettings {
         CheckRow cluster = checkRow("仪表投射");
         CheckRow mcu = checkRow("大灯联动");
         mcuRow = mcu;
+        gpsRow = checkRow("车机 GPS");
 
-        TextView note = Ui.text(host, "仅检查原车组件是否已安装并启用，服务运行状态需在车机上确认。", 17, Ui.TEXT_SECONDARY, false);
+        TextView note = Ui.text(host, "仪表投射仅检查原车组件。开启定位共享并连接 CarPlay 后，可查看 GPS 状态。", 17, Ui.TEXT_SECONDARY, false);
         note.setPadding(dp(18), dp(22), dp(18), dp(8));
         list.addView(note);
 
@@ -498,6 +502,7 @@ final class SettingsScreens extends SharedSettings {
             decode.show(decodeResult);
             cluster.show(clusterResult);
             mcu.show(mcuResult);
+            refreshGpsCheck();
             int passed = (micResult.ok ? 1 : 0) + (usbResult.ok ? 1 : 0) + (decodeResult.ok ? 1 : 0);
             boolean allOk = passed == 3;
             holder.showResult(allOk);
@@ -519,6 +524,15 @@ final class SettingsScreens extends SharedSettings {
 
     // ---- scaffolding ----
 
+    void refreshGpsCheck() {
+        if (gpsRow == null || !gpsRow.badge.isShown()) return;
+        CheckResult result = host.checkGps();
+        gpsRow.detail.setVisibility(View.VISIBLE);
+        gpsRow.detail.setText(result.text);
+        gpsRow.badge.setText(result.ok ? "可用" : "—");
+        gpsRow.badge.setTextColor(result.ok ? Ui.SUCCESS : Ui.TEXT_SECONDARY);
+    }
+
     void refreshMcuCheck() {
         if (mcuRow != null && mcuRow.badge.isShown()) mcuRow.show(host.checkMcu());
     }
@@ -526,6 +540,8 @@ final class SettingsScreens extends SharedSettings {
     // Keep the selected category and navigation state, not the detached view hierarchy.
     void releasePageViews() {
         mcuRow = null;
+        gpsRow = null;
+        gpsToggle = null;
         list = secondColumn = group = null;
         advancedRootStatus = advancedUsbStatus = null;
         voiceStatusRefreshers.clear();
@@ -1112,15 +1128,15 @@ final class SettingsScreens extends SharedSettings {
         toggleRow(title, key, defaultValue, listener, null);
     }
 
-    private void toggleRow(String title, String key, boolean defaultValue,
+    private Switch toggleRow(String title, String key, boolean defaultValue,
             MainActivity.BooleanListener listener, Runnable help) {
-        addToggleRow(title, prefs().getBoolean(key, defaultValue), checked -> {
+        return addToggleRow(title, prefs().getBoolean(key, defaultValue), checked -> {
             prefs().edit().putBoolean(key, checked).apply();
             listener.onChanged(checked);
         }, help);
     }
 
-    private void addToggleRow(String title, boolean initialValue,
+    private Switch addToggleRow(String title, boolean initialValue,
             MainActivity.BooleanListener listener, Runnable help) {
         LinearLayout row = baseRow(true);
         if (help == null) {
@@ -1153,6 +1169,7 @@ final class SettingsScreens extends SharedSettings {
         toggle.setOnCheckedChangeListener((button, checked) -> listener.onChanged(checked));
         row.setOnClickListener(view -> toggle.toggle());
         addRow(row);
+        return toggle;
     }
 
     @Override void sliderRow(String title, int max, String key, int defaultValue, String unit,

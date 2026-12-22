@@ -36,6 +36,10 @@ public final class BoxProtocolSession implements AutoCloseable {
     /** 副屏帧头长度，与主屏一致。 */
     private static final int DASHBOARD_HEADER_SIZE = 20;
     private static final int CMD_CARPLAY = 8;
+    private static final int CMD_GNSS_DATA = 41;
+    // CMD 8 的子命令，和顶层 18/19 蓝牙列表无关。
+    private static final int START_GNSS_REPORT = 18;
+    private static final int STOP_GNSS_REPORT = 19;
     private static final int CMD_AUTO_CONNECT = 8;
     private static final int CMD_SET_CAR_LOGO_TYPE = 9;
     private static final int CMD_SET_CAR_BRAND = 20;
@@ -300,7 +304,12 @@ public final class BoxProtocolSession implements AutoCloseable {
     private volatile boolean phoneDiscoveryVisible;
     private volatile long nextBluetoothOnlineQueryAt;
     private int lastOnlineBluetoothCount = -1;
-    private int phoneType = -2;
+    private volatile int phoneType = -2;
+    private volatile boolean gpsEnabled;
+    private volatile Object gpsEpoch = new Object();
+    private final AtomicBoolean gpsQueued = new AtomicBoolean();
+    // 仅在 controlExecutor 中读写。
+    private boolean gpsReporting;
     private volatile int phonePhase = -1;
     private int microphoneDecodeType = -1;
     private boolean microphoneRequested;
@@ -446,9 +455,70 @@ public final class BoxProtocolSession implements AutoCloseable {
     private void applyRuntimeConfig() {
         sendMicSource();
         sendNightMode();
+        if (gpsEnabled) sendGpsCapability();
         sendBoxSettings();
         // 握手完成后上报固定的虚拟副屏参数
         flushNaviScreenInfo();
+    }
+
+    boolean carPlayConnected() {
+        return isProtocolReady() && phonePlugged && phoneType == 3
+                && (phoneWorking || phonePhase == -1);
+    }
+
+    void setGpsEnabled(boolean enabled) {
+        if (gpsEnabled == enabled) return;
+        gpsEnabled = enabled;
+        if (!enabled) stopGpsReport();
+        if (isProtocolReady()) sendGpsCapability();
+    }
+
+    private void sendGpsCapability() {
+        runOnControlExecutor(() -> {
+            BoxSetting setting = BoxSetting.gpsCapability(gpsEnabled);
+            writeFrame(ProtocolFrame.encode(setting.command, setting.payload(), cryptEnabled, nonce));
+        });
+    }
+
+    void stopGpsReport() {
+        gpsEpoch = new Object();
+        if (!isProtocolReady()) return;
+        runOnControlExecutor(() -> {
+            if (gpsReporting) {
+                gpsReporting = false;
+                writeCarPlayCommand(STOP_GNSS_REPORT);
+            }
+        });
+    }
+
+    /** 最多排队一个定位点。获得 USB 写锁后再核对时效、开关和手机会话。 */
+    void sendGps(byte[] payload, long fixMs, Runnable written) {
+        if (!gpsEnabled || !carPlayConnected() || !gpsQueued.compareAndSet(false, true)) return;
+        Object epoch = gpsEpoch;
+        try {
+            controlExecutor.execute(() -> {
+                try {
+                    synchronized (this) {
+                        if (!gpsEnabled || epoch != gpsEpoch || !carPlayConnected()
+                                || !GpsNmea.fresh(fixMs, SystemClock.elapsedRealtime())) return;
+                        if (!gpsReporting) {
+                            writeCarPlayCommand(START_GNSS_REPORT);
+                            gpsReporting = true;
+                        }
+                        if (!gpsEnabled || epoch != gpsEpoch || !carPlayConnected()
+                                || !GpsNmea.fresh(fixMs, SystemClock.elapsedRealtime())) return;
+                        writeFrame(ProtocolFrame.encode(CMD_GNSS_DATA, payload, cryptEnabled, nonce));
+                    }
+                    written.run();
+                } catch (IOException failure) {
+                    if (!closed) publishDiagnostic("车机 GPS 写入失败，等待下一次定位");
+                } finally {
+                    gpsQueued.set(false);
+                }
+            });
+        } catch (RejectedExecutionException ignored) {
+            gpsQueued.set(false);
+        }
     }
 
     void setBoxSettings(List<BoxSetting> settings) {
@@ -732,6 +802,7 @@ public final class BoxProtocolSession implements AutoCloseable {
                     autoConnectRequested = false;
                     autoConnectRetried = false;
                     phonePlugged = false;
+                    if (gpsEnabled) stopGpsReport();
                     setCallState(0);
                     wifiConnected = false;
                     // 新会话必须重新下发仪表配置，不能沿用上一轮的「已发送」标记

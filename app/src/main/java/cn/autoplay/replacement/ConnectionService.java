@@ -60,6 +60,7 @@ public final class ConnectionService extends Service {
         default void onHostUiRequested() { }
         default void onBoxCommandLogChanged() { }
         default void onHeadlightStatusChanged() { }
+        default void onGpsStatusChanged() { }
         void onConnectionState();
         void onVideoFrame(VideoFrame frame);
         void onMicrophonePermissionNeeded();
@@ -89,6 +90,7 @@ public final class ConnectionService extends Service {
     private volatile boolean clientVisible;
     private boolean foreground;
     private boolean microphoneForeground;
+    private boolean gpsForeground;
     private boolean started;
     private boolean destroyed;
     private boolean rootUsbPending;
@@ -304,6 +306,8 @@ public final class ConnectionService extends Service {
         AndroidCompat.registerReceiver(this, vendorKeyReceiver, new IntentFilter(VENDOR_KEY_ACTION), true);
         AndroidCompat.registerReceiver(this, s111MusicReceiver,
                 new IntentFilter(S111_MUSIC_REQUEST), true);
+        AndroidCompat.registerReceiver(this, gpsProviderReceiver,
+                new IntentFilter(android.location.LocationManager.PROVIDERS_CHANGED_ACTION), false);
         Log.i(TAG, "Connection service created");
     }
 
@@ -360,6 +364,7 @@ public final class ConnectionService extends Service {
         if (session != null) session.setPhoneDiscoveryVisible(visible);
         if (visible) {
             updateBackgroundPolicy();
+            refreshGpsSharing();
             connectAttached();
             if (session != null) session.requestKeyFrame();
             if (microphoneDecodeType > 0) startMicrophone(microphoneDecodeType);
@@ -393,7 +398,12 @@ public final class ConnectionService extends Service {
     }
 
     private void promoteToForeground() {
+        promoteToForeground(gpsForeground);
+    }
+
+    private void promoteToForeground(boolean location) {
         int types = Build.VERSION.SDK_INT >= 29 ? ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE : 0;
+        if (Build.VERSION.SDK_INT >= 29 && location) types |= ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION;
         boolean microphone = clientVisible
                 && AndroidCompat.hasMicrophone(this);
         if (Build.VERSION.SDK_INT >= 30 && (microphone || microphoneForeground)) {
@@ -413,16 +423,22 @@ public final class ConnectionService extends Service {
         if (Build.VERSION.SDK_INT >= 21) builder.setCategory(Notification.CATEGORY_SERVICE);
         Notification notification = builder.setSmallIcon(android.R.drawable.ic_media_play)
                 .setContentTitle("PlayAuto 后台连接")
-                .setContentText("保持盒子和手机连接，点击返回 PlayAuto")
+                .setContentText(location ? "正在向 CarPlay 共享车机 GPS" : "保持盒子和手机连接，点击返回 PlayAuto")
                 .setContentIntent(open).setOngoing(true).build();
         try {
             if (Build.VERSION.SDK_INT >= 29) startForeground(NOTIFICATION_ID, notification, types);
             else startForeground(NOTIFICATION_ID, notification);
             foreground = true;
+            gpsForeground = location;
             microphoneForeground |= microphone;
             if (connection != null && !wakeLock.isHeld()) wakeLock.acquire();
             Log.i(TAG, "Foreground connection active; microphone=" + microphoneForeground);
         } catch (SecurityException | IllegalStateException exception) {
+            if (location) {
+                // 定位权限或前台条件变化时保留原 USB、音频服务。
+                promoteToForeground(false);
+                return;
+            }
             Log.e(TAG, "Cannot start foreground connection", exception);
             setBoxStatus("盒子：后台连接启动失败：" + exception.getMessage());
             stopSelf();
@@ -873,6 +889,11 @@ public final class ConnectionService extends Service {
                     phonePlugged = plugged;
                     bluetoothLinked = bluetooth;
                     wifiLinked = wifi;
+                    // 主线程处理拔出通知时，USB 线程可能已经收到了下一部手机的接入包。
+                    if (!plugged && phoneChanged && prefs().getBoolean(CarGps.PREF_ENABLED, false)) {
+                        carGps.stop("等待 CarPlay 连接");
+                    }
+                    refreshGpsSharing();
                     if (!plugged) {
                         clearNavigationState("手机未连接，等待导航数据");
                         mediaText.clear();
@@ -979,7 +1000,10 @@ public final class ConnectionService extends Service {
                 });
             }
             @Override public void onProtocolReady() {
-                dispatch(epoch, () -> recordDiagnostic("USB 握手完成 " + deviceName));
+                dispatch(epoch, () -> {
+                    recordDiagnostic("USB 握手完成 " + deviceName);
+                    refreshGpsSharing();
+                });
             }
             @Override public void onSessionEnded() {
                 dispatch(epoch, () -> {
@@ -1170,6 +1194,7 @@ public final class ConnectionService extends Service {
 
     void refreshSettings() {
         SharedPreferences prefs = prefs();
+        refreshGpsSharing();
         setAlbumCoverEnabled(prefs.getBoolean(S111AlbumCover.PREF_ENABLED, true));
         fullCluster.setEnabled(prefs.getBoolean(FullClusterNavigation.PREF_ENABLED, false));
         boolean headlightLinked = prefs.getInt("night_mode", 2) == 3;
@@ -1201,6 +1226,46 @@ public final class ConnectionService extends Service {
         settings.add(BoxSetting.audioTransfer(false));
         settings.add(BoxSetting.integer("UseBTPhone", 0));
         current.setBoxSettings(settings);
+    }
+
+    private final CarGps carGps = new CarGps(this, handler, this::onGpsStatusChanged);
+    private final BroadcastReceiver gpsProviderReceiver = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            if (prefs().getBoolean(CarGps.PREF_ENABLED, false)) refreshGpsSharing();
+        }
+    };
+
+    private void onGpsStatusChanged() {
+        if (client != null && clientVisible) client.onGpsStatusChanged();
+    }
+
+    SettingsScreens.CheckResult gpsStatus() {
+        return new SettingsScreens.CheckResult(carGps.fixed(), carGps.status());
+    }
+
+    void refreshGpsSharing() {
+        boolean enabled = prefs().getBoolean(CarGps.PREF_ENABLED, false);
+        String unavailable = !enabled ? "未开启共享"
+                : !CarGps.permitted(this) ? "未授予精确定位权限"
+                : !carGps.providerEnabled() ? "请开启车机 GPS 定位" : null;
+        BoxProtocolSession current = session;
+        if (current != null) current.setGpsEnabled(unavailable == null);
+        if (unavailable == null && (current == null || !current.carPlayConnected())) {
+            unavailable = "等待 CarPlay 连接";
+        }
+        if (unavailable != null) {
+            carGps.stop(unavailable);
+            if (gpsForeground && !destroyed) promoteToForeground(false);
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 29 && !gpsForeground) {
+            if (clientVisible && foreground) promoteToForeground(true);
+            if (!gpsForeground) {
+                carGps.stop("请在前台打开应用以启用定位");
+                return;
+            }
+        }
+        carGps.start(current);
     }
 
     private int currentNightSetting() {
@@ -1951,6 +2016,7 @@ public final class ConnectionService extends Service {
         BoxProtocolSession old = session;
         session = null;
         if (old != null) old.close();
+        refreshGpsSharing();
         UsbTransport oldConnection = connection;
         connection = null;
         deviceName = null;
@@ -1993,6 +2059,7 @@ public final class ConnectionService extends Service {
         handler.removeCallbacksAndMessages(null);
         unregisterReceiver(vendorKeyReceiver);
         unregisterReceiver(s111MusicReceiver);
+        unregisterReceiver(gpsProviderReceiver);
         unregisterReceiver(usbReceiver);
         closeConnection();
         albumCover.close();

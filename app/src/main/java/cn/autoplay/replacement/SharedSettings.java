@@ -30,6 +30,11 @@ abstract class SharedSettings {
     abstract void toggleRow(String title, String key, boolean initial, MainActivity.BooleanListener listener);
 
     LinearLayout list;
+    android.widget.Switch gpsToggle;
+
+    final void syncGpsToggle() {
+        if (gpsToggle != null) gpsToggle.setChecked(prefs().getBoolean(CarGps.PREF_ENABLED, false));
+    }
 
     final int dp(int value) {
         return Ui.dp(host, value);

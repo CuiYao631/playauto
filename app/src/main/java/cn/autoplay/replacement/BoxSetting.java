@@ -70,6 +70,12 @@ final class BoxSetting {
         return new BoxSetting(25, "{\"DashboardInfo\":7}".getBytes(StandardCharsets.UTF_8));
     }
 
+    // 只声明实际发送的两种语句，bit 0 = GPGGA，bit 1 = GPRMC。
+    static BoxSetting gpsCapability(boolean enabled) {
+        return new BoxSetting(25, ("{\"GNSSCapability\":" + (enabled ? 3 : 0) + "}")
+                .getBytes(StandardCharsets.UTF_8));
+    }
+
     /**
      * 副屏画面信息（{@code CMD_BOX_SETTINGS} 25 的 {@code naviScreenInfo}）。
      *

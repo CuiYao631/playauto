@@ -55,6 +55,7 @@ public abstract class CarPlayActivity extends Activity {
     private static final int REQUEST_INSTALL_PACKAGE = 705;
     private static final int REQUEST_EXPORT_NAVIGATION_LOG = 706;
     private static final int REQUEST_LOG_STORAGE = 709;
+    private static final int REQUEST_CAR_GPS = 710;
     static final String ROOT_EXPLORER_PACKAGE = "com.speedsoftware.rootexplorer";
     private static final String NAV_LOG_EXPORT_PREFIX = "Apple Carplay-nav-";
     private static final String DIAGNOSTIC_LOG_EXPORT_PREFIX = "Apple Carplay-diagnostic-";
@@ -223,6 +224,10 @@ public abstract class CarPlayActivity extends Activity {
             if (settingsVisible && screens != null) screens.refreshMcuCheck();
         }
 
+        @Override public void onGpsStatusChanged() {
+            if (settingsVisible && screens != null) screens.refreshGpsCheck();
+        }
+
         @Override public void onConnectionState() {
             screens.updateBoxNames();
             if (screens != null) screens.updateAdvancedStatus();
@@ -281,11 +286,13 @@ public abstract class CarPlayActivity extends Activity {
             if (settingsVisible) screens.refreshMcuCheck();
             resumeOemHomeIfReady();
             connectionService.setClientVisible(activityVisible);
+            if (settingsVisible) screens.refreshGpsCheck();
             videoDisplayUpdate.schedule();
         }
 
         @Override public void onServiceDisconnected(ComponentName name) {
             connectionService = null;
+            if (settingsVisible) screens.refreshGpsCheck();
             protocolSession = null;
             boxVersion = null;
             if (settingsVisible) screens.refreshMcuCheck();
@@ -351,6 +358,7 @@ public abstract class CarPlayActivity extends Activity {
         if (settingsVisible && screens != null) screens.refreshMcuCheck();
         resumeOemHomeIfReady();
         if (connectionService != null) connectionService.setClientVisible(true);
+        if (settingsVisible && screens != null) screens.refreshGpsCheck();
         if (waitingForProjectionFrame) startProjectionFrameTimeout();
         videoDisplayUpdate.schedule();
     }
@@ -452,6 +460,10 @@ public abstract class CarPlayActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQUEST_CAR_GPS) {
+            finishGpsPermission(grantResults.length > 0 && CarGps.permitted(this));
+            return;
+        }
         if (requestCode == REQUEST_LOG_STORAGE) {
             BooleanListener pending = pendingLogStorageResult;
             pendingLogStorageResult = null;
@@ -945,6 +957,49 @@ public abstract class CarPlayActivity extends Activity {
     void onAlbumCoverChanged(boolean enabled) {
         ConnectionService service = connectionService;
         if (service != null) service.setAlbumCoverEnabled(enabled);
+    }
+
+    void onGpsSharingChanged(boolean enabled) {
+        if (enabled && !CarGps.permitted(this)) {
+            getPreferences(MODE_PRIVATE).edit().putBoolean(CarGps.PREF_ENABLED, false).apply();
+            if (Build.VERSION.SDK_INT >= 23) {
+                try {
+                    requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION,
+                            Manifest.permission.ACCESS_COARSE_LOCATION}, REQUEST_CAR_GPS);
+                    return;
+                } catch (RuntimeException unavailable) {
+                    Log.w("AutoPlay", "车机不支持请求定位权限");
+                }
+            }
+            finishGpsPermission(false);
+            return;
+        }
+        if (connectionService != null) connectionService.refreshGpsSharing();
+    }
+
+    private void finishGpsPermission(boolean granted) {
+        getPreferences(MODE_PRIVATE).edit().putBoolean(CarGps.PREF_ENABLED, granted).apply();
+        if (screens != null) screens.syncGpsToggle();
+        if (connectionService != null) connectionService.refreshGpsSharing();
+        if (!granted) Toast.makeText(this, "共享 GPS 需要精确定位权限，开关已关闭",
+                Toast.LENGTH_LONG).show();
+    }
+
+    void showGpsSharingHelp() {
+        new AlertDialog.Builder(this)
+                .setTitle("车机 GPS 定位共享")
+                .setMessage("连接 CarPlay 后，应用会通过 USB 设备向 iPhone 提供车机的定位、速度和行驶方向。"
+                        + "切到后台也会继续共享，关闭开关、定位失效或断开连接后停止。"
+                        + "\n\n请开启车机 GPS 并授予精确定位权限。可在「环境检测」查看定位状态和卫星数。"
+                        + "部分设备需要重新连接 CarPlay 才能使用，是否采用车机定位由 iPhone 决定。")
+                .setPositiveButton("知道了", null).show();
+    }
+
+    SettingsScreens.CheckResult checkGps() {
+        if (connectionService != null) return connectionService.gpsStatus();
+        return new SettingsScreens.CheckResult(false,
+                getPreferences(MODE_PRIVATE).getBoolean(CarGps.PREF_ENABLED, false)
+                        ? "等待连接服务" : "未开启共享");
     }
 
     void showSecondaryScreenHelp() {

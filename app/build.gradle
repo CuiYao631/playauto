@@ -20,6 +20,7 @@ def mcuApiJar = tasks.register("mcuApiJar", Jar) {
 
 dependencies {
     compileOnly files(mcuApiJar)
+    testDebugImplementation files(mcuApiJar)
     testImplementation "junit:junit:4.13.2"
     // 4.12.2 retains Android 4.4 (API 19) support.
     testImplementation "org.robolectric:robolectric:4.12.2"

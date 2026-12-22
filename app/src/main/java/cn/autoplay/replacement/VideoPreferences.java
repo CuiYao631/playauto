@@ -1,12 +1,45 @@
 package cn.autoplay.replacement;
 
+import android.content.Context;
 import android.content.SharedPreferences;
+import android.util.DisplayMetrics;
 import android.util.Log;
+import android.view.WindowManager;
 
 import java.util.Map;
 
 final class VideoPreferences {
     private VideoPreferences() { }
+
+    static int[] physicalSize(Context context) {
+        WindowManager windows = (WindowManager) context.getSystemService(Context.WINDOW_SERVICE);
+        DisplayMetrics metrics = new DisplayMetrics();
+        if (windows != null && windows.getDefaultDisplay() != null) {
+            windows.getDefaultDisplay().getRealMetrics(metrics);
+        } else {
+            metrics.setTo(context.getResources().getDisplayMetrics());
+        }
+        return new int[]{metrics.widthPixels & ~1, metrics.heightPixels & ~1};
+    }
+
+    // 开机时服务可能先于主页启动，两条路径必须使用同一组投屏参数。
+    static int[] requestedSize(Context context, SharedPreferences prefs) {
+        int[] screen = physicalSize(context);
+        String selected = prefs.getString("video_size", null);
+        int[] size;
+        if (selected != null) {
+            size = VideoOptions.parseSize(selected);
+        } else {
+            int resolution = prefs.getInt("resolution", 0);
+            if (resolution == 1) size = new int[]{1280, 720};
+            else if (resolution == 2) size = new int[]{1920, 1080};
+            else return screen;
+        }
+        if ((screen[0] > screen[1]) != (size[0] > size[1])) {
+            return new int[]{size[1], size[0]};
+        }
+        return size;
+    }
 
     static synchronized void migrate(SharedPreferences prefs) {
         Map<String, ?> saved = prefs.getAll();

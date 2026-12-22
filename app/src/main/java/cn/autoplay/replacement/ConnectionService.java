@@ -31,6 +31,7 @@ import cn.manstep.phonemirrorBox.BoxInterface.BoxCore;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -58,6 +59,7 @@ public final class ConnectionService extends Service {
         default boolean handleVendorKey(String key, String phase, boolean press, long now) { return false; }
         default void onHostUiRequested() { }
         default void onBoxCommandLogChanged() { }
+        default void onHeadlightStatusChanged() { }
         void onConnectionState();
         void onVideoFrame(VideoFrame frame);
         void onMicrophonePermissionNeeded();
@@ -69,7 +71,7 @@ public final class ConnectionService extends Service {
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final HeadlightNightMode headlightNightMode =
-            new HeadlightNightMode(this, handler, this::onHeadlightChanged);
+            new HeadlightNightMode(this, handler, this::onHeadlightChanged, this::onHeadlightEvent);
     private final LocalBinder binder = new LocalBinder();
     private UsbManager usbManager;
     private UsbTransport connection;
@@ -91,7 +93,11 @@ public final class ConnectionService extends Service {
     private boolean destroyed;
     private boolean rootUsbPending;
     private String deviceName;
-    private String permissionDeviceName;
+    private int openedProductId;
+    private UsbDevice permissionRequest;
+    private UsbDevice permissionDenied;
+    private static final long USB_CHECK_MS = 2000L;
+    private boolean usbCheckPending;
     private int width = 1920;
     private int height = 1080;
     private int microphoneDecodeType = -1;
@@ -224,36 +230,41 @@ public final class ConnectionService extends Service {
             UsbDevice device = extra instanceof UsbDevice ? (UsbDevice) extra : null;
             String name = device == null ? null : device.getDeviceName();
             if (USB_PERMISSION.equals(intent.getAction())) {
-                // A permission result can arrive after unplugging or after another device connected.
-                if (connection != null || permissionDeviceName == null
-                        || (name != null && !permissionDeviceName.equals(name))) return;
-                usbPermissionDiagnostic = "收到授权回调："
-                        + (intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false) ? "允许" : "拒绝")
+                if (connection != null || permissionRequest == null
+                        || (device != null && !sameBox(permissionRequest, device))) return;
+                boolean allowed = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false);
+                usbPermissionDiagnostic = "收到授权回调：" + (allowed ? "允许" : "拒绝")
                         + (device == null ? "；未返回设备" : "");
                 Log.i(TAG, usbPermissionDiagnostic);
-                permissionDeviceName = null;
-                UsbDevice current = name == null ? null : UsbConnection.devices(usbManager).get(name);
-                if (isTarget(current) && current.getProductId() == device.getProductId()
-                        && intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
-                        && UsbConnection.hasPermission(usbManager, current)) {
-                    openDevice(current);
-                } else {
+                // 回调可能早于设备列表刷新。以后续 hasPermission 为准，拒绝后不重复弹窗。
+                if (!allowed && device != null && intent.hasExtra(UsbManager.EXTRA_PERMISSION_GRANTED)) {
+                    permissionDenied = permissionRequest;
+                    permissionRequest = null;
                     setBoxStatus("盒子：USB 授权未通过");
                 }
+                connectAttached();
             } else if (UsbManager.ACTION_USB_DEVICE_DETACHED.equals(intent.getAction())) {
-                if (name == null) return;
-                if (name.equals(permissionDeviceName)) {
-                    permissionDeviceName = null;
-                    usbPermissionDiagnostic = "等待授权的设备已拔出，可以重新申请";
+                if (!isTarget(device)) return;
+                if (sameBox(permissionRequest, device) || sameBox(permissionDenied, device)) {
+                    permissionRequest = permissionDenied = null;
+                    usbPermissionDiagnostic = "USB 设备已拔出，可以重新申请";
                     setBoxStatus("盒子：等待授权的 USB 设备已拔出");
                 }
-                if (name.equals(deviceName)) {
-                    cancelReconnect();
+                if (matchesOpenBox(device)) {
+                    recordDiagnostic("USB 已断开 " + name);
                     closeConnection();
                     setBoxStatus("盒子：车机盒已断开");
                 }
-            } else {
-                if (connection == null && isTarget(device)) cancelReconnect();
+                scheduleUsbCheck();
+            } else if (isTarget(device)) {
+                // 部分车机重新枚举时只送达新地址的插入事件。
+                if (connection != null && !matchesOpenBox(device)) {
+                    Map<String, UsbDevice> devices = UsbConnection.devices(usbManager);
+                    if (sameBox(device, devices.get(name)) && !matchesOpenBox(devices.get(deviceName))) {
+                        recordDiagnostic("USB 地址变化 " + deviceName + " → " + name);
+                        closeConnection();
+                    }
+                }
                 connectAttached();
             }
         }
@@ -307,7 +318,13 @@ public final class ConnectionService extends Service {
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         started = true;
-        promoteToForeground();
+        if (intent != null && Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())) {
+            recordDiagnostic("开机自启，检查 USB 设备");
+            if (connection != null) updateBackgroundPolicy();
+            else connectAttached();
+        } else {
+            promoteToForeground();
+        }
         // 日志窗口只与设置开关有关，未连接时也要按上次状态恢复
         updateBoxLogOverlay();
         // USB permission and the phone session must be re-established after process death.
@@ -359,7 +376,7 @@ public final class ConnectionService extends Service {
     BoxProtocolSession getSession() { return session; }
 
     void updateBackgroundPolicy() {
-        if (connection == null || !clientVisible) return;
+        if (connection == null || (!clientVisible && !started)) return;
         if (!started) {
             Intent intent = new Intent(this, ConnectionService.class);
             try {
@@ -413,43 +430,111 @@ public final class ConnectionService extends Service {
         }
     }
 
+    // 所有入口都在主线程。只有定时检查可以从“已打开”进入协议阶段，
+    // 主页恢复、授权回调或重复的插入广播都不能提前触发握手。
     void connectAttached() {
         if (destroyed || connection != null) return;
         if (usbManager == null) usbManager = (UsbManager) getSystemService(USB_SERVICE);
         for (UsbDevice device : UsbConnection.devices(usbManager).values()) {
             if (!isTarget(device)) continue;
-            Log.i(TAG, "检测到目标 USB，检查授权");
+            if (!sameBox(permissionRequest, device)) permissionRequest = null;
+            if (!sameBox(permissionDenied, device)) permissionDenied = null;
             if (UsbConnection.hasPermission(usbManager, device)) {
+                if (permissionRequest != null || permissionDenied != null) {
+                    usbPermissionDiagnostic = "系统已确认 USB 权限";
+                }
                 openDevice(device);
-            } else if (clientVisible && !device.getDeviceName().equals(permissionDeviceName)) {
+                return;
+            }
+            if (clientVisible && permissionRequest == null && permissionDenied == null) {
                 tryLegacyUsbPermission(device);
                 if (UsbConnection.hasPermission(usbManager, device)) {
-                    permissionDeviceName = null;
                     openDevice(device);
                     return;
                 }
-                PendingIntent permission = PendingIntent.getBroadcast(this, device.getDeviceId(),
-                        new Intent(USB_PERMISSION).setPackage(getPackageName()),
-                        PendingIntent.FLAG_CANCEL_CURRENT
-                                | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0));
-                permissionDeviceName = device.getDeviceName();
-                try {
-                    Log.i(TAG, "向系统申请 USB 授权");
-                    usbManager.requestPermission(device, permission);
-                    usbPermissionDiagnostic = "已向系统申请 USB 授权，等待回调";
-                    Log.i(TAG, usbPermissionDiagnostic + " device=" + device.getDeviceName()
-                            + " vid=" + device.getVendorId() + " pid=" + device.getProductId());
-                    setBoxStatus("盒子：等待 USB 授权…");
-                } catch (RuntimeException exception) {
-                    permissionDeviceName = null;
-                    usbPermissionDiagnostic = "申请授权失败：" + exception.getClass().getSimpleName()
-                            + "：" + exception.getMessage();
-                    Log.e(TAG, usbPermissionDiagnostic, exception);
-                    setBoxStatus("盒子：" + usbPermissionDiagnostic);
-                }
+                requestUsbPermission(device);
             }
+            break;
+        }
+        // 授权回调和插入广播都可能丢失，继续检查实际权限，不重复弹窗。
+        scheduleUsbCheck();
+    }
+
+    private void requestUsbPermission(UsbDevice device) {
+        permissionRequest = device;
+        try {
+            PendingIntent permission = PendingIntent.getBroadcast(this, device.getDeviceId(),
+                    new Intent(USB_PERMISSION).setPackage(getPackageName()),
+                    PendingIntent.FLAG_CANCEL_CURRENT
+                            | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0));
+            usbManager.requestPermission(device, permission);
+            usbPermissionDiagnostic = "已向系统申请 USB 授权，等待回调";
+            Log.i(TAG, usbPermissionDiagnostic + " device=" + device.getDeviceName());
+            setBoxStatus("盒子：等待 USB 授权…");
+        } catch (RuntimeException exception) {
+            permissionRequest = null;
+            usbPermissionDiagnostic = "申请授权失败：" + exception.getClass().getSimpleName()
+                    + "：" + exception.getMessage();
+            Log.e(TAG, usbPermissionDiagnostic, exception);
+            setBoxStatus("盒子：" + usbPermissionDiagnostic);
+        }
+    }
+
+    private static boolean sameBox(UsbDevice expected, UsbDevice current) {
+        return expected != null && isTarget(current)
+                && current.getDeviceName().equals(expected.getDeviceName())
+                && current.getProductId() == expected.getProductId();
+    }
+
+    private boolean matchesOpenBox(UsbDevice current) {
+        return isTarget(current) && current.getDeviceName().equals(deviceName)
+                && current.getProductId() == openedProductId;
+    }
+
+    private final Runnable usbCheck = () -> {
+        usbCheckPending = false;
+        if (destroyed || session != null) return;
+        if (connection == null) {
+            connectAttached();
             return;
         }
+        UsbDevice current = UsbConnection.devices(usbManager).get(deviceName);
+        boolean sameDevice = matchesOpenBox(current);
+        if (!sameDevice || !UsbConnection.hasPermission(usbManager, current)) {
+            recordDiagnostic("USB 复查未通过 " + deviceName
+                    + (sameDevice ? "，授权失效" : "，设备已消失或变更"));
+            closeConnection();
+            connectAttached();
+            return;
+        }
+        recordDiagnostic("USB 复查通过 " + deviceName + "，启动协议握手");
+        try {
+            if (client == null) {
+                int[] size = VideoPreferences.requestedSize(this, prefs());
+                width = size[0];
+                height = size[1];
+            }
+            playback.close();
+            playback = createPlayback();
+            setBoxStatus("盒子：" + connection.name() + " 通道已建立");
+            setPhoneStatus("手机：等待盒子状态");
+            startProtocol();
+        } catch (SecurityException | IllegalArgumentException exception) {
+            Log.e(TAG, "USB 连接初始化失败", exception);
+            closeConnection();
+            setBoxStatus("盒子：连接失败：" + exception.getMessage());
+            scheduleUsbCheck();
+        }
+    };
+
+    private void scheduleUsbCheck() {
+        if (destroyed || session != null || usbCheckPending) return;
+        usbCheckPending = handler.postDelayed(usbCheck, USB_CHECK_MS);
+    }
+
+    private void cancelPendingUsbCheck() {
+        handler.removeCallbacks(usbCheck);
+        usbCheckPending = false;
     }
 
     private void tryLegacyUsbPermission(UsbDevice device) {
@@ -552,8 +637,12 @@ public final class ConnectionService extends Service {
         text.append("\n旧系统授权：").append(legacyUsbPermissionDiagnostic);
         text.append("\n").append(rootUsbPermissionDiagnostic);
         text.append("\nUSB 协议加密：AES/CFB/NoPadding");
+        if (prefs().getInt("night_mode", 2) == 3) {
+            text.append("\n大灯联动：").append(mcuReadingValid()
+                    ? "MCU " + mcuRawStatus() : "MCU 暂不可用，" + mcuError());
+        }
         if (!diagnosticLog.isEmpty()) {
-            text.append("\n\n非致命问题（不影响连接）：");
+            text.append("\n\n最近诊断记录：");
             for (String line : diagnosticLog) text.append("\n  ").append(line);
         }
         return text.toString();
@@ -606,7 +695,7 @@ public final class ConnectionService extends Service {
             Log.i(TAG, rootUsbPermissionDiagnostic);
             setBoxStatus(granted ? "盒子：Root USB 授权成功" : "盒子：Root USB 授权失败，请查看连接详情");
             if (granted && clientVisible) {
-                permissionDeviceName = null;
+                permissionRequest = permissionDenied = null;
                 connectAttached();
             }
         });
@@ -622,7 +711,7 @@ public final class ConnectionService extends Service {
             Log.i(TAG, "USB already connected; permission retry unnecessary");
             return;
         }
-        permissionDeviceName = null;
+        permissionRequest = permissionDenied = null;
         boolean found = false;
         for (UsbDevice device : UsbConnection.devices(usbManager).values()) {
             if (isTarget(device)) found = true;
@@ -657,32 +746,20 @@ public final class ConnectionService extends Service {
                 closeConnection();
                 setBoxStatus("盒子：连接失败：" + exception.getMessage()
                         + "；原生通道：" + fallback.getMessage());
-                // 已授权（或 4.4 系统应用可走 MANAGE_USB 静默授权）时才自动重试；
-                // 需要用户点系统弹窗的情况交给用户操作。
-                if (usbManager != null && (UsbConnection.hasPermission(usbManager, device)
-                        || (Build.VERSION.SDK_INT <= 20 && hasUsbManagementPermission()))) {
-                    scheduleReconnect();
-                }
+                recordDiagnostic("打开 USB 失败 " + device.getDeviceName() + "，等待下一轮检测");
+                scheduleUsbCheck();
                 return;
             }
         }
-        try {
-            deviceName = device.getDeviceName();
-            permissionDeviceName = null;
-            handler.removeCallbacks(reconnectRunnable);
-            Log.i(TAG, "初始化连接音频");
-            playback.close();
-            playback = createPlayback();
-            updateBackgroundPolicy();
-            setBoxStatus("盒子：" + connection.name() + " 通道已建立");
-            setPhoneStatus("手机：等待盒子状态");
-            startProtocol();
-        } catch (SecurityException | IllegalArgumentException exception) {
-            Log.e(TAG, "USB 连接初始化失败", exception);
-            closeConnection();
-            Log.e(TAG, "Cannot open USB device", exception);
-            setBoxStatus("盒子：连接失败：" + exception.getMessage());
-        }
+        deviceName = device.getDeviceName();
+        openedProductId = device.getProductId();
+        permissionRequest = permissionDenied = null;
+        // 不能沿用搜索设备期间排队的短剩余时间，必须从实际打开成功起算。
+        cancelPendingUsbCheck();
+        updateBackgroundPolicy();
+        setBoxStatus("盒子：等待 USB 设备就绪…");
+        recordDiagnostic("已打开 " + connection.name() + " " + deviceName + "，2 秒后复查");
+        scheduleUsbCheck();
     }
 
     private void dispatch(int epoch, Runnable action) {
@@ -902,18 +979,15 @@ public final class ConnectionService extends Service {
                 });
             }
             @Override public void onProtocolReady() {
-                // Opening the USB handle alone does not complete the protocol handshake.
-                dispatch(epoch, ConnectionService.this::cancelReconnect);
+                dispatch(epoch, () -> recordDiagnostic("USB 握手完成 " + deviceName));
             }
             @Override public void onSessionEnded() {
                 dispatch(epoch, () -> {
                     String failure = boxStatus;
+                    recordDiagnostic("USB 会话结束 " + deviceName + "，" + failure);
                     closeConnection();
                     setBoxStatus(failure);
-                    Log.w(TAG, "Protocol session ended; USB/audio and wake lock released");
-                    // 会话异常结束通常只是一次 USB 抖动：盒子本身仍在工作，
-                    // 若不自动重试，界面会一直停在「连接失败，请重新插拔设备」。
-                    scheduleReconnect();
+                    scheduleUsbCheck();
                 });
             }
             @Override public void onDiagnostic(String message) {
@@ -1099,9 +1173,8 @@ public final class ConnectionService extends Service {
         setAlbumCoverEnabled(prefs.getBoolean(S111AlbumCover.PREF_ENABLED, true));
         fullCluster.setEnabled(prefs.getBoolean(FullClusterNavigation.PREF_ENABLED, false));
         boolean headlightLinked = prefs.getInt("night_mode", 2) == 3;
-        if (headlightLinked) headlightNightMode.start();
+        if (headlightLinked) headlightNightMode.start(vehicleWorker);
         else headlightNightMode.stop();
-        reportHeadlightState(headlightLinked);
         applyAudioGains(prefs);
         updateMediaSession();
         BoxProtocolSession current = session;
@@ -1135,6 +1208,11 @@ public final class ConnectionService extends Service {
         if (mode == 3) return headlightNightMode.currentSetting();
         // 设置页只保留「跟随手机」与「大灯联动」；历史值 0/1（开/关）统一按跟随手机处理。
         return -1;
+    }
+
+    private void onHeadlightEvent(String message) {
+        recordDiagnostic(message);
+        if (client != null && clientVisible) client.onHeadlightStatusChanged();
     }
 
     private void onHeadlightChanged() {
@@ -1245,34 +1323,7 @@ public final class ConnectionService extends Service {
     }
 
     private final java.util.ArrayDeque<String> diagnosticLog = new java.util.ArrayDeque<>();
-    private int reconnectAttempt;
-    private static final long[] RECONNECT_DELAYS_MS = {2000L, 4000L, 8000L, 15000L, 30000L};
-    /** 自动重连上限：约 2+4+8+15+30×6 ≈ 3.5 分钟后转为等待用户操作。 */
-    private static final int MAX_RECONNECT_ATTEMPTS = 10;
-    private final Runnable reconnectRunnable = () -> {
-        if (destroyed || connection != null) {
-            reconnectAttempt = 0;
-            return;
-        }
-        if (!hasTargetDevice()) {
-            // 盒子已拔出：不再重试，等 USB_DEVICE_ATTACHED 广播
-            reconnectAttempt = 0;
-            return;
-        }
-        Log.i(TAG, "自动重连第 " + (reconnectAttempt + 1) + " 次");
-        // 重试的收尾由 openDevice 决定：成功即清零，失败会再排一次。
-        connectAttached();
-    };
-
-    private boolean hasTargetDevice() {
-        if (usbManager == null) return false;
-        for (UsbDevice device : UsbConnection.devices(usbManager).values()) {
-            if (isTarget(device)) return true;
-        }
-        return false;
-    }
-
-    /** 非致命问题留档，供「连接详情」查看，不改变连接状态。 */
+    /** 连接与原车状态留档，供连接详情和诊断日志使用。 */
     void recordDiagnostic(String message) {
         String line = new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US)
                 .format(new java.util.Date()) + "  " + message;
@@ -1446,71 +1497,19 @@ public final class ConnectionService extends Service {
         updateBoxLogOverlay();
     }
 
-    /** 本次会话是否已绑上车机 MCU（未连接时也只能是 {@code false}）。 */
-    boolean mcuBound() {
+    /** 最近一次 MCU 采集是否取得了有效灯光值。 */
+    boolean mcuReadingValid() {
         return headlightNightMode.mcuAvailable();
     }
 
-    /** 最近一次 MCU 绑定失败原因；空串表示没有失败过。 */
-    String mcuBindError() {
+    /** 当前 MCU 绑定或读数失败的原因。 */
+    String mcuError() {
         return headlightNightMode.bindError();
     }
 
     /** 最近一次读到的灯光原始值，供环境检测显示。 */
     String mcuRawStatus() {
         return headlightNightMode.lastRawStatus();
-    }
-
-    /** 上次写入连接详情的大灯状态说明，避免重复记录刷满诊断缓冲。 */
-    private String lastHeadlightDiagnostic = "";
-    /** 上一次检查时大灯联动是否不可用，用于记录「恢复可用」。 */
-    private boolean headlightWasUnavailable;
-
-    /**
-     * 把大灯联动是否真的可用写进「连接详情」。
-     *
-     * <p>拿不到 MCU 状态是「夜间模式不动」最常见的原因，但表现是完全静默的：
-     * 没有异常弹窗，盒子也收不到指令。这里显式留档，用户在设置页就能看到结论，
-     * 不必连 adb。
-     */
-    private void reportHeadlightState(boolean linked) {
-        if (linked && !headlightNightMode.mcuAvailable()) {
-            String error = headlightNightMode.bindError();
-            String message = "大灯联动不可用："
-                    + (error.isEmpty() ? "尚未绑定车机 MCU" : error)
-                    + "（夜间模式不会随大灯变化）";
-            if (!message.equals(lastHeadlightDiagnostic)) {
-                lastHeadlightDiagnostic = message;
-                Log.w(TAG, message);
-                recordDiagnostic(message);
-            }
-            headlightWasUnavailable = true;
-            return;
-        }
-        if (headlightWasUnavailable) {
-            headlightWasUnavailable = false;
-            lastHeadlightDiagnostic = "";
-            recordDiagnostic(linked ? "大灯联动已就绪：已连上车机 MCU" : "大灯联动已关闭");
-        }
-    }
-
-    /** 会话异常结束后按退避间隔自动重试，避免一直卡在「连接失败」。 */
-    private void scheduleReconnect() {
-        if (destroyed) return;
-        if (reconnectAttempt >= MAX_RECONNECT_ATTEMPTS) {
-            Log.w(TAG, "自动重连已达上限，等待用户拔插盒子或重新打开应用");
-            return;
-        }
-        long delay = RECONNECT_DELAYS_MS[
-                Math.min(reconnectAttempt, RECONNECT_DELAYS_MS.length - 1)];
-        reconnectAttempt++;
-        handler.removeCallbacks(reconnectRunnable);
-        handler.postDelayed(reconnectRunnable, delay);
-    }
-
-    private void cancelReconnect() {
-        reconnectAttempt = 0;
-        handler.removeCallbacks(reconnectRunnable);
     }
 
     private void setPhoneStatus(String status) {
@@ -1529,8 +1528,8 @@ public final class ConnectionService extends Service {
      */
     private final ClusterNavi clusterNavi = new ClusterNavi();
     private final ClusterNaviBridge clusterNaviBridge = new ClusterNaviBridge(clusterNavi);
-    private final ExecutorService clusterWorker = Executors.newSingleThreadExecutor();
-    private final FullClusterNavigation fullCluster = new FullClusterNavigation(handler, clusterWorker,
+    private final ExecutorService vehicleWorker = Executors.newSingleThreadExecutor();
+    private final FullClusterNavigation fullCluster = new FullClusterNavigation(handler, vehicleWorker,
             new FullClusterNavigation.Mcu(), this::onFullClusterResult);
     private final Object clusterBroadcastToken = new Object();
     private long clusterMergeDeadline;
@@ -1941,7 +1940,7 @@ public final class ConnectionService extends Service {
 
     private void closeConnection() {
         incomingCallOverlay.close();
-        handler.removeCallbacks(reconnectRunnable);
+        cancelPendingUsbCheck();
         handler.removeCallbacks(boxFrameFlush);
         handler.removeCallbacks(dashboardTextRefresh);
         mediaText.clear();
@@ -1955,6 +1954,7 @@ public final class ConnectionService extends Service {
         UsbTransport oldConnection = connection;
         connection = null;
         deviceName = null;
+        openedProductId = 0;
         if (oldConnection != null) {
             try {
                 oldConnection.close();
@@ -1995,8 +1995,8 @@ public final class ConnectionService extends Service {
         unregisterReceiver(s111MusicReceiver);
         unregisterReceiver(usbReceiver);
         closeConnection();
-        clusterWorker.shutdown();
         albumCover.close();
+        vehicleWorker.shutdown();
         SecondaryScreenOverlay overlay = secondaryScreen;
         secondaryScreen = null;
         if (overlay != null) {

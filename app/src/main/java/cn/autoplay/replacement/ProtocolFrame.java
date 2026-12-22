@@ -30,6 +30,8 @@ public final class ProtocolFrame {
     }
 
     public static byte[] decodePayload(Header header, byte[] payload, int nonce) throws IOException {
+        // Android 5.1's cipher provider may return null for empty input.
+        if (payload.length == 0) return payload;
         return header.isCryptFrame() ? transform(Cipher.DECRYPT_MODE, payload, nonce) : payload.clone();
     }
 

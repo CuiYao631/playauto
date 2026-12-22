@@ -115,31 +115,20 @@ final class VehicleComponents {
         return new SettingsScreens.CheckResult(false, "不可用：" + missing);
     }
 
-    /**
-     * MCU（大灯联动）检测。
-     *
-     * <p>{@code ok} 要求「接口类存在」且「已连上」：只有连上了才能真正读到灯光状态，
-     * 而 {@code bound=false} 时大灯联动是静默失效的。
-     *
-     * @param classPresent   反射能否找到 {@link #MCU_MANAGER_CLASS}
-     * @param servicePackage 车机 MCU 服务包的状态；未安装时绑定必然失败，优先报这个原因
-     * @param bound          本次会话是否已绑上 MCU
-     * @param bindError      最近一次绑定失败原因，无失败时为空串
-     * @param rawStatus      最近一次读到的灯光原始值
-     */
+    /** 只有 MCU 回调或轮询返回有效灯光值才能通过，car_mode 仅用于启动。 */
     static SettingsScreens.CheckResult mcu(boolean classPresent, Presence servicePackage,
-            boolean bound, String bindError, String rawStatus) {
+            boolean readingValid, String error, String rawStatus) {
         if (!classPresent) {
             return new SettingsScreens.CheckResult(false, "不可用：本机没有 McuManager");
         }
-        if (bound) {
+        if (readingValid) {
             return new SettingsScreens.CheckResult(true, "可用（灯光：" + rawStatus + "）");
         }
-        if (servicePackage == Presence.MISSING) {
-            return new SettingsScreens.CheckResult(false, "不可用：MCU 服务包未安装");
+        if (servicePackage != Presence.PRESENT) {
+            return new SettingsScreens.CheckResult(false, "不可用：MCU 服务包"
+                    + (servicePackage == Presence.MISSING ? "未安装" : "已禁用"));
         }
-        return new SettingsScreens.CheckResult(false, bindError.isEmpty()
-                ? "不可用：尚未连上车机 MCU"
-                : "不可用：" + bindError);
+        return new SettingsScreens.CheckResult(false, "不可用："
+                + (error.isEmpty() ? "尚未连上车机 MCU" : error));
     }
 }

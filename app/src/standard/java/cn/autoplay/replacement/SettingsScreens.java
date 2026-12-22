@@ -21,6 +21,7 @@ import android.widget.TextView;
 /** Settings pages: application settings, more settings and the environment check. */
 final class SettingsScreens extends SharedSettings {
     private Runnable refreshChecks;
+    private CheckRow mcuRow;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private LinearLayout secondColumn;
     private LinearLayout group;
@@ -407,6 +408,7 @@ final class SettingsScreens extends SharedSettings {
         section("原车组件");
         CheckRow cluster = checkRow("仪表投射");
         CheckRow mcu = checkRow("大灯联动");
+        mcuRow = mcu;
 
         refreshChecks = () -> {
             if (host.isFinishing() || host.isDestroyed()) return;
@@ -901,7 +903,12 @@ final class SettingsScreens extends SharedSettings {
         return page;
     }
 
+    void refreshMcuCheck() {
+        if (mcuRow != null && mcuRow.badge.isShown()) mcuRow.show(host.checkMcu());
+    }
+
     void releasePageViews() {
+        mcuRow = null;
         if (refreshChecks != null) handler.removeCallbacks(refreshChecks);
         refreshChecks = null;
         list = secondColumn = group = null;

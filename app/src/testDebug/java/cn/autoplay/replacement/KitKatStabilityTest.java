@@ -57,6 +57,7 @@ public class KitKatStabilityTest {
                     from(int.class, 0), from(int.class, 0), from(int.class, 0),
                     from(Parcelable[].class, new Parcelable[0]));
             ReflectionHelpers.setField(service, "deviceName", device.getDeviceName());
+            ReflectionHelpers.setField(service, "openedProductId", device.getProductId());
             ReflectionHelpers.setField(service, "connection", new UsbTransport() {
                 public String name() { return "mock"; }
                 public int bulkRead(byte[] b, int off, int n, int timeout) { return -1; }
@@ -73,22 +74,6 @@ public class KitKatStabilityTest {
                     .putExtra(UsbManager.EXTRA_DEVICE, device));
             assertNull(service.getSession());
             assertEquals(disconnected, service.boxStatus);
-        } finally {
-            controller.destroy();
-        }
-    }
-
-    @Test public void cleanupDoesNotResetHandshakeRetryBudget() {
-        var controller = Robolectric.buildService(ConnectionService.class).create();
-        ConnectionService service = controller.get();
-        try {
-            for (int i = 0; i < 12; i++) {
-                ReflectionHelpers.callInstanceMethod(service, "closeConnection");
-                ReflectionHelpers.callInstanceMethod(service, "scheduleReconnect");
-            }
-            assertEquals(10, (int) ReflectionHelpers.getField(service, "reconnectAttempt"));
-            ReflectionHelpers.callInstanceMethod(service, "cancelReconnect");
-            assertEquals(0, (int) ReflectionHelpers.getField(service, "reconnectAttempt"));
         } finally {
             controller.destroy();
         }

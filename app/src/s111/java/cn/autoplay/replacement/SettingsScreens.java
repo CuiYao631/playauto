@@ -27,6 +27,7 @@ final class SettingsScreens extends SharedSettings {
     private TextView boxVersionValue;
     private TextView environmentTab;
     private Runnable refreshChecks;
+    private CheckRow mcuRow;
     private TextView advancedRootStatus;
     private TextView advancedUsbStatus;
 
@@ -479,6 +480,7 @@ final class SettingsScreens extends SharedSettings {
         section("原车组件", 21);
         CheckRow cluster = checkRow("仪表投射");
         CheckRow mcu = checkRow("大灯联动");
+        mcuRow = mcu;
 
         TextView note = Ui.text(host, "仅检查原车组件是否已安装并启用，服务运行状态需在车机上确认。", 17, Ui.TEXT_SECONDARY, false);
         note.setPadding(dp(18), dp(22), dp(18), dp(8));
@@ -517,8 +519,13 @@ final class SettingsScreens extends SharedSettings {
 
     // ---- scaffolding ----
 
+    void refreshMcuCheck() {
+        if (mcuRow != null && mcuRow.badge.isShown()) mcuRow.show(host.checkMcu());
+    }
+
     // Keep the selected category and navigation state, not the detached view hierarchy.
     void releasePageViews() {
+        mcuRow = null;
         list = secondColumn = group = null;
         advancedRootStatus = advancedUsbStatus = null;
         voiceStatusRefreshers.clear();

@@ -30,6 +30,16 @@ public final class BootStartReceiver extends BroadcastReceiver {
             Log.i(TAG, "Boot auto-start disabled");
             return;
         }
+        // 旧车机桌面可能抢回前台。先让服务接管 USB，避免页面重建打断检测。
+        // 新系统仍由可见页面启动，拿到 USB 权限后再提升为前台服务。
+        if (Build.VERSION.SDK_INT < 26) {
+            try {
+                context.startService(new Intent(context, ConnectionService.class)
+                        .setAction(Intent.ACTION_BOOT_COMPLETED));
+            } catch (RuntimeException failure) {
+                Log.w(TAG, "开机启动连接服务失败，改由主页绑定", failure);
+            }
+        }
         Intent launch = new Intent(context, MainActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         if (Build.VERSION.SDK_INT >= 29 && !Settings.canDrawOverlays(context)) {

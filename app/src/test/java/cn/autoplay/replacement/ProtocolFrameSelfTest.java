@@ -17,6 +17,11 @@ public final class ProtocolFrameSelfTest {
         ProtocolFrame.Header encrypted = ProtocolFrame.decodeHeader(frame, 0, 32);
         check(encrypted.isCryptFrame() && Arrays.equals(plain, ProtocolFrame.decodePayload(
                 encrypted, Arrays.copyOfRange(frame, 16, frame.length), 12345)), "encrypted OPEN round trip");
+        byte[] emptyFrame = ProtocolFrame.encodeLegacy(240, new byte[0]);
+        ByteBuffer.wrap(emptyFrame).order(ByteOrder.LITTLE_ENDIAN).putInt(ProtocolFrame.CRYPT_MAGIC);
+        ProtocolFrame.Header emptyEncrypted = ProtocolFrame.decodeHeader(emptyFrame, 0, 32);
+        check(ProtocolFrame.decodePayload(emptyEncrypted, new byte[0], 12345).length == 0,
+                "empty encrypted USB frame");
         for (int command : new int[]{6, 7, 170}) {
             byte[] data = command == 170 ? new byte[0] : plain;
             check(Arrays.equals(ProtocolFrame.encodeLegacy(command, data),
@@ -296,7 +301,7 @@ public final class ProtocolFrameSelfTest {
                 new VehicleComponents.Presence[]{off}).ok,
                 "disabled cluster package fails");
 
-        // 大灯联动：必须"类存在 + 已绑定"才算可用
+        // 大灯联动：管理对象存在但没有有效灯光读数时仍为不可用。
         SettingsScreens.CheckResult noClass =
                 VehicleComponents.mcu(false, none, false, "", "未读取");
         check(!noClass.ok, "missing McuManager fails");
@@ -305,7 +310,11 @@ public final class ProtocolFrameSelfTest {
         check(!notBound.ok, "class present but unbound fails");
         check("不可用：尚未连上车机 MCU".equals(notBound.text), "unbound text");
         SettingsScreens.CheckResult available = VehicleComponents.mcu(true, ok, true, "", "大灯开");
-        check(available.ok, "bound MCU passes");
+        check(available.ok, "MCU with valid light reading passes");
+        check(!VehicleComponents.mcu(true, ok, false, "未读取到灯光状态", "未读取").ok,
+                "an empty MCU reading must not pass");
+        check(!VehicleComponents.mcu(true, ok, false, "无效灯光值 LIGHT_INVALID", "未读取").ok,
+                "invalid reading must not keep a previous success");
         check(available.text.startsWith("可用"), "bound MCU text starts with 可用");
         SettingsScreens.CheckResult bindFailed =
                 VehicleComponents.mcu(true, ok, false, "NoSuchMethod", "未读取");
@@ -316,7 +325,7 @@ public final class ProtocolFrameSelfTest {
         check(!noService.ok, "missing MCU service package fails");
         check(noService.text.contains("服务包未安装"),
                 "missing MCU service package reported before bind error");
-        // 绑定成功已经证明服务在跑，包名查不到也不影响结论
+        // 有效读数已经证明服务在跑，包名查不到也不影响结论
         check(VehicleComponents.mcu(true, none, true, "", "大灯关").ok,
                 "bound MCU passes even if package lookup missed it");
     }
@@ -1133,6 +1142,15 @@ public final class ProtocolFrameSelfTest {
     }
 
     private static void testHeadlightNightMode() {
+        check(HeadlightNightMode.settingForCarMode("GaoDe", 1) == 0, "GaoDe day");
+        check(HeadlightNightMode.settingForCarMode("GaoDe", 0) == 1, "GaoDe night");
+        check(HeadlightNightMode.settingForCarMode("Tencent", 0) == 0, "Tencent day");
+        check(HeadlightNightMode.settingForCarMode("Tencent", 1) == 1, "Tencent night");
+        check(HeadlightNightMode.settingForCarMode(null, 1) == -1, "missing factory navigation");
+        check(HeadlightNightMode.settingForCarMode("Other", 0) == -1, "unknown factory navigation");
+        check(HeadlightNightMode.settingForCarMode("Tencent", -1) == -1, "missing car_mode");
+        check(HeadlightNightMode.settingForCarMode("GaoDe", 2) == -1, "invalid car_mode");
+        check(HeadlightNightMode.settingForStatus(-99, -1) == -1, "MCU error is not lights on");
         check(HeadlightNightMode.settingForStatus(LightStatus.LIGHT_OPEN, -1) == 1,
                 "headlights on enables night mode");
         check(HeadlightNightMode.settingForStatus(LightStatus.LIGHT_CLOSE, -1) == 0,

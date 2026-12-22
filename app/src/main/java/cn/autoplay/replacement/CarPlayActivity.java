@@ -219,6 +219,10 @@ public abstract class CarPlayActivity extends Activity {
                 }
             }
         }
+        @Override public void onHeadlightStatusChanged() {
+            if (settingsVisible && screens != null) screens.refreshMcuCheck();
+        }
+
         @Override public void onConnectionState() {
             screens.updateBoxNames();
             if (screens != null) screens.updateAdvancedStatus();
@@ -274,6 +278,7 @@ public abstract class CarPlayActivity extends Activity {
             connectionService = ((ConnectionService.LocalBinder) binder).getService();
             int[] size = getRequestedVideoSize();
             connectionService.attach(connectionClient, size[0], size[1]);
+            if (settingsVisible) screens.refreshMcuCheck();
             resumeOemHomeIfReady();
             connectionService.setClientVisible(activityVisible);
             videoDisplayUpdate.schedule();
@@ -283,6 +288,7 @@ public abstract class CarPlayActivity extends Activity {
             connectionService = null;
             protocolSession = null;
             boxVersion = null;
+            if (settingsVisible) screens.refreshMcuCheck();
             screens.updateBoxFirmwareInfo();
             screens.updateBoxNames();
             phonePlugged = bluetoothLinked = wifiLinked = false;
@@ -342,6 +348,7 @@ public abstract class CarPlayActivity extends Activity {
         activityVisible = true;
         if (screens != null) screens.updateOverlayPermissionStatus();
         if (screens != null) screens.updateAdvancedStatus();
+        if (settingsVisible && screens != null) screens.refreshMcuCheck();
         resumeOemHomeIfReady();
         if (connectionService != null) connectionService.setClientVisible(true);
         if (waitingForProjectionFrame) startProjectionFrameTimeout();
@@ -1455,7 +1462,7 @@ public abstract class CarPlayActivity extends Activity {
     }
 
     String[] resolutionChoices() {
-        int[] screen = physicalVideoSize();
+        int[] screen = VideoPreferences.physicalSize(this);
         java.util.List<String> choices = VideoOptions.resolutions(screen[0], screen[1]);
         String selected = requestedVideoSizeLabel();
         if (!choices.contains(selected)) choices.add(selected);
@@ -2488,57 +2495,31 @@ public abstract class CarPlayActivity extends Activity {
         return VehicleComponents.cluster(packages, states);
     }
 
-    /** 环境检测：车机 MCU 与大灯联动。未连接时绑定状态未知，按未绑定报告。 */
+    /** 环境检测取最新的 MCU 采集状态。 */
     SettingsScreens.CheckResult checkMcu() {
         boolean classPresent = HeadlightNightMode.managerClassPresent();
         VehicleComponents.Presence servicePackage =
                 VehicleComponents.presence(this, VehicleComponents.MCU_SERVICE_PACKAGE);
         ConnectionService service = connectionService;
-        boolean bound = service != null && service.mcuBound();
-        String bindError = "";
-        String rawStatus = "未读取";
-        if (service != null) {
-            bindError = service.mcuBindError();
-            rawStatus = service.mcuRawStatus();
+        if (classPresent && getPreferences(MODE_PRIVATE).getInt("night_mode", 2) != 3) {
+            return new SettingsScreens.CheckResult(false, "未开启大灯联动，当前跟随手机");
         }
         SettingsScreens.CheckResult result = VehicleComponents.mcu(classPresent,
-                servicePackage, bound, bindError, rawStatus);
+                servicePackage, service != null && service.mcuReadingValid(),
+                service == null ? "连接服务尚未就绪" : service.mcuError(),
+                service == null ? "未读取" : service.mcuRawStatus());
         android.util.Log.i("AutoPlayHeadlights", "环境检测 MCU：" + result.text);
         return result;
     }
 
     private int[] getRequestedVideoSize() {
-        String selected = getPreferences(MODE_PRIVATE).getString("video_size", null);
-        if (selected != null) return orientVideoSize(VideoOptions.parseSize(selected));
-        int resolution = getPreferences(MODE_PRIVATE).getInt("resolution", 0);
-        if (resolution == 1) {
-            return orientVideoSize(new int[]{1280, 720});
-        }
-
-        if (resolution == 2) {
-            return orientVideoSize(new int[]{1920, 1080});
-        }
-        return physicalVideoSize();
+        return VideoPreferences.requestedSize(this, getPreferences(MODE_PRIVATE));
     }
 
     private void updateVideoSettingsFromDisplay() {
         if (connectionService == null) return;
         int[] size = getRequestedVideoSize();
         connectionService.updateVideoSettingsForDisplay(size[0], size[1]);
-    }
-
-    private int[] physicalVideoSize() {
-        android.util.DisplayMetrics metrics = new android.util.DisplayMetrics();
-        getWindowManager().getDefaultDisplay().getRealMetrics(metrics);
-        return new int[]{metrics.widthPixels & ~1, metrics.heightPixels & ~1};
-    }
-
-    private int[] orientVideoSize(int[] size) {
-        int[] screen = physicalVideoSize();
-        if ((screen[0] > screen[1]) != (size[0] > size[1])) {
-            return new int[]{size[1], size[0]};
-        }
-        return size;
     }
 
     private void applyKeepScreenOn(boolean enabled) {

@@ -3,6 +3,7 @@ package cn.autoplay.replacement;
 import android.content.Context;
 import android.os.Handler;
 import android.os.SystemClock;
+import android.provider.Settings;
 import android.util.Log;
 
 import java.lang.reflect.InvocationHandler;
@@ -10,6 +11,7 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.lang.reflect.Proxy;
 import java.util.Locale;
+import java.util.concurrent.Executor;
 
 /**
  * 读取车机 MCU 的大灯状态，用于「夜间模式 - 大灯联动」。
@@ -29,11 +31,15 @@ import java.util.Locale;
  * </ul>
  */
 final class HeadlightNightMode {
+    interface Diagnostics {
+        void record(String message);
+    }
+
     private static final String TAG = "AutoPlayHeadlights";
 
     /** 轮询间隔。MCU 状态读取是一次本地调用，2 秒一次开销可忽略。 */
     private static final long POLL_INTERVAL_MS = 2000L;
-    /** 绑不上 MCU（服务未就绪）时的重试间隔。 */
+    /** 绑定失败或连续读不到有效灯光时的重绑间隔。 */
     private static final long REBIND_INTERVAL_MS = 15_000L;
     private static final String MCU_MANAGER = "com.chinatsp.mcumanager.McuManager";
 
@@ -55,6 +61,7 @@ final class HeadlightNightMode {
     private final Context context;
     private final Handler handler;
     private final Runnable changed;
+    private final Diagnostics diagnostics;
     private Object manager;
     private Object listener;
     private Method removeCallback;
@@ -62,36 +69,38 @@ final class HeadlightNightMode {
     private boolean attempted;
     private int generation;
     private int nightSetting = -1;
-    private long lastBindAt;
-    /** 最近一次读到的原始状态描述，供环境检测显示。 */
+    private long unavailableSince = -1;
+    private boolean rebindReported;
+    /** 本次 MCU 读数与已应用的昼夜模式分开，原车启动值不能证明 MCU 正常。 */
     private String lastRawStatus = "未读取";
-    /** 最近一次绑定失败的原因。 */
+    /** 当前绑定或采集失败的原因。 */
     private String bindError = "";
     private final Runnable pollTask = this::tick;
 
-    HeadlightNightMode(Context context, Handler handler, Runnable changed) {
+    HeadlightNightMode(Context context, Handler handler, Runnable changed, Diagnostics diagnostics) {
         this.context = context;
         this.handler = handler;
         this.changed = changed;
+        this.diagnostics = diagnostics;
     }
 
     int currentSetting() {
         return nightSetting;
     }
 
-    /** 最近一次读到的原始状态（类名 + 常量名），用于排查。 */
+    /** 最近一次 MCU 读数。 */
     String lastRawStatus() {
         return lastRawStatus;
     }
 
-    /** 最近一次绑定失败的原因；空串表示没有失败过。 */
+    /** 当前绑定或采集失败的原因。 */
     String bindError() {
         return bindError;
     }
 
     /** 真实 MCU 是否已接上。 */
     boolean mcuAvailable() {
-        return manager != null;
+        return manager != null && unavailableSince < 0 && nightSetting >= 0;
     }
 
     /**
@@ -104,7 +113,7 @@ final class HeadlightNightMode {
         try {
             Class.forName(MCU_MANAGER);
             return true;
-        } catch (ClassNotFoundException | LinkageError exception) {
+        } catch (ClassNotFoundException | RuntimeException | LinkageError exception) {
             return false;
         }
     }
@@ -123,8 +132,9 @@ final class HeadlightNightMode {
             return previous;
         }
         if (status instanceof Number) {
-            // 有些固件的 getter 直接返回整数编码，0 视为关、非 0 视为开
-            return ((Number) status).intValue() == 0 ? 0 : 1;
+            // 通用 getter 仅认 0/1。S111 的原始整数编码已由原车框架转换为枚举。
+            int value = ((Number) status).intValue();
+            return value == 0 || value == 1 ? value : previous;
         }
         if (status instanceof Boolean) {
             return ((Boolean) status) ? 1 : 0;
@@ -189,98 +199,145 @@ final class HeadlightNightMode {
         return null;
     }
 
-    /** 开始监听大灯状态。首次失败会自动重试（车机开机时 MCU 服务可能未就绪）。 */
-    void start() {
-        if (attempted) {
-            return;
+    // 原厂 TSetServices 的 NaviService.setCarMode 在两套导航上使用相反的编码。
+    static int settingForCarMode(String option, int mode) {
+        if (mode != 0 && mode != 1) return -1;
+        if ("GaoDe".equals(option)) return 1 - mode;
+        if ("Tencent".equals(option)) return mode;
+        return -1;
+    }
+
+    /** 只在启用时读取一次。原车 CAN 查询放在后台，迟到结果不能覆盖 MCU。 */
+    private void readStartupMode(int epoch) {
+        try {
+            Class<?> can = Class.forName("com.incall.proxy.can.CanManager");
+            Class<?> optionType = Class.forName("com.incall.proxy.can.CanManager$OfLineOption");
+            Object instance = can.getMethod("getInstance").invoke(null);
+            String option = (String) can.getMethod("getOfLineOption", optionType)
+                    .invoke(instance, optionType.getField("Option_Navi").get(null));
+            int mode = Settings.System.getInt(context.getContentResolver(), "car_mode", -1);
+            int setting = settingForCarMode(option, mode);
+            handler.post(() -> {
+                if (!attempted || epoch != generation || nightSetting >= 0) return;
+                if (setting < 0) {
+                    diagnostics.record("大灯联动：原厂导航配置或 car_mode 无效，等待 MCU");
+                    return;
+                }
+                nightSetting = setting;
+                diagnostics.record("大灯联动：启动时采用原车 " + option + " car_mode=" + mode
+                        + "（" + modeName(setting) + "），等待 MCU");
+                changed.run();
+            });
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError exception) {
+            handler.post(() -> {
+                if (attempted && epoch == generation && nightSetting < 0) {
+                    diagnostics.record("大灯联动：原车 car_mode 读取失败，"
+                            + exception.getClass().getSimpleName());
+                }
+            });
         }
+    }
+
+    void start(Executor worker) {
+        if (attempted) return;
         attempted = true;
-        generation++;
-        bind(generation);
+        int epoch = ++generation;
+        worker.execute(() -> readStartupMode(epoch));
+        bind(epoch);
         schedulePoll();
     }
 
     void stop() {
+        if (!attempted) return;
         generation++;
         attempted = false;
+        unavailableSince = -1;
+        rebindReported = false;
         lastRawStatus = "未读取";
         bindError = "";
-        if (handler != null) {
-            handler.removeCallbacks(pollTask);
-        }
+        handler.removeCallbacks(pollTask);
         releaseListener();
         nightSetting = -1;
+        diagnostics.record("大灯联动已关闭");
     }
 
-    // ---- 轮询（主要数据源） ----
-
     private void schedulePoll() {
-        if (handler == null || !attempted) {
-            return;
-        }
+        if (!attempted) return;
         handler.removeCallbacks(pollTask);
         handler.postDelayed(pollTask, POLL_INTERVAL_MS);
     }
 
     private void tick() {
-        if (!attempted) {
-            return;
-        }
-        int epoch = generation;
-        if (manager == null) {
-            long now = SystemClock.elapsedRealtime();
-            if (now - lastBindAt >= REBIND_INTERVAL_MS) {
-                Log.i(TAG, "MCU 尚未就绪，重试绑定");
-                bind(epoch);
+        if (!attempted) return;
+        if (manager != null) readStatus(generation);
+        if (unavailableSince >= 0
+                && SystemClock.elapsedRealtime() - unavailableSince >= REBIND_INTERVAL_MS) {
+            if (!rebindReported) {
+                diagnostics.record("大灯联动：持续未取得有效灯光，开始重新绑定 MCU");
+                rebindReported = true;
             }
-        } else {
-            accept(readStatus(epoch), epoch);
+            // 先让旧回调失效，再注销监听。保留已应用模式，直到新的有效读数到达。
+            generation++;
+            releaseListener();
+            unavailableSince = SystemClock.elapsedRealtime();
+            bind(generation);
         }
         schedulePoll();
     }
 
-    /** 读取一次状态；任何异常都只记日志，返回 {@code null} 表示这次没读到。 */
-    private Object readStatus(int epoch) {
-        if (manager == null || epoch != generation) {
-            return null;
+    private void readStatus(int epoch) {
+        if (getStatus == null) {
+            unavailable("未找到 MCU 灯光读取方法");
+            return;
         }
+        Object status;
         try {
-            if (getStatus == null) {
-                getStatus = findMethod(manager.getClass(), GET_STATUS_NAMES, 0);
-            }
-            if (getStatus == null) {
-                return null;
-            }
-            return getStatus.invoke(manager);
-        } catch (ReflectiveOperationException | RuntimeException exception) {
-            Log.w(TAG, "读取大灯状态失败：" + exception);
-            return null;
+            status = getStatus.invoke(manager);
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError exception) {
+            Throwable cause = exception.getCause() == null ? exception : exception.getCause();
+            unavailable("读取失败 " + cause.getClass().getSimpleName());
+            return;
         }
+        accept(status, epoch);
+    }
+
+    private void unavailable(String reason) {
+        lastRawStatus = "未读取";
+        bindError = reason;
+        if (unavailableSince >= 0) return;
+        unavailableSince = SystemClock.elapsedRealtime();
+        diagnostics.record("大灯联动：MCU 暂不可用，" + reason);
+    }
+
+    private static String modeName(int setting) {
+        return setting == 1 ? "夜间" : "白天";
     }
 
     private void accept(Object status, int epoch) {
-        if (epoch != generation || !attempted) {
+        if (epoch != generation || !attempted || manager == null) return;
+        int next = settingForStatus(status, -1);
+        if (next < 0) {
+            unavailable(status == null ? "未读取到灯光状态" : "无效灯光值 " + describe(status));
             return;
         }
-        if (status != null) {
-            lastRawStatus = status.getClass().getName() + "：" + describe(status);
-        }
-        int next = settingForStatus(status, nightSetting);
-        if (next == nightSetting) {
-            return;
-        }
-        Log.i(TAG, "大灯状态变化 → " + (next == 1 ? "开（夜间）" : "关（白天）")
-                + "，原始值=" + lastRawStatus);
+        boolean recovered = unavailableSince >= 0;
+        unavailableSince = -1;
+        rebindReported = false;
+        bindError = "";
+        lastRawStatus = describe(status);
+        boolean modeChanged = next != nightSetting;
         nightSetting = next;
-        if (changed != null) {
-            changed.run();
+        if (recovered || modeChanged) {
+            diagnostics.record("大灯联动：" + (recovered ? "MCU 已恢复，" : "MCU ")
+                    + (next == 1 ? "开灯" : "关灯") + "（" + modeName(next)
+                    + "），原始值=" + lastRawStatus);
         }
+        if (modeChanged) changed.run();
     }
 
     // ---- 绑定 ----
 
     private void bind(int epoch) {
-        lastBindAt = SystemClock.elapsedRealtime();
         if (epoch != generation) {
             return;
         }
@@ -293,15 +350,13 @@ final class HeadlightNightMode {
             manager = instance;
             getStatus = findMethod(managerType, GET_STATUS_NAMES, 0);
             registerCallback(managerType, epoch);
-            bindError = "";
             Log.i(TAG, "MCU 已绑定：manager=" + managerType.getName()
                     + "，状态方法=" + (getStatus == null ? "未找到" : getStatus.getName())
                     + "，回调=" + (listener == null ? "未注册" : "已注册"));
-            accept(readStatus(epoch), epoch);
+            readStatus(epoch);
         } catch (ReflectiveOperationException | RuntimeException | LinkageError exception) {
-            bindError = exception.getClass().getSimpleName() + ": " + exception.getMessage();
-            Log.w(TAG, "MCU 绑定失败（" + bindError + "），将只依赖轮询重试", exception);
             releaseListener();
+            unavailable("绑定失败 " + exception.getClass().getSimpleName() + " " + exception.getMessage());
         }
     }
 
@@ -346,6 +401,11 @@ final class HeadlightNightMode {
 
     private Object createProxy(Class<?> listenerType, int epoch) {
         InvocationHandler invocation = (proxy, method, args) -> {
+            if (method.getDeclaringClass() == Object.class) {
+                if ("hashCode".equals(method.getName())) return System.identityHashCode(proxy);
+                if ("equals".equals(method.getName())) return proxy == args[0];
+                if ("toString".equals(method.getName())) return TAG;
+            }
             if (args != null && args.length == 1
                     && method.getName().toLowerCase(Locale.ROOT).contains("light")) {
                 Object status = args[0];
@@ -371,6 +431,7 @@ final class HeadlightNightMode {
         }
         listener = null;
         removeCallback = null;
+        getStatus = null;
         manager = null;
     }
 

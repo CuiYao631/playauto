@@ -229,6 +229,7 @@ public abstract class CarPlayActivity extends Activity {
         }
 
         @Override public void onConnectionState() {
+            if (settingsVisible && screens != null) screens.syncNavigationOverlayToggle();
             screens.updateBoxNames();
             if (screens != null) screens.updateAdvancedStatus();
             ConnectionService service = connectionService;
@@ -354,6 +355,12 @@ public abstract class CarPlayActivity extends Activity {
         super.onResume();
         activityVisible = true;
         if (screens != null) screens.updateOverlayPermissionStatus();
+        // 从系统授权页返回时，拒绝授权要同步关掉开关，授权成功则由服务恢复窗口。
+        if (getPreferences(MODE_PRIVATE).getBoolean(NavigationDataOverlay.PREF_ENABLED, false)
+                && !AndroidCompat.canDrawOverlays(this)) {
+            getPreferences(MODE_PRIVATE).edit().putBoolean(NavigationDataOverlay.PREF_ENABLED, false).apply();
+            if (screens != null) screens.syncNavigationOverlayToggle();
+        }
         if (screens != null) screens.updateAdvancedStatus();
         if (settingsVisible && screens != null) screens.refreshMcuCheck();
         resumeOemHomeIfReady();
@@ -938,20 +945,12 @@ public abstract class CarPlayActivity extends Activity {
         }
     }
 
-    /** 设置页切换「副屏悬浮窗」。 */
-    void onSecondaryScreenChanged(boolean enabled) {
+    void onNavigationOverlayChanged(boolean enabled) {
         if (enabled && !AndroidCompat.canDrawOverlays(this)) {
-            Toast.makeText(this, "副屏需要「显示在其他应用上层」权限，请先授权", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "请允许在其他应用上层显示导航数据", Toast.LENGTH_LONG).show();
             openOverlayPermission();
         }
-        ConnectionService service = connectionService;
-        if (service != null) service.refreshSecondaryScreen();
-    }
-
-    /** 设置页切换副屏大小档位；手动拖动缩放过的窗口会被重置为预设宽度。 */
-    void onSecondaryScreenScaleChanged() {
-        ConnectionService service = connectionService;
-        if (service != null) service.applySecondaryScreenScale();
+        if (connectionService != null) connectionService.refreshNavigationOverlay();
     }
 
     void onAlbumCoverChanged(boolean enabled) {
@@ -1002,24 +1001,12 @@ public abstract class CarPlayActivity extends Activity {
                         ? "等待连接服务" : "未开启共享");
     }
 
-    void showSecondaryScreenHelp() {
+    void showNavigationOverlayHelp() {
         new AlertDialog.Builder(this)
-                .setTitle("副屏悬浮窗")
-                .setMessage("原版用系统真实存在的第二块屏幕（仪表屏）显示副屏画面。"
-                        + "本功能改用悬浮窗模拟副屏，把盒子下发的副屏视频流（CMD 44）"
-                        + "渲染到可拖动、可缩放的窗口里。"
-                        + "\n\n同时叠加盒子上报的导航与歌词文字（CMD 42）："
-                        + "上方显示「距离 + 路名」和「剩余时间 | 剩余距离」并带转向箭头，"
-                        + "下方显示当前歌词（无歌词时显示歌名 · 歌手）。"
-                        + "文字使用半透明黑底，不会遮挡盒子自己绘制的 HUD。"
-                        + "\n\n拖动窗口可移动位置；右下角「◢」拖动改变宽度，高度按画面比例自动调整；"
-                        + "右上角「×」关闭（会同时关闭本开关）。位置与大小会保存。"
-                        + "\n\n需要「显示在其他应用上层」权限。窗口只负责显示，不转发触摸——"
-                        + "副屏坐标属于另一块屏，直接按主屏坐标发送会被盒子误判。"
-                        + "\n\n导航数据要求手机处于真实路线引导中且 CarPlay 在前台；"
-                        + "歌词依赖 CarPlay NowPlaying。没有数据时窗口会停在「等待盒子画面」。")
-                .setPositiveButton("知道了", null)
-                .show();
+                .setTitle("导航数据悬浮窗")
+                .setMessage("显示转向、路名、剩余时间、距离和歌词。没有歌词时显示歌曲信息。"
+                        + "可拖动调整位置，点 × 关闭。需要「显示在其他应用上层」权限。")
+                .setPositiveButton("知道了", null).show();
     }
 
     // ---- 完整仪表导航 ----

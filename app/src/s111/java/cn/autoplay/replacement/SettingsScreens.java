@@ -87,10 +87,6 @@ final class SettingsScreens extends SharedSettings {
                 VideoOptions.HARDWARE, host::onDecoderChanged);
 
         category(menu, panels, "仪表投射", helpTabIcon("yongche"), false);
-        toggleRow("副屏悬浮窗", SecondaryScreenOverlay.PREF_ENABLED, false,
-                host::onSecondaryScreenChanged, host::showSecondaryScreenHelp);
-        segmentedRow("副屏大小", new String[]{"小", "中", "大"},
-                SecondaryScreenOverlay.PREF_SCALE, 1, host::onSecondaryScreenScaleChanged);
         toggleRow("歌曲封面显示", S111AlbumCover.PREF_ENABLED, true, host::onAlbumCoverChanged);
         gpsToggle = toggleRow("车机 GPS 定位共享", CarGps.PREF_ENABLED, false,
                 host::onGpsSharingChanged, host::showGpsSharingHelp);
@@ -437,6 +433,8 @@ final class SettingsScreens extends SharedSettings {
 
     View navigationTestPage() {
         LinearLayout page = newPage("仪表导航调试", host::showSettings, false);
+        navigationOverlayToggle = toggleRow("导航数据悬浮窗", NavigationDataOverlay.PREF_ENABLED, false,
+                host::onNavigationOverlayChanged, host::showNavigationOverlayHelp);
         buildClusterNaviDebugSection();
         return page;
     }
@@ -542,6 +540,7 @@ final class SettingsScreens extends SharedSettings {
         mcuRow = null;
         gpsRow = null;
         gpsToggle = null;
+        navigationOverlayToggle = null;
         list = secondColumn = group = null;
         advancedRootStatus = advancedUsbStatus = null;
         voiceStatusRefreshers.clear();

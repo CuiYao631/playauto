@@ -478,13 +478,13 @@ rootView.setBackgroundColor(0xFF000000);
 | **`NaviStatus == 0` 防抖（3s）** | `NavigationText.shouldShow()` |
 | **距离/时间格式化（m/km、秒/分钟/小时）** | `NavigationText.distance()` / `duration()` |
 | **转向图标（可旋转箭头）** | `TurnIconView` + `NavigationText.iconRotation()` |
-| **副屏文字层：导航两行 + 歌词** | `SecondaryScreenOverlay.setDashboardText()` |
+| **导航数据悬浮窗（导航两行和歌词）** | `NavigationDataOverlay.setDashboardText()` |
 | `cmd 8 / 506 / 507` 导航起止通知 | `onNavigationStarted()` / `onNavigationEnded()` |
 | `cmd 25` 下发 `DashboardInfo` / `naviScreenInfo` | `BoxSetting.dashboardInfo()` / `naviScreenInfo()` |
 | `naviScreenInfo` 未就绪补发 | `pendingNaviScreenInfo` + `flushNaviScreenInfo()` |
 | 仪表配置写入失败重试（指数退避） | `writeDashboardSetting()` → `scheduleDashboardConfigRetry()` |
 | `cmd 8 / 506 507`、手机类型/阶段、盒子版本、`CMD_BOX_INFO` 原文落 logcat | `BoxProtocolSession` |
-| `cmd 44` 副屏视频帧 | `onDashboardFrame` + `SecondaryScreenOverlay` |
+| `cmd 44` 副屏视频帧 | 仅统计指令，不解码或转发画面 |
 
 ### ❌ 缺口
 
@@ -494,13 +494,12 @@ rootView.setBackgroundColor(0xFF000000);
 | `NaviTurnSide` 取值含义未验证 | 仅作为角度缺失时的兜底（1=右、2=左） |
 | subtype `2/3` 专辑封面图未处理 | 需要图片解码与副屏图片区 |
 | subtype `100` 来电信息未处理 | — |
-| 歌词不滚动、不逐字高亮 | 盒子一次只下发一行，副屏只显示当前行 |
+| 歌词不滚动、不逐字高亮 | 盒子一次只下发一行，悬浮窗只显示当前行 |
 
-> **注意区分两条链路**：本文讲的是**盒子 → 手机 → playAuto 副屏悬浮窗**。
-> 另有一条**手机 → 原车仪表** 的广播链路（高德 `AUTONAVI_*`），
-> 见 [仪表导航控制说明.md](./仪表导航控制说明.md)；调试入口在
-> 设置 → 副屏（仪表投射）→「仪表导航调试」，实现为 `ClusterNavi` /
-> `ClusterNaviIcons`。两条链路互不影响，副屏记录的数据不会自动转到仪表。
+> 「仪表投射 → 仪表导航调试 → 导航数据悬浮窗」默认关闭。开启后显示转向、路名、剩余时间、距离和歌词。关闭窗口不影响[原车仪表广播](./仪表导航控制说明.md)。
+
+| 相关配置 | 说明 |
+|---|---|
 | 无 `MapThemeMode` / `cornerMasks` / `ViewAreaInfo` | 见 `box-protocol.md` §16 |
 | 车机 GPS 定位共享（可选） | 见 `box-protocol.md` §16.5，独立于仪表导航数据 |
 
@@ -582,7 +581,7 @@ private static int integer(JSONObject o, String key, int prev) {
 
 ### 步骤 5：副屏渲染
 
-在现有 `SecondaryScreenOverlay` 之外，新增一个**纯文字副屏**（或在其上叠加文字层）：
+以下是早期外接副屏的设计草案。当前实现使用独立的导航数据悬浮窗，不创建虚拟显示器。
 
 ```text
 常驻不透明黑底（盖住虚拟副屏镜像 + 无数据时清空文字）

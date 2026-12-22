@@ -20,7 +20,7 @@ import android.widget.TextView;
 /**
  * 悬浮日志窗：实时显示「盒子上报的指令」。
  *
- * <p>调试用窗口，与副屏悬浮窗一样用 {@code TYPE_APPLICATION_OVERLAY} 承载，
+ * <p>调试用窗口，与导航数据悬浮窗一样用 {@code TYPE_APPLICATION_OVERLAY} 承载，
  * 因此切换设置页、看投屏画面时都能同时观察协议走向。内容由
  * {@link ConnectionService} 的环形缓冲提供，最新一条在最上面。
  *

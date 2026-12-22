@@ -26,15 +26,8 @@ public final class BoxProtocolSession implements AutoCloseable {
     private static final int CMD_PHASE = 3;
     private static final int CMD_PLUG_OUT = 4;
     private static final int CMD_VIDEO_FRAME = 6;
-    /**
-     * 副屏（仪表投射）视频帧。
-     *
-     * <p>与 {@link #CMD_VIDEO_FRAME} 并行的一路独立 H.264 流，头结构相同，
-     * 时间戳为 4 字节毫秒。playAuto 用它驱动悬浮窗模拟的副屏。
-     */
+    /** 仅识别并统计副屏包，导航和歌词使用 CMD 42。 */
     private static final int CMD_DASHBOARD_FRAME = 44;
-    /** 副屏帧头长度，与主屏一致。 */
-    private static final int DASHBOARD_HEADER_SIZE = 20;
     private static final int CMD_CARPLAY = 8;
     private static final int CMD_GNSS_DATA = 41;
     // CMD 8 的子命令，和顶层 18/19 蓝牙列表无关。
@@ -197,14 +190,6 @@ public final class BoxProtocolSession implements AutoCloseable {
         default void onPhoneDisconnected() { }
         void onVideoFrame(VideoFrame frame);
 
-        /**
-         * 副屏（仪表投射）视频帧，对应 {@code CMD_DASHBOARD_FRAME}(44)。
-         *
-         * <p>与主屏 {@link #onVideoFrame} 是两路独立的 H.264 流，尺寸和帧率都可能不同。
-         */
-        default void onDashboardFrame(VideoFrame frame) {
-        }
-
         void onAudioFrame(AudioFrame frame);
 
         void onAudioStreamStopped(int decodeType, int audioType);
@@ -338,8 +323,6 @@ public final class BoxProtocolSession implements AutoCloseable {
     private volatile long dashboardConfigRetryAt;
     /** 仪表配置连续写失败次数，用于指数退避。 */
     private volatile int dashboardConfigRetryAttempt;
-    /** 是否已经收到过副屏画面（只用于首帧日志，避免每帧刷 logcat）。 */
-    private volatile boolean dashboardFrameSeen;
     /** 各类 cmd 42 子类型的上次日志时间（只用于日志限速）。 */
     private final java.util.HashMap<Integer, Long> dashboardSubtypeLogAt =
             new java.util.HashMap<>();
@@ -861,8 +844,6 @@ public final class BoxProtocolSession implements AutoCloseable {
                     if (listener != null) {
                         listener.onVideoFrame(frame);
                     }
-                } else if (packet.command == CMD_DASHBOARD_FRAME && protocolReady) {
-                    handleDashboardFrame(packet.payload);
                 } else if (packet.command == 7 && protocolReady) {
                     handleAudioPacket(packet.payload);
                 }
@@ -1446,31 +1427,6 @@ public final class BoxProtocolSession implements AutoCloseable {
                 break;
         }
         publishLinkState();
-    }
-
-    /**
-     * 处理副屏帧 {@code CMD_DASHBOARD_FRAME}(44)。
-     *
-     * <p>解析失败只记日志：副屏是可选功能，单帧损坏不应打断主屏投屏。
-     */
-    private void handleDashboardFrame(byte[] payload) {
-        if (payload == null || payload.length <= DASHBOARD_HEADER_SIZE) {
-            Log.w("BoxProtocolSession", "CMD_DASHBOARD_FRAME 载荷过短：" + (payload == null ? 0 : payload.length));
-            return;
-        }
-        try {
-            VideoFrame frame = VideoFrame.parseDashboard(payload);
-            if (!dashboardFrameSeen) {
-                dashboardFrameSeen = true;
-                Log.i(TAG, "收到首帧副屏画面 " + frame.getWidth() + "x" + frame.getHeight()
-                        + "，" + frame.getH264Data().length + " 字节");
-            }
-            if (listener != null) {
-                listener.onDashboardFrame(frame);
-            }
-        } catch (IOException exception) {
-            Log.w("BoxProtocolSession", "CMD_DASHBOARD_FRAME 解析失败", exception);
-        }
     }
 
     private void flushNaviScreenInfo() {

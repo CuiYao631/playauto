@@ -81,11 +81,7 @@ final class SettingsScreens extends SharedSettings {
                 new int[]{VideoOptions.SOFTWARE, VideoOptions.HARDWARE},
                 VideoOptions.HARDWARE, host::onDecoderChanged);
 
-        section("副屏（仪表投射）");
-        toggleRow("副屏悬浮窗", SecondaryScreenOverlay.PREF_ENABLED, false,
-                host::onSecondaryScreenChanged, host::showSecondaryScreenHelp);
-        segmentedRow("副屏大小", new String[]{"小", "中", "大"},
-                SecondaryScreenOverlay.PREF_SCALE, 1, host::onSecondaryScreenScaleChanged);
+        section("仪表投射");
         toggleRow("歌曲封面显示", S111AlbumCover.PREF_ENABLED, true, host::onAlbumCoverChanged);
         gpsToggle = toggleRow("车机 GPS 定位共享", CarGps.PREF_ENABLED, false,
                 host::onGpsSharingChanged, host::showGpsSharingHelp);
@@ -377,6 +373,8 @@ final class SettingsScreens extends SharedSettings {
 
     View navigationTestPage() {
         LinearLayout page = newPage("仪表导航调试", null, null, host::showSettings);
+        navigationOverlayToggle = toggleRow("导航数据悬浮窗", NavigationDataOverlay.PREF_ENABLED, false,
+                host::onNavigationOverlayChanged, host::showNavigationOverlayHelp);
         buildClusterNaviDebugSection();
         return page;
     }
@@ -925,6 +923,7 @@ final class SettingsScreens extends SharedSettings {
         mcuRow = null;
         gpsRow = null;
         gpsToggle = null;
+        navigationOverlayToggle = null;
         if (refreshChecks != null) handler.removeCallbacks(refreshChecks);
         refreshChecks = null;
         list = secondColumn = group = null;

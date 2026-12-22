@@ -31,6 +31,13 @@ abstract class SharedSettings {
 
     LinearLayout list;
     android.widget.Switch gpsToggle;
+    android.widget.Switch navigationOverlayToggle;
+
+    final void syncNavigationOverlayToggle() {
+        if (navigationOverlayToggle != null) {
+            navigationOverlayToggle.setChecked(prefs().getBoolean(NavigationDataOverlay.PREF_ENABLED, false));
+        }
+    }
 
     final void syncGpsToggle() {
         if (gpsToggle != null) gpsToggle.setChecked(prefs().getBoolean(CarGps.PREF_ENABLED, false));

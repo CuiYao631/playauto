@@ -24,6 +24,7 @@ import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import android.util.Log;
+import android.widget.Toast;
 import android.view.KeyEvent;
 
 import cn.manstep.phonemirrorBox.BoxInterface.BoxCore;
@@ -82,9 +83,7 @@ public final class ConnectionService extends Service {
     private PowerManager.WakeLock wakeLock;
     private MediaControls mediaSession;
     private Client client;
-    /** 用悬浮窗模拟的副屏，承载 CMD_DASHBOARD_FRAME(44)。 */
-    private SecondaryScreenOverlay secondaryScreen;
-    /** 盒子指令日志悬浮窗（调试用），与副屏独立开关。 */
+    private NavigationDataOverlay navigationOverlay;
     private BoxLogOverlay boxLogOverlay;
     private IncomingCallOverlay incomingCallOverlay;
     private volatile boolean clientVisible;
@@ -364,6 +363,7 @@ public final class ConnectionService extends Service {
         if (session != null) session.setPhoneDiscoveryVisible(visible);
         if (visible) {
             updateBackgroundPolicy();
+            refreshNavigationOverlay();
             refreshGpsSharing();
             connectAttached();
             if (session != null) session.requestKeyFrame();
@@ -838,22 +838,6 @@ public final class ConnectionService extends Service {
                     if (client != null && clientVisible) client.onVideoFrame(frame);
                 });
             }
-            @Override public void onDashboardFrame(VideoFrame frame) {
-                // 副屏窗口常驻，不受主界面可见性影响；帧直接投递到解码队列，
-                // 避免每帧都经主线程 Handler 中转。
-                SecondaryScreenOverlay overlay = secondaryScreen;
-                if (overlay != null && overlay.isShowing()) {
-                    overlay.submitFrame(frame);
-                    return;
-                }
-                dispatch(epoch, () -> {
-                    if (generation != epoch) return;
-                    if (!prefs().getBoolean(SecondaryScreenOverlay.PREF_ENABLED, false)) return;
-                    showSecondaryScreen();
-                    SecondaryScreenOverlay created = secondaryScreen;
-                    if (created != null && created.isShowing()) created.submitFrame(frame);
-                });
-            }
             @Override public void onAudioFrame(AudioFrame frame) {
                 if (generation == epoch) sessionPlayback.submit(frame);
             }
@@ -1107,66 +1091,33 @@ public final class ConnectionService extends Service {
         incomingCallOverlay.preview();
     }
 
-    // ---- 副屏悬浮窗 ----
-
-    /** 按设置开关与悬浮窗权限决定副屏窗口是否显示。 */
-    private void updateSecondaryScreen() {
-        if (destroyed) {
+    void refreshNavigationOverlay() {
+        if (destroyed || !prefs().getBoolean(NavigationDataOverlay.PREF_ENABLED, false)
+                || !AndroidCompat.canDrawOverlays(this)) {
+            hideNavigationOverlay();
             return;
         }
-        if (!prefs().getBoolean(SecondaryScreenOverlay.PREF_ENABLED, false)) {
-            hideSecondaryScreen();
+        if (navigationOverlay == null) {
+            navigationOverlay = new NavigationDataOverlay(this, prefs(), this::dismissNavigationOverlay);
+        }
+        navigationOverlay.show();
+        if (!navigationOverlay.isShowing()) {
+            dismissNavigationOverlay();
+            Toast.makeText(this, "无法显示导航数据，请检查悬浮窗权限", Toast.LENGTH_LONG).show();
             return;
         }
-        if (!AndroidCompat.canDrawOverlays(this)) {
-            Log.w(TAG, "副屏悬浮窗已开启，但缺少「显示在其他应用上层」权限");
-            hideSecondaryScreen();
-            return;
-        }
-        showSecondaryScreen();
-    }
-
-    private void showSecondaryScreen() {
-        if (destroyed) {
-            return;
-        }
-        if (secondaryScreen == null) {
-            secondaryScreen = new SecondaryScreenOverlay(this, new SecondaryScreenOverlay.WindowListener() {
-                @Override public void onCloseRequested() {
-                    prefs().edit().putBoolean(SecondaryScreenOverlay.PREF_ENABLED, false).apply();
-                    hideSecondaryScreen();
-                    notifyClient();
-                }
-
-            });
-        }
-        if (!secondaryScreen.isShowing()) {
-            secondaryScreen.show();
-        }
-        // 窗口刚显示时把当前导航/歌词文字补上
         pushDashboardText();
     }
 
-    private void hideSecondaryScreen() {
-        SecondaryScreenOverlay current = secondaryScreen;
-        if (current != null && current.isShowing()) {
-            current.hide();
-        }
+    private void dismissNavigationOverlay() {
+        prefs().edit().putBoolean(NavigationDataOverlay.PREF_ENABLED, false).apply();
+        hideNavigationOverlay();
+        notifyClient();
     }
 
-
-    /** 设置页切换副屏开关后调用。 */
-    void refreshSecondaryScreen() {
-        updateSecondaryScreen();
-    }
-
-    /** 设置页切换副屏大小档位后调用；手动拖动缩放过的宽度会被预设覆盖。 */
-    void applySecondaryScreenScale() {
-        updateSecondaryScreen();
-        SecondaryScreenOverlay current = secondaryScreen;
-        if (current != null && current.isShowing()) {
-            current.applyScale(prefs().getInt(SecondaryScreenOverlay.PREF_SCALE, 1));
-        }
+    private void hideNavigationOverlay() {
+        if (navigationOverlay != null) navigationOverlay.close();
+        navigationOverlay = null;
     }
 
     void syncCarLogo() {
@@ -1210,8 +1161,7 @@ public final class ConnectionService extends Service {
         current.setMicSource(0);
         current.setAutoPlayMusic(prefs.getBoolean(PREF_AUTO_PLAY_MUSIC, true));
         current.setRebootAfterUpgrade(EditionPreferences.rebootAfterUpgrade(prefs));
-        // 副屏窗口与协议无关，连接建立后按开关恢复。
-        updateSecondaryScreen();
+        refreshNavigationOverlay();
         // 调试日志窗口同样按开关恢复，不依赖连接状态
         updateBoxLogOverlay();
         List<BoxSetting> settings = new ArrayList<>();
@@ -1617,7 +1567,7 @@ public final class ConnectionService extends Service {
             new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", java.util.Locale.ROOT);
 
     /**
-     * 导航结束防抖后的统一刷新：副屏文字 + 仪表收尾。
+     * 导航结束防抖后的统一刷新：导航悬浮窗文字 + 仪表收尾。
      *
      * <p>盒子经常不发 507，{@code NaviStatus=0} 也可能被防抖吞掉，所以「确认结束」
      * 要落在这个防抖回调上，光靠新数据包到达是等不到的（盒子停了就再也没有包）。
@@ -1635,7 +1585,7 @@ public final class ConnectionService extends Service {
             handler.postDelayed(dashboardTextRefresh, navigationText.endClearDelay(now));
         }
     }
-    /** 上一次推送到副屏的文字摘要，只在变化时记日志。 */
+    /** 上一次推送到导航悬浮窗的文字摘要，只在变化时记日志。 */
     private String lastDashboardTextLog = "";
 
     private void clearNavigationState(String message) {
@@ -1942,18 +1892,14 @@ public final class ConnectionService extends Service {
         if (phonePlugged) handler.postDelayed(s111MusicHeartbeat, 5000);
     }
 
-    /**
-     * 把当前导航/歌词文字推到副屏悬浮窗。
-     *
-     * <p>盒子自己会在 44 流里画 HUD，这里只做叠加；悬浮窗没开时直接跳过。
-     */
+    /** 从 CMD 42 的最新导航和音乐状态刷新文字。 */
     private void pushDashboardText() {
         // 同一路口的距离、方向、路名分包抵达。合并短时间内的变化，持续来包也不会推迟刷新。
-        // 主页联动独立于副屏开关，连接变化和桌面主动查询仍立即发送完整状态。
+        // 主页联动独立于导航悬浮窗开关，连接变化和桌面主动查询仍立即发送完整状态。
         if (phonePlugged && !destroyed && !homeUpdateQueued) {
             homeUpdateQueued = handler.postDelayed(homeUpdate, 180L);
         }
-        SecondaryScreenOverlay overlay = secondaryScreen;
+        NavigationDataOverlay overlay = navigationOverlay;
         if (overlay == null || !overlay.isShowing()) {
             return;
         }
@@ -1967,7 +1913,7 @@ public final class ConnectionService extends Service {
         logDashboardText(primary, secondary, maneuver, showNav, lyric);
     }
 
-    /** 副屏文字只在内容变化时记一条日志，便于不截图也能确认上屏内容。 */
+    /** 导航悬浮窗文字只在内容变化时记一条日志，便于不截图也能确认上屏内容。 */
     private void logDashboardText(String primary, String secondary, Maneuver maneuver,
             boolean showNav, String lyric) {
         String snapshot = (showNav ? primary + " | " + secondary + " | 图标 "
@@ -1977,7 +1923,7 @@ public final class ConnectionService extends Service {
             return;
         }
         lastDashboardTextLog = snapshot;
-        Log.i("AutoPlaySecondary", "副屏文字：" + snapshot);
+        Log.i("AutoPlayNavigation", "导航悬浮窗文字：" + snapshot);
     }
 
     String navigationLogText() {
@@ -2032,8 +1978,6 @@ public final class ConnectionService extends Service {
         capturingDecodeType = -1;
         capture.stop();
         playback.close();
-        // 断开后副屏会停在最后一帧，先收起；重连时按开关自动恢复。
-        hideSecondaryScreen();
         if (wakeLock.isHeld()) wakeLock.release();
         resetVendorKeys();
         boolean wasPlugged = phonePlugged;
@@ -2062,13 +2006,9 @@ public final class ConnectionService extends Service {
         unregisterReceiver(gpsProviderReceiver);
         unregisterReceiver(usbReceiver);
         closeConnection();
+        hideNavigationOverlay();
         albumCover.close();
         vehicleWorker.shutdown();
-        SecondaryScreenOverlay overlay = secondaryScreen;
-        secondaryScreen = null;
-        if (overlay != null) {
-            overlay.close();
-        }
         BoxLogOverlay logOverlay = boxLogOverlay;
         boxLogOverlay = null;
         if (logOverlay != null) {

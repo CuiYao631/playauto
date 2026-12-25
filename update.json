@@ -1,7 +1,7 @@
 {
-  "version": "2026.12.25.1219",
-  "versionCode": 26122512,
-  "url": "https://github.com/CuiYao631/playauto/releases/download/v2026.12.25.1219/AppleCarplay-Release.apk",
-  "notes": "优化仪表导航转向预告和连续路口刷新，修正重算残留与终点剩余里程\n",
-  "urlS111": "https://github.com/CuiYao631/playauto/releases/download/v2026.12.25.1219/AppleCarplay-S111.apk"
+  "version": "2026.12.25.1647",
+  "versionCode": 26122516,
+  "url": "https://github.com/CuiYao631/playauto/releases/download/v2026.12.25.1647/AppleCarplay-Release.apk",
+  "notes": "适配 S111 原车风格的盒子固件升级页，统一两版桌面图标\n",
+  "urlS111": "https://github.com/CuiYao631/playauto/releases/download/v2026.12.25.1647/AppleCarplay-S111.apk"
 }

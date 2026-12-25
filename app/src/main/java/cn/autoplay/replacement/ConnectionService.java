@@ -47,8 +47,6 @@ public final class ConnectionService extends Service {
      * 的分发顺序。间隔虽小，但足以让前一条先被处理完。
      */
     private static final long CLUSTER_BROADCAST_GAP_MS = 40L;
-    /** CCPW 距离与对应的转向可能分两包到达，实测相隔 17~66 ms。 */
-    private static final long CLUSTER_MERGE_MS = 100L;
     private static final String TAG = "AutoPlayConnection";
     private static final String USB_PERMISSION = "cn.autoplay.replacement.USB_PERMISSION";
     private static final String MANAGE_USB = "android.permission.MANAGE_USB";
@@ -1703,10 +1701,10 @@ public final class ConnectionService extends Service {
             publishToCluster(now, data.toString());
         } else {
             // 等同一个路口的增量包到齐。连续来包时最多等两个窗口，避免一直推迟。
-            if (clusterMergeDeadline == 0L) clusterMergeDeadline = now + 2 * CLUSTER_MERGE_MS;
+            if (clusterMergeDeadline == 0L) clusterMergeDeadline = now + 2 * NavigationText.STEP_MERGE_MS;
             handler.removeCallbacks(clusterRefresh);
             pendingClusterJson = data.toString();
-            handler.postAtTime(clusterRefresh, Math.min(now + CLUSTER_MERGE_MS, clusterMergeDeadline));
+            handler.postAtTime(clusterRefresh, Math.min(now + NavigationText.STEP_MERGE_MS, clusterMergeDeadline));
         }
         scheduleNavigationClear(now);
     }

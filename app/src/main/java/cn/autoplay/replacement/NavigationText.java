@@ -21,6 +21,8 @@ import org.json.JSONObject;
 final class NavigationText {
     /** 收到 {@code NaviStatus=0} 后，多久没有新的有效数据才真正清空。 */
     static final long CLEAR_DEBOUNCE_MS = 3000L;
+    /** 同一步的距离和动作可能分包发送，CCPW 实测相隔 17~66 ms。 */
+    static final long STEP_MERGE_MS = 100L;
     private static final int ROUNDABOUT_ENTRY_PREVIEW_METERS = 50;
     private static final int UTURN_PREVIEW_METERS = 500;
     private static final int ROUNDABOUT_EXIT_HOLD_METERS = 10;
@@ -31,6 +33,7 @@ final class NavigationText {
     private int destinationDistance = -1;
     private int destinationSeconds = -1;
     private int arrivalStepDistance = -1;
+    private long pendingDistanceAt = -1;
     private int turnAngle = -1;
     private int turnSide = -1;
     private int maneuverType = -1;
@@ -75,6 +78,7 @@ final class NavigationText {
         roundaboutExitDistance = -1;
         roundaboutExitHoldStart = -1;
         arrivalStepDistance = -1;
+        pendingDistanceAt = -1;
     }
 
     /** 收到 {@code CMD_CARPLAY_CMD 8 / 506}（盒子通知导航开始）时调用。 */
@@ -190,6 +194,7 @@ final class NavigationText {
             markStarted(now);
         }
 
+        boolean wasArrival = isArrivalInstruction();
         String nextRoad = string(data, "NaviRoadName", road);
         int reportedManeuver = number(data, "NaviManeuverType", -1);
         int reportedOrder = number(data, "NaviOrderTypeNew", -1);
@@ -226,6 +231,10 @@ final class NavigationText {
             changed = true;
         }
         int reportedOrderType = number(data, "NaviOrderType", -1);
+        if (reportedDistance >= 0) {
+            pendingDistanceAt = reportedDistance > 0 && reportedManeuver < 0
+                    && reportedOrderType < 0 && reportedOrder < 0 ? now : -1;
+        }
         boolean actionChanged = (reportedManeuver >= 0 && maneuverType >= 0 && reportedManeuver != maneuverType)
                 || (reportedOrder >= 0 && orderTypeNew >= 0 && reportedOrder != orderTypeNew)
                 || (reportedOrderType >= 0 && orderType >= 0 && reportedOrderType != orderType);
@@ -247,8 +256,10 @@ final class NavigationText {
             maneuverType = next;
             changed = true;
         }
-        // 本包明确要求直行时，不能让上一动作的新版编号继续覆盖。
-        next = reportedOrder >= 0 || straightWithoutOrder ? reportedOrder : orderTypeNew;
+        // 老固件切换终点和转向时可能不带新版编号，尤其不能让旧的 15 被解读为环岛第五出口。
+        boolean destinationChange = (reportedOrderType == 2 && reportedManeuver == 12 && !wasArrival)
+                || (wasArrival && actionChanged && reportedManeuver != 12);
+        next = reportedOrder >= 0 || straightWithoutOrder || destinationChange ? reportedOrder : orderTypeNew;
         if (next != orderTypeNew) {
             orderTypeNew = next;
             maneuverChanged = true;
@@ -280,6 +291,9 @@ final class NavigationText {
             arrivalStepDistance = -1;
         } else if (reportedDistance >= 0) {
             arrivalStepDistance = reportedDistance;
+        } else if (!wasArrival && pendingDistanceAt >= 0 && now - pendingDistanceAt <= STEP_MERGE_MS) {
+            // CCPA 先发 506 米，3 ms 后才发终点动作。只接纳同一批的正距离。
+            arrivalStepDistance = turnDistance;
         }
         if (isArrivalInstruction() && (arrivalStepDistance == 0
                 || number(data, "NaviDistanceToDestination", -1) == 0)) {

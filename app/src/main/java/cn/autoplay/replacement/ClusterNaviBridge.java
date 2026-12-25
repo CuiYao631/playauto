@@ -31,7 +31,8 @@ import java.util.List;
 final class ClusterNaviBridge {
     /** 常规下发的最短间隔。 */
     static final long MIN_INTERVAL_MS = 1000L;
-    private static final int ARRIVAL_ICON_MAX_METERS = 100;
+    private static final int APPROACH_ICON_MAX_METERS = 300;
+    private static final int ARRIVAL_ICON_MAX_METERS = 30;
 
     private final ClusterNavi navi;
 
@@ -43,8 +44,6 @@ final class ClusterNaviBridge {
     private String lastRoad = "";
     private long lastSentAt;
     private long retryAt;
-    private int lastGuidanceIconId = -1;
-    private int lastGuidanceDistance = -1;
 
     ClusterNaviBridge(ClusterNavi navi) {
         this.navi = navi;
@@ -89,25 +88,17 @@ final class ClusterNaviBridge {
         int iconId = resolvedIconId(text, boxModel);
         // 转向距离未下发时不能编一个出来：盒子是增量包，某些包只带剩余里程/时间。
         // 没有已知的转向距离就只发 ①③，等真实值到了再补 ②③。
-        int approachDistance = text.approachingDestinationDistance();
-        int turnDistance = approachDistance > 0 ? approachDistance : text.turnDistance();
         boolean destinationReached = text.destinationReached();
-        boolean retainGuidance = iconId == ClusterNaviIcons.ID_CLEAR
-                && text.isArrivalInstruction() && !text.endPending();
-        if (retainGuidance) {
-            // 终点还远时保留上一条实际下发的指引。
-            iconId = lastGuidanceIconId >= 0 ? lastGuidanceIconId : ClusterNaviIcons.ID_KEEP_STRAIGHT;
-            if (lastGuidanceDistance >= 0) turnDistance = lastGuidanceDistance;
-        }
+        int turnDistance;
         if (destinationReached || text.isReplanning()) {
             turnDistance = 0;
-            lastGuidanceIconId = lastGuidanceDistance = -1;
-        } else if (!retainGuidance && (text.isRoundaboutExitInstruction()
-                || iconId == ClusterNaviIcons.ID_ROUNDABOUT_EXIT)) {
+        } else if (text.isRoundaboutExitInstruction() || iconId == ClusterNaviIcons.ID_ROUNDABOUT_EXIT) {
             turnDistance = text.roundaboutExitDistance();
-        }
-        if (turnDistance < 0) {
-            turnDistance = lastDistance;
+        } else if (text.isArrivalInstruction() && !text.endPending()) {
+            // 终点是新的一步指引，不能复用刚完成的转弯距离。
+            turnDistance = text.approachingDestinationDistance();
+        } else {
+            turnDistance = text.turnDistance() >= 0 ? text.turnDistance() : lastDistance;
         }
         int distance = turnDistance < 0 ? -1 : clampDistance(turnDistance);
         int remainMeters = destinationReached ? 0 : Math.max(0, text.destinationDistance());
@@ -123,12 +114,13 @@ final class ClusterNaviBridge {
                 || remainSeconds != lastRemainSeconds
                 || !road.equals(lastRoad);
         boolean urgentIconChange = distance >= 0
-                && (iconId == ClusterNaviIcons.ID_ARRIVE
+                && (text.isArrivalInstruction()
                         || iconId == ClusterNaviIcons.ID_CLEAR
                         || iconId == ClusterNaviIcons.ID_UTURN_LEFT
                         || iconId == ClusterNaviIcons.ID_ROUNDABOUT_ENTRY
                         || iconId == ClusterNaviIcons.ID_ROUNDABOUT_EXIT
                         || lastIconId == ClusterNaviIcons.ID_ARRIVE
+                        || lastIconId == ClusterNaviIcons.ID_APPROACH_DESTINATION
                         || text.isRoundaboutExitInstruction()
                         || lastIconId == ClusterNaviIcons.ID_ROUNDABOUT_EXIT)
                 && (lastIconId != iconId || lastDistance < 0);
@@ -146,18 +138,12 @@ final class ClusterNaviBridge {
         messages.addAll(navi.start(true));
         if (distance >= 0 && iconId >= 0) {
             messages.addAll(navi.turn(iconId, distance));
-            if (!retainGuidance && iconId != ClusterNaviIcons.ID_CLEAR && iconId != ClusterNaviIcons.ID_ARRIVE) {
-                lastGuidanceIconId = iconId;
-                lastGuidanceDistance = distance;
-            }
         }
         messages.addAll(navi.flush(remainMeters, remainSeconds,
                 remainText(remainSeconds), 0, road, ""));
 
         lastIconId = iconId;
-        if (distance >= 0) {
-            lastDistance = distance;
-        }
+        lastDistance = distance;
         lastRemainMeters = remainMeters;
         lastRemainSeconds = remainSeconds;
         lastRoad = road;
@@ -184,7 +170,6 @@ final class ClusterNaviBridge {
         lastRoad = "";
         lastSentAt = 0L;
         retryAt = 0L;
-        lastGuidanceIconId = lastGuidanceDistance = -1;
     }
 
     /**
@@ -214,9 +199,12 @@ final class ClusterNaviBridge {
             return ClusterNaviIcons.ID_ROUNDABOUT_EXIT;
         }
         if (text.isArrivalInstruction()) {
+            if (text.endPending()) return ClusterNaviIcons.ID_CLEAR;
             int distance = text.approachingDestinationDistance();
-            return distance > 0 && distance <= ARRIVAL_ICON_MAX_METERS
-                    ? ClusterNaviIcons.ID_ARRIVE : ClusterNaviIcons.ID_CLEAR;
+            if (distance <= 0) return -1;
+            if (distance <= ARRIVAL_ICON_MAX_METERS) return ClusterNaviIcons.ID_ARRIVE;
+            if (distance <= APPROACH_ICON_MAX_METERS) return ClusterNaviIcons.ID_APPROACH_DESTINATION;
+            return ClusterNaviIcons.ID_KEEP_STRAIGHT;
         }
         if (text.isRoundaboutExitInstruction()) {
             int exit = text.roundaboutExitNumber();

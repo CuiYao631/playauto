@@ -221,6 +221,35 @@ public class ClusterNavigationTest {
         assertEquals(3, mcu.size());
     }
 
+    @Test public void ccpaLastTurnUsesLiveStepDistanceInsteadOfStaleRouteTotal() throws Exception {
+        service.boxVersion = "2026.07.31.1733CAY";
+        // 12 月 22 日 15:39:43 起，最后一次右转完成后先发新距离，再发终点动作。
+        packet(0, "{\"NaviDistanceToDestination\":860,\"NaviOrderType\":6,\"NaviManeuverType\":2,"
+                + "\"NaviOrderTypeNew\":3,\"NaviRemainDistance\":4}");
+        distance(1013, 506);
+        packet(3, "{\"NaviOrderType\":2,\"NaviManeuverType\":12,\"NaviOrderTypeNew\":15}");
+        distance(1000, 490);
+        packet(970, "{\"NaviDistanceToDestination\":402}");
+        distance(30, 296);
+        distance(1000, 99);
+        packet(500, "{\"NaviDistanceToDestination\":94}");
+        distance(300, 27);
+        advance(1200);
+        assertEquals(Arrays.asList("22@4,m", "332@506,m", "332@490,m",
+                "333@296,m", "333@99,m", "6@27,m"), turns());
+    }
+
+    @Test public void finalStepWaitsForDistanceWhenOnlyPreviousTurnIsKnown() throws Exception {
+        turn(0, 2);
+        distance(10, 4);
+        packet(1100, "{\"NaviOrderType\":2,\"NaviManeuverType\":12,\"NaviOrderTypeNew\":15}");
+        advance(300);
+        assertEquals(Arrays.asList("22@4,m"), turns());
+        distance(0, 201);
+        advance(300);
+        assertEquals(Arrays.asList("22@4,m", "333@201,m"), turns());
+    }
+
     @Test public void partialDataAndCcpaFlagDoNotFakeArrival() throws Exception {
         installMcu().setEnabled(true);
         service.boxVersion = "2025.10.15.1127";
@@ -233,13 +262,16 @@ public class ClusterNavigationTest {
         packet(0, "{\"NaviOrderType\":2,\"NaviManeuverType\":12,\"NaviOrderTypeNew\":15}");
         distance(10, 100);
         advance(300);
-        assertEquals("100/0/3/301/60/1", mcu.get(1));
+        assertEquals("100/15/255/301/60/1", mcu.get(1));
+        distance(0, 30);
+        advance(300);
+        assertEquals("30/0/3/301/60/1", mcu.get(2));
         distance(0, 0);
         advance(300);
-        assertEquals("1/0/3/0/0/3", mcu.get(2));
+        assertEquals("1/0/3/0/0/3", mcu.get(3));
         packet(0, "{\"NaviStatus\":0}");
         advance(4000);
-        assertEquals("1/0/0/0/0/2", mcu.get(3));
+        assertEquals("1/0/0/0/0/2", mcu.get(4));
     }
 
     @Test public void rejectedFullPacketLeavesBothTurnsAndStopsRetrying() throws Exception {

@@ -425,6 +425,57 @@ public class PhoneAndKeyTest {
         }
     }
 
+    @Test public void callBannerOnlyAnswersOrRejectsTheCurrentRing() throws Exception {
+        shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(android.Manifest.permission.SYSTEM_ALERT_WINDOW);
+        IncomingCallOverlay overlay = getField(service, "incomingCallOverlay");
+        setField(session, "phonePlugged", true);
+        setField(session, "phoneType", 3);
+        phoneAudioControl(14);
+        overlay.onCallChanged(getField(session, "incomingCall"));
+        IncomingCallBanner banner = getField(overlay, "window");
+        ArrayList<View> actions = banner.getTouchables();
+        assertEquals(2, actions.size());
+        assertTrue(actions.contains(banner.answer));
+        assertTrue(actions.contains(banner.reject));
+        android.widget.TextView caller = getField(banner, "caller");
+        android.widget.TextView number = getField(banner, "number");
+        assertEquals("未知来电", caller.getText().toString());
+        overlay.updateCaller("", "123456");
+        assertEquals("123456", caller.getText().toString());
+        assertEquals(View.GONE, number.getVisibility());
+        overlay.updateCaller("联系人", "");
+        assertEquals("联系人", caller.getText().toString());
+        assertEquals("123456", number.getText().toString());
+        assertEquals(View.VISIBLE, number.getVisibility());
+        banner.answer.performClick();
+        assertWrite(8, new byte[]{44, 1, 0, 0});
+        assertFalse(banner.reject.isEnabled());
+        phoneAudioControl(4);
+        overlay.onCallChanged(getField(session, "incomingCall"));
+        assertNull(getField(overlay, "window"));
+        phoneAudioControl(5);
+        overlay.onCallChanged(null);
+        phoneAudioControl(14);
+        overlay.onCallChanged(getField(session, "incomingCall"));
+        IncomingCallBanner next = getField(overlay, "window");
+        banner.answer.performClick();
+        assertSame(next, getField(overlay, "window"));
+        next.reject.performClick();
+        assertWrite(8, new byte[]{45, 1, 0, 0});
+    }
+
+    @Test public void simulatedCallButtonsNeverSendCommands() {
+        shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(android.Manifest.permission.SYSTEM_ALERT_WINDOW);
+        for (boolean accept : new boolean[]{true, false}) {
+            service.previewIncomingCall();
+            IncomingCallOverlay overlay = getField(service, "incomingCallOverlay");
+            IncomingCallBanner preview = getField(overlay, "window");
+            (accept ? preview.answer : preview.reject).performClick();
+            assertNull(getField(overlay, "window"));
+            assertTrue(writes.isEmpty());
+        }
+    }
+
     @Test public void incomingCallActionsExpireAndMicMuteEndsWithCall() throws Exception {
         setField(session, "phonePlugged", true);
         setField(session, "phoneType", 3);

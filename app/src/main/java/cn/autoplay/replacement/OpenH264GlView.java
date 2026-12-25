@@ -11,7 +11,7 @@ import javax.microedition.khronos.opengles.GL10;
 
 /** Original software path: packed I420 planes, GLES2 luminance textures, limited-range BT.601. */
 final class OpenH264GlView extends GLSurfaceView implements GLSurfaceView.Renderer {
-    private final H264SurfaceRenderer.Listener listener;
+    private final H264SurfaceRenderer owner;
     private final FloatBuffer vertices = floats(-1, -1, 1, -1, -1, 1, 1, 1);
     private final FloatBuffer coordinates = floats(0, 1, 1, 1, 0, 0, 1, 0);
     private final int[] textures = new int[3];
@@ -20,16 +20,17 @@ final class OpenH264GlView extends GLSurfaceView implements GLSurfaceView.Render
     private int height;
     private int program;
     private boolean failed;
+    private long frameGeneration = -1;
 
-    OpenH264GlView(Context context, H264SurfaceRenderer.Listener listener) {
+    OpenH264GlView(Context context, H264SurfaceRenderer owner) {
         super(context);
-        this.listener = listener;
+        this.owner = owner;
         setEGLContextClientVersion(2);
         setRenderer(this);
         setRenderMode(RENDERMODE_WHEN_DIRTY);
     }
 
-    synchronized void submit(byte[] i420, int size, int w, int h) {
+    synchronized void submit(byte[] i420, int size, int w, int h, long generation) {
         if (w <= 0 || h <= 0 || w > 4000 || h > 4000 || (w & 1) != 0 || (h & 1) != 0
                 || size != w * h * 3 / 2 || size > i420.length) {
             throw new IllegalArgumentException("Invalid OpenH264 I420 output: " + w + "x" + h + "/" + size);
@@ -47,6 +48,7 @@ final class OpenH264GlView extends GLSurfaceView implements GLSurfaceView.Render
             plane.put(i420, offset, plane.capacity()).flip();
             offset += plane.capacity();
         }
+        frameGeneration = generation;
         requestRender();
     }
 
@@ -91,7 +93,7 @@ final class OpenH264GlView extends GLSurfaceView implements GLSurfaceView.Render
     @Override public synchronized void onDrawFrame(GL10 gl) {
         GLES20.glClearColor(0, 0, 0, 1);
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
-        if (failed || width == 0) return;
+        if (failed || width == 0 || !owner.isCurrentFrame(frameGeneration)) return;
         try {
             GLES20.glUseProgram(program);
             int position = GLES20.glGetAttribLocation(program, "position");
@@ -116,6 +118,7 @@ final class OpenH264GlView extends GLSurfaceView implements GLSurfaceView.Render
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
             int error = GLES20.glGetError();
             if (error != GLES20.GL_NO_ERROR) throw new IllegalStateException("GLES2 error " + error);
+            owner.frameRendered(frameGeneration);
         } catch (RuntimeException error) {
             report(error);
         }
@@ -124,7 +127,7 @@ final class OpenH264GlView extends GLSurfaceView implements GLSurfaceView.Render
     private void report(RuntimeException error) {
         failed = true;
         android.util.Log.e("AutoPlayVideo", "OpenH264 GL rendering failed", error);
-        if (listener != null) post(() -> listener.onDecoderError("OpenH264 OpenGL：" + error.getMessage()));
+        post(() -> owner.onSoftwareError(this, "OpenH264 OpenGL：" + error.getMessage()));
     }
 
     private static int shader(int type, String code) {

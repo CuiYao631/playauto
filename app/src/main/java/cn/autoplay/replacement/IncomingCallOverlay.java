@@ -22,6 +22,7 @@ final class IncomingCallOverlay {
     private String number = "";
     private long callerUpdated;
     private IncomingCallBanner window;
+    private boolean projectionVisible;
 
     IncomingCallOverlay(Context context) {
         this.context = context.getApplicationContext();
@@ -44,6 +45,14 @@ final class IncomingCallOverlay {
         callerUpdated = 0;
     }
 
+    void setProjectionVisible(boolean visible) {
+        if (projectionVisible == visible) return;
+        projectionVisible = visible;
+        // 投屏页由 CarPlay 自己显示来电。只收起窗口，保留仍在响铃的来电和联系人。
+        if (visible) dismiss();
+        else if (current != null && current.ringing()) showBanner(current);
+    }
+
     void onCallChanged(BoxProtocolSession.IncomingCall call) {
         if (call == null) {
             close();
@@ -64,6 +73,7 @@ final class IncomingCallOverlay {
     }
 
     private void showBanner(BoxProtocolSession.IncomingCall call) {
+        if (projectionVisible) return;
         if (!AndroidCompat.canDrawOverlays(context)) {
             toast("请开启「显示在其他应用上层」权限");
             return;

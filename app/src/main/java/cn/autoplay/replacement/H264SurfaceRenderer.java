@@ -16,7 +16,6 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.concurrent.ArrayBlockingQueue;
-import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
@@ -31,6 +30,12 @@ public final class H264SurfaceRenderer extends FrameLayout
         default void onKeyFrameNeeded() {
         }
 
+        default void onSurfaceReady() {
+            onKeyFrameNeeded();
+        }
+
+        default void onFirstFrameRendered() {
+        }
     }
 
     private final VideoFrameQueue frameQueue = new VideoFrameQueue(VideoOptions.DEFAULT_FPS * 2);
@@ -48,6 +53,8 @@ public final class H264SurfaceRenderer extends FrameLayout
     private final Listener listener;
 
     private volatile Surface outputSurface;
+    private boolean surfaceReady;
+    private volatile long renderedGeneration = -1;
     private volatile boolean closed;
     private volatile long lastKeyFrameRequestMs;
     private MediaCodec decoder;
@@ -80,7 +87,7 @@ public final class H264SurfaceRenderer extends FrameLayout
     private void createOutputView() {
         android.view.View view;
         if (decoderMode == 3) {
-            OpenH264GlView software = new OpenH264GlView(getContext(), listener);
+            OpenH264GlView software = new OpenH264GlView(getContext(), this);
             softwareView = software;
             software.getHolder().addCallback(this);
             view = software;
@@ -95,6 +102,29 @@ public final class H264SurfaceRenderer extends FrameLayout
 
     void discardPendingFrames() {
         frameQueue.clear();
+    }
+
+    boolean hasValidSurface() {
+        Surface surface = outputSurface;
+        return !closed && surface != null && surface.isValid();
+    }
+
+    boolean isCurrentFrame(long generation) {
+        return generation == frameQueue.generation() && hasValidSurface();
+    }
+
+    // 硬解线程与 GL 线程都只上报本轮首次输出。退到后台后才到达的回调不能结束下一轮等待。
+    void frameRendered(long generation) {
+        if (listener == null || renderedGeneration == generation || !isCurrentFrame(generation)) return;
+        renderedGeneration = generation;
+        lastKeyFrameRequestMs = android.os.SystemClock.uptimeMillis();
+        post(() -> {
+            if (isCurrentFrame(generation)) listener.onFirstFrameRendered();
+        });
+    }
+
+    void onSoftwareError(OpenH264GlView source, String message) {
+        if (!closed && softwareView == source && listener != null) listener.onDecoderError(message);
     }
 
     public void submitFrame(VideoFrame frame) {
@@ -116,6 +146,7 @@ public final class H264SurfaceRenderer extends FrameLayout
         decoderMode = mode;
         if (changeOutput) {
             outputSurface = null;
+            surfaceReady = false;
             softwareView = null;
             frameQueue.clear();
             removeAllViews();
@@ -185,15 +216,9 @@ public final class H264SurfaceRenderer extends FrameLayout
             decoderExecutor.execute(() -> {
                 VideoFrameQueue.Entry pending = null;
                 long inputWaitStarted = 0;
-                if (outputSurface == null) {
-                    releaseDecoder();
-                }
-                if (outputSurface == null || !outputSurface.isValid()) {
-                    return;
-                }
                 while (!closed) {
                     try {
-                        if (outputSurface == null || !outputSurface.isValid()) {
+                        if (!hasValidSurface()) {
                             releaseDecoder();
                             return;
                         }
@@ -201,10 +226,9 @@ public final class H264SurfaceRenderer extends FrameLayout
                             releaseDecoder();
                             pending = null;
                             decodingGeneration = frameQueue.generation();
-                            requestKeyFrame();
                         }
                         if (pending == null) {
-                            pending = frameQueue.poll();
+                            pending = frameQueue.poll(decodingGeneration);
                             inputWaitStarted = android.os.SystemClock.uptimeMillis();
                         }
                         if (pending == null) {
@@ -212,15 +236,12 @@ public final class H264SurfaceRenderer extends FrameLayout
                             else Thread.sleep(10);
                             continue;
                         }
-                        if (pending.generation != decodingGeneration) {
+                        if (pending.generation != frameQueue.generation()) {
                             pending = null;
                             continue;
                         }
-                        Surface surface = outputSurface;
-                        if (surface == null || !surface.isValid()) {
+                        if (!hasValidSurface()) {
                             releaseDecoder();
-                            frameQueue.clear();
-                            requestKeyFrame();
                             return;
                         }
                         if (decode(pending.frame)) {
@@ -230,11 +251,17 @@ public final class H264SurfaceRenderer extends FrameLayout
                         }
                     } catch (Exception | LinkageError exception) {
                         releaseDecoder();
-                        frameQueue.clear();
-                        requestKeyFrame();
-                        android.util.Log.e("AutoPlayVideo", "Video decode failed; awaiting new IDR", exception);
+                        long failedGeneration;
+                        synchronized (frameQueue) {
+                            if (!isCurrentFrame(decodingGeneration)) return;
+                            frameQueue.clear();
+                            failedGeneration = frameQueue.generation();
+                        }
+                        android.util.Log.e("AutoPlayVideo", "Video decode failed", exception);
                         if (listener != null) {
-                            post(() -> listener.onDecoderError(exception.getMessage()));
+                            post(() -> {
+                                if (isCurrentFrame(failedGeneration)) listener.onDecoderError(exception.getMessage());
+                            });
                         }
                         return;
                     }
@@ -301,7 +328,7 @@ public final class H264SurfaceRenderer extends FrameLayout
             int size = openH264.decode(data, decodedI420);
             OpenH264GlView target = softwareView;
             if (size > 0 && target != null) {
-                target.submit(decodedI420, size, openH264.width(), openH264.height());
+                target.submit(decodedI420, size, openH264.width(), openH264.height(), decodingGeneration);
             }
             return true;
         }
@@ -345,7 +372,11 @@ public final class H264SurfaceRenderer extends FrameLayout
         while (true) {
             int index = decoder.dequeueOutputBuffer(outputInfo, waitUs);
             if (index >= 0) {
-                decoder.releaseOutputBuffer(index, true);
+                // Surface 模式不读取输出字节，旧硬解的 size 不能作为是否送显的条件。
+                boolean render = (outputInfo.flags & (MediaCodec.BUFFER_FLAG_CODEC_CONFIG
+                        | MediaCodec.BUFFER_FLAG_END_OF_STREAM)) == 0 && isCurrentFrame(decodingGeneration);
+                decoder.releaseOutputBuffer(index, render);
+                if (render) frameRendered(decodingGeneration);
                 waitUs = 0L;
             } else if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                 android.util.Log.i("AutoPlayVideo", "Output format: " + decoder.getOutputFormat());
@@ -460,29 +491,51 @@ public final class H264SurfaceRenderer extends FrameLayout
 
     @Override
     public void surfaceCreated(SurfaceHolder holder) {
-        outputSurface = holder.getSurface();
-        requestKeyFrame();
+        updateSurface(holder);
+    }
+
+    private void updateSurface(SurfaceHolder holder) {
+        if (closed) return;
+        Surface surface = holder.getSurface();
+        if (surfaceReady && (outputSurface != surface || !hasValidSurface())) {
+            discardPendingFrames();
+            surfaceReady = false;
+        }
+        outputSurface = surface;
+        boolean ready = hasValidSurface();
+        if (ready && !surfaceReady && listener != null) {
+            // 恢复期间由 Activity 统一请求，避免解码线程同时补发。
+            lastKeyFrameRequestMs = android.os.SystemClock.uptimeMillis();
+            listener.onSurfaceReady();
+        }
+        surfaceReady = ready;
         scheduleDecode();
     }
 
     private void requestKeyFrame() {
         long now = android.os.SystemClock.uptimeMillis();
-        if (listener == null || now - lastKeyFrameRequestMs < 1000) {
+        if (listener == null || !hasValidSurface() || now - lastKeyFrameRequestMs < 1000) {
             return;
         }
         lastKeyFrameRequestMs = now;
-        listener.onKeyFrameNeeded();
+        long generation = frameQueue.generation();
+        long lastOutput = renderedGeneration;
+        post(() -> {
+            if (isCurrentFrame(generation) && lastOutput == renderedGeneration) listener.onKeyFrameNeeded();
+        });
     }
 
     @Override
     public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
-        outputSurface = holder.getSurface();
-        scheduleDecode();
+        updateSurface(holder);
     }
 
     @Override
     public void surfaceDestroyed(SurfaceHolder holder) {
         outputSurface = null;
+        surfaceReady = false;
+        // SurfaceView 重建时可能复用同一个 Java Surface 对象，强制切换解码代次。
+        discardPendingFrames();
         if (!closed) {
             scheduleDecode();
         }

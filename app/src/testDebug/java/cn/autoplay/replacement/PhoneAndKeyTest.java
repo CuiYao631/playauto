@@ -22,6 +22,7 @@ import org.robolectric.android.controller.ServiceController;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowAlertDialog;
 
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
@@ -42,22 +43,27 @@ import static org.robolectric.util.ReflectionHelpers.*;
 public class PhoneAndKeyTest {
     private static final boolean S111 = "s111".equals(BuildConfig.FLAVOR);
 
+    private interface PayloadHook { void run() throws IOException; }
+    private PayloadHook beforePayload;
     private final BlockingQueue<byte[]> writes = new LinkedBlockingQueue<>();
-    private final BoxProtocolSession session = new BoxProtocolSession(new UsbTransport() {
+    private final UsbTransport usb = new UsbTransport() {
         public String name() { return "mock"; }
         public int bulkRead(byte[] b, int off, int n, int timeout) { return -1; }
-        public int bulkWrite(byte[] b, int off, int n, int timeout) {
+        public int bulkWrite(byte[] b, int off, int n, int timeout) throws IOException {
+            if (off == ProtocolFrame.HEADER_SIZE && beforePayload != null) beforePayload.run();
             writes.add(Arrays.copyOfRange(b, off, off + n));
             return n;
         }
         public void close() {}
-    }, 1920, 720, 30, null);
+    };
+    private BoxProtocolSession session;
     private ServiceController<ConnectionService> controller;
     private ConnectionService service;
 
     @Before public void setUp() {
         controller = Robolectric.buildService(ConnectionService.class).create();
         service = controller.get();
+        session = new BoxProtocolSession(usb, 1920, 720, 30, callInstanceMethod(service, "createProtocolListener"));
         setField(session, "protocolReady", true);
         setField(session, "pairedDevices", BoxProtocolSession.parseBluetoothPairList(
                 "00:11:22:33:44:55Phone\naa:bb:cc:dd:ee:ffPhone\n"));
@@ -107,6 +113,33 @@ public class PhoneAndKeyTest {
             assertTrue(find(main, "检查更新").isShown());
         } finally {
             activity.pause().stop().destroy();
+        }
+    }
+
+    @Test public void nightModeDefaultsByEditionAndKeepsManualChoices() {
+        var prefs = service.getSharedPreferences("MainActivity", 0);
+        var activity = startActivity();
+        try {
+            MainActivity main = activity.get();
+            main.showSettings();
+            assertFalse(prefs.contains("night_mode"));
+            assertEquals(S111, find(main, "大灯联动").isSelected());
+            assertEquals(!S111, find(main, "跟随手机").isSelected());
+
+            find(main, "跟随手机").performClick();
+            assertEquals(2, prefs.getInt("night_mode", -1));
+            assertTrue(main.checkMcu().text.contains("当前跟随手机"));
+            main.showSettings();
+            assertTrue(find(main, "跟随手机").isSelected());
+
+            find(main, "大灯联动").performClick();
+            assertEquals(3, prefs.getInt("night_mode", -1));
+            assertFalse(main.checkMcu().text.contains("当前跟随手机"));
+            main.showSettings();
+            assertTrue(find(main, "大灯联动").isSelected());
+        } finally {
+            activity.pause().stop().destroy();
+            prefs.edit().remove("night_mode").commit();
         }
     }
 
@@ -401,12 +434,12 @@ public class PhoneAndKeyTest {
         var prefs = service.getSharedPreferences("MainActivity", 0);
         prefs.edit().putInt("steering_protocol", 0).commit();
         assertEquals(-1, SteeringProtocol.vendorCommand(prefs, "SRC"));
-        pressSrc();
+        pressVendorKey("SRC");
         assertTrue(writes.isEmpty());
         prefs.edit().putInt("steering_cs35plus_vendor_SRC", 203).commit();
         for (boolean visible : new boolean[]{true, false}) {
             setField(service, "clientVisible", visible);
-            pressSrc();
+            pressVendorKey("SRC");
             assertWrite(8, new byte[]{(byte) 203, 0, 0, 0});
         }
     }
@@ -425,7 +458,7 @@ public class PhoneAndKeyTest {
             assertEquals(10001, SteeringProtocol.vendorCommand(prefs, "PRE"));
             find(main, "学习播放 / 暂停").performClick();
             assertTrue(find(main, "学习播放 / 暂停").isSelected());
-            pressSrc();
+            pressVendorKey("SRC");
             assertEquals(203, SteeringProtocol.vendorCommand(prefs, "SRC"));
             assertFalse(find(main, "学习播放 / 暂停").isSelected());
             assertTrue(find(main, "单击：厂家 SRC").isShown());
@@ -433,7 +466,7 @@ public class PhoneAndKeyTest {
 
             find(main, "学习返回").performClick();
             find(main, "取消学习").performClick();
-            pressSrc();
+            pressVendorKey("SRC");
             assertEquals(203, SteeringProtocol.vendorCommand(prefs, "SRC"));
             find(main, "学习返回").performClick();
             if (S111) find(main, "仪表投射").performClick();
@@ -443,7 +476,7 @@ public class PhoneAndKeyTest {
             setField(service, "session", session);
             setField(session, "phonePlugged", true);
             service.phonePlugged = true;
-            pressSrc();
+            pressVendorKey("SRC");
             assertWrite(8, new byte[]{(byte) 203, 0, 0, 0});
             assertEquals(203, SteeringProtocol.vendorCommand(prefs, "SRC"));
         } finally {
@@ -496,7 +529,7 @@ public class PhoneAndKeyTest {
         setField(session, "phonePlugged", true);
         setField(session, "phoneType", 3);
         phoneAudioControl(14);
-        overlay.onCallChanged(getField(session, "incomingCall"));
+        shadowOf(Looper.getMainLooper()).idle();
         IncomingCallBanner banner = getField(overlay, "window");
         ArrayList<View> actions = banner.getTouchables();
         assertEquals(2, actions.size());
@@ -516,17 +549,184 @@ public class PhoneAndKeyTest {
         assertWrite(8, new byte[]{44, 1, 0, 0});
         assertFalse(banner.reject.isEnabled());
         phoneAudioControl(4);
-        overlay.onCallChanged(getField(session, "incomingCall"));
+        shadowOf(Looper.getMainLooper()).idle();
         assertNull(getField(overlay, "window"));
         phoneAudioControl(5);
-        overlay.onCallChanged(null);
         phoneAudioControl(14);
-        overlay.onCallChanged(getField(session, "incomingCall"));
+        shadowOf(Looper.getMainLooper()).idle();
         IncomingCallBanner next = getField(overlay, "window");
         banner.answer.performClick();
         assertSame(next, getField(overlay, "window"));
         next.reject.performClick();
         assertWrite(8, new byte[]{45, 1, 0, 0});
+    }
+
+    @Test public void ringingBannerFollowsPageAndForegroundWithoutLosingCaller() throws Exception {
+        shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(android.Manifest.permission.SYSTEM_ALERT_WINDOW);
+        service.phonePlugged = true;
+        setField(session, "phonePlugged", true);
+        setField(session, "phoneType", 3);
+        IncomingCallOverlay overlay = getField(service, "incomingCallOverlay");
+        var activity = startActivity();
+        try {
+            MainActivity main = activity.get();
+            assertTrue(main.stagePicture.performClick());
+            phoneAudioControl(14);
+            shadowOf(Looper.getMainLooper()).idle();
+            overlay.updateCaller("联系人", "123456");
+            assertNull(getField(overlay, "window"));
+
+            main.showSettings();
+            IncomingCallBanner settings = getField(overlay, "window");
+            assertNotNull(settings);
+            android.widget.TextView caller = getField(settings, "caller");
+            assertEquals("联系人", caller.getText().toString());
+            main.showMain();
+            assertNull(getField(overlay, "window"));
+            settings.reject.performClick();
+            assertTrue(writes.isEmpty());
+
+            activity.pause().stop();
+            IncomingCallBanner background = getField(overlay, "window");
+            assertNotNull(background);
+            activity.restart().start().resume().visible();
+            assertNull(getField(overlay, "window"));
+
+            ConnectionService.Client client = getField(main, "connectionClient");
+            client.onHostUiRequested();
+            IncomingCallBanner home = getField(overlay, "window");
+            assertNotNull(home);
+            home.answer.performClick();
+            assertWrite(8, new byte[]{44, 1, 0, 0});
+        } finally {
+            activity.pause().stop().destroy();
+        }
+    }
+
+    @Test public void projectionHidesExistingBannerAndNeverRestoresCompletedCall() {
+        shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(android.Manifest.permission.SYSTEM_ALERT_WINDOW);
+        service.phonePlugged = true;
+        setField(session, "phonePlugged", true);
+        setField(session, "phoneType", 3);
+        IncomingCallOverlay overlay = getField(service, "incomingCallOverlay");
+        var activity = startActivity();
+        try {
+            MainActivity main = activity.get();
+            phoneAudioControl(14);
+            shadowOf(Looper.getMainLooper()).idle();
+            assertNotNull(getField(overlay, "window"));
+            assertTrue(main.stagePicture.performClick());
+            assertNull(getField(overlay, "window"));
+            phoneAudioControl(4);
+            shadowOf(Looper.getMainLooper()).idle();
+            main.showSettings();
+            assertNull(getField(overlay, "window"));
+            phoneAudioControl(5);
+            shadowOf(Looper.getMainLooper()).idle();
+            main.showMain();
+            activity.pause().resume();
+            assertNull(getField(overlay, "window"));
+            assertTrue(writes.isEmpty());
+        } finally {
+            activity.pause().stop().destroy();
+        }
+    }
+
+    private IncomingCallOverlay startSteeringCall() {
+        shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(android.Manifest.permission.SYSTEM_ALERT_WINDOW);
+        setField(service, "session", session);
+        service.phonePlugged = true;
+        setField(session, "phonePlugged", true);
+        setField(session, "phoneType", 3);
+        phoneAudioControl(14);
+        shadowOf(Looper.getMainLooper()).idle();
+        IncomingCallOverlay overlay = getField(service, "incomingCallOverlay");
+        assertNotNull(getField(overlay, "window"));
+        return overlay;
+    }
+
+    @Test public void steeringHangupDismissesOnlyAfterUsbWriteWithoutWaitingForEnd() throws Exception {
+        IncomingCallOverlay overlay = startSteeringCall();
+        IncomingCallBanner banner = getField(overlay, "window");
+        synchronized (session) {
+            assertTrue(service.sendSteeringCommand(10001, "vendor"));
+            shadowOf(Looper.getMainLooper()).idle();
+            assertSame(banner, getField(overlay, "window"));
+            assertTrue(writes.isEmpty());
+        }
+        awaitCommands();
+        assertWrite(8, new byte[]{45, 1, 0, 0});
+        assertNull(getField(overlay, "window"));
+        assertTrue(session.hasActiveCall());
+        overlay.setProjectionVisible(true);
+        overlay.setProjectionVisible(false);
+        assertNull(getField(overlay, "window"));
+        phoneAudioControl(5);
+        phoneAudioControl(14);
+        shadowOf(Looper.getMainLooper()).idle();
+        assertNotNull(getField(overlay, "window"));
+    }
+
+    @Test public void steeringHangupInProjectionPreventsBannerOnExit() throws Exception {
+        IncomingCallOverlay overlay = startSteeringCall();
+        overlay.setProjectionVisible(true);
+        pressVendorKey("PRE");
+        assertWrite(8, new byte[]{45, 1, 0, 0});
+        overlay.setProjectionVisible(false);
+        assertNull(getField(overlay, "window"));
+    }
+
+    @Test public void steeringAnswerStillWaitsForBoxAndActiveCallCanHangUp() throws Exception {
+        IncomingCallOverlay overlay = startSteeringCall();
+        pressVendorKey("NEXT");
+        assertWrite(8, new byte[]{44, 1, 0, 0});
+        assertNotNull(getField(overlay, "window"));
+        phoneAudioControl(4);
+        shadowOf(Looper.getMainLooper()).idle();
+        assertNull(getField(overlay, "window"));
+        pressVendorKey("PRE");
+        assertWrite(8, new byte[]{45, 1, 0, 0});
+        assertNull(getField(overlay, "window"));
+        assertTrue(session.hasActiveCall());
+        phoneAudioControl(5);
+        assertFalse(session.hasActiveCall());
+    }
+
+    @Test public void failedSteeringHangupLeavesBannerActionable() throws Exception {
+        IncomingCallOverlay overlay = startSteeringCall();
+        IncomingCallBanner banner = getField(overlay, "window");
+        beforePayload = () -> { throw new IOException("USB write failed"); };
+        assertTrue(service.sendSteeringCommand(10001, "vendor"));
+        awaitCommands();
+        assertEquals(1, writes.size());
+        assertEquals(ProtocolFrame.HEADER_SIZE, writes.remove().length);
+        assertSame(banner, getField(overlay, "window"));
+        beforePayload = null;
+        banner.answer.performClick();
+        assertWrite(8, new byte[]{44, 1, 0, 0});
+    }
+
+    @Test public void delayedSteeringHangupCannotRejectOrHideNewRing() throws Exception {
+        IncomingCallOverlay overlay = startSteeringCall();
+        synchronized (session) {
+            assertTrue(service.sendSteeringCommand(10001, "vendor"));
+            phoneAudioControl(5);
+            phoneAudioControl(14);
+        }
+        awaitCommands();
+        assertTrue(writes.isEmpty());
+        IncomingCallBanner second = getField(overlay, "window");
+        assertNotNull(second);
+
+        beforePayload = () -> {
+            phoneAudioControl(5);
+            phoneAudioControl(14);
+        };
+        assertTrue(service.sendSteeringCommand(10001, "vendor"));
+        awaitCommands();
+        assertWrite(8, new byte[]{45, 1, 0, 0});
+        assertNotNull(getField(overlay, "window"));
+        assertNotSame(second, getField(overlay, "window"));
     }
 
     @Test public void simulatedCallButtonsNeverSendCommands() {
@@ -588,14 +788,19 @@ public class PhoneAndKeyTest {
         main.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_F8));
     }
 
-    private void pressSrc() throws Exception {
+    private void pressVendorKey(String code) throws Exception {
         for (String phase : new String[]{"DOWN", "DOWN", "UP"}) {
             service.sendBroadcast(new Intent(ConnectionService.VENDOR_KEY_ACTION)
-                    .putExtra("Key_code", "SRC").putExtra("Key_state", phase));
+                    .putExtra("Key_code", code).putExtra("Key_state", phase));
             shadowOf(Looper.getMainLooper()).idle();
         }
+        awaitCommands();
+    }
+
+    private void awaitCommands() throws Exception {
         ExecutorService sender = getField(session, "controlExecutor");
         sender.submit(() -> {}).get(2, TimeUnit.SECONDS);
+        shadowOf(Looper.getMainLooper()).idle();
     }
 
     private byte[] readBoxFile(String path) throws Exception {

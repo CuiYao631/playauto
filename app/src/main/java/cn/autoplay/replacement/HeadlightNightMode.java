@@ -1,6 +1,7 @@
 package cn.autoplay.replacement;
 
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.os.Handler;
 import android.os.SystemClock;
 import android.provider.Settings;
@@ -31,6 +32,15 @@ import java.util.concurrent.Executor;
  * </ul>
  */
 final class HeadlightNightMode {
+    static final String PREF_MODE = "night_mode";
+    static final int FOLLOW_PHONE = 2;
+    static final int FOLLOW_HEADLIGHTS = 3;
+
+    static boolean isEnabled(SharedPreferences prefs) {
+        // 仅未设置时使用版本默认值。旧版手动昼夜值 0/1 仍按跟随手机处理。
+        return prefs.getInt(PREF_MODE, EditionPreferences.DEFAULT_NIGHT_MODE) == FOLLOW_HEADLIGHTS;
+    }
+
     interface Diagnostics {
         void record(String message);
     }

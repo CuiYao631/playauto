@@ -30,6 +30,10 @@ final class VideoFrameQueue {
     }
 
     synchronized Entry poll() { return frames.pollFirst(); }
+    // 切换画面后，旧解码循环不能取走新队列的首个关键帧。
+    synchronized Entry poll(long expectedGeneration) {
+        return generation == expectedGeneration ? frames.pollFirst() : null;
+    }
     synchronized long generation() { return generation; }
 
     synchronized boolean setCapacity(int capacity) {

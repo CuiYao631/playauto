@@ -146,7 +146,8 @@ public class HeadlightNightModeTest {
     @Test public void environmentRowUpdatesWithoutReopeningSettings() {
         Application app = RuntimeEnvironment.getApplication();
         var prefs = app.getSharedPreferences("MainActivity", 0);
-        prefs.edit().putInt("night_mode", 3).commit();
+        boolean s111 = "s111".equals(BuildConfig.FLAVOR);
+        prefs.edit().remove("night_mode").commit();
         mcu.reading = LIGHT_CLOSE;
         var service = Robolectric.buildService(ConnectionService.class).create();
         Shadows.shadowOf(app).setComponentNameAndServiceForBindService(
@@ -154,11 +155,19 @@ public class HeadlightNightModeTest {
         var controller = Robolectric.buildActivity(MainActivity.class).setup();
         try {
             MainActivity activity = controller.get();
-            if ("s111".equals(BuildConfig.FLAVOR)) {
+            advance(1);
+            assertEquals(s111, service.get().mcuReadingValid());
+            assertEquals(s111 ? 0 : -1, (int) ReflectionHelpers.callInstanceMethod(
+                    service.get(), "currentNightSetting"));
+            assertEquals(s111, activity.checkMcu().ok);
+            assertEquals(s111, service.get().usbDiagnostics().contains("大灯联动：MCU LIGHT_CLOSE"));
+            if (s111) {
                 activity.showSettings();
                 View tab = ReflectionHelpers.getField(activity.screens, "environmentTab");
                 tab.performClick();
             } else {
+                prefs.edit().putInt("night_mode", 3).commit();
+                service.get().refreshSettings();
                 ReflectionHelpers.callInstanceMethod(activity, "showEnvironmentCheck");
             }
             advance(1);
@@ -171,6 +180,7 @@ public class HeadlightNightModeTest {
             mcu.reading = LIGHT_OPEN;
             advance(2);
             assertTrue(detail.getText().toString(), detail.getText().toString().contains("LIGHT_OPEN"));
+            assertEquals(1, (int) ReflectionHelpers.callInstanceMethod(service.get(), "currentNightSetting"));
         } finally {
             controller.pause().stop().destroy();
             service.destroy();

@@ -62,9 +62,9 @@ final class SettingsScreens extends SharedSettings {
                     VideoOptions.DEFAULT_FPS,
                     host::onVideoSettingsChanged);
         }
-        // 只保留「跟随手机」与「大灯联动」，偏好值沿用 2 / 3。
-        segmentedValueRow("夜间模式", new String[]{"跟随手机", "大灯联动"}, "night_mode",
-                new int[]{2, 3}, 0, host::onNightModeChanged);
+        segmentedValueRow("夜间模式", new String[]{"跟随手机", "大灯联动"}, HeadlightNightMode.PREF_MODE,
+                new int[]{HeadlightNightMode.FOLLOW_PHONE, HeadlightNightMode.FOLLOW_HEADLIGHTS},
+                EditionPreferences.DEFAULT_NIGHT_MODE, host::onNightModeChanged);
         if (prefs().getInt("decoder_mode", VideoOptions.HARDWARE) == VideoOptions.SOFTWARE) {
             infoRow("显示大小（投屏 DPI）", "160（软解，与原版一致）");
         } else {
@@ -616,12 +616,11 @@ final class SettingsScreens extends SharedSettings {
     }
 
     private void segmentedValueRow(String title, String[] options, String key, int[] values,
-            int defaultIndex, Runnable onChange) {
+            int defaultValue, Runnable onChange) {
         if (options.length != values.length) {
             throw new IllegalArgumentException("options and values must match: " + title);
         }
-        int selected = selectedValueIndex(values, prefs().getInt(key, values[defaultIndex]),
-                defaultIndex);
+        int selected = selectedValueIndex(values, prefs().getInt(key, defaultValue), 0);
         addSegmentedRow(title, options, selected,
                 index -> prefs().edit().putInt(key, values[index]).apply(), onChange);
     }

@@ -85,7 +85,7 @@ public final class ConnectionServiceInstrumentation extends Instrumentation {
             testNativeUsbTransport((MainActivity) activity);
             testRootUsbAuthorization((MainActivity) activity);
             testSystemAppConversion();
-            testPhoneNightMode();
+            testNightModeDefaults();
             require(!isServiceRunning(true), "No box must not start foreground protection automatically");
             testRotationLayout(activity);
             testOpenH264Decoder();
@@ -350,7 +350,7 @@ public final class ConnectionServiceInstrumentation extends Instrumentation {
         }
     }
 
-    private void testPhoneNightMode() throws Exception {
+    private void testNightModeDefaults() throws Exception {
         SharedPreferences prefs = getTargetContext().getSharedPreferences("MainActivity", Context.MODE_PRIVATE);
         java.util.Map<String, ?> previous = prefs.getAll();
         String[] keys = {"night_mode", "night_schedule", "night_start", "night_end"};
@@ -359,12 +359,18 @@ public final class ConnectionServiceInstrumentation extends Instrumentation {
         try {
             prefs.edit().remove("night_mode").putBoolean("night_schedule", true)
                     .putString("night_start", "invalid").putString("night_end", "invalid").commit();
+            Context context = getTargetContext();
+            android.content.pm.ApplicationInfo app = context.getPackageManager().getApplicationInfo(
+                    context.getPackageName(), android.content.pm.PackageManager.GET_META_DATA);
+            boolean s111 = UpdateChecker.Variant.fromPackage(app) == UpdateChecker.Variant.S111;
+            require(HeadlightNightMode.isEnabled(prefs) == s111,
+                    "Only S111 should follow headlights by default");
             require((Integer) setting.invoke(observed) == -1,
-                    "Default must follow phone even with a stale enabled schedule");
+                    "Without vehicle data, a stale schedule must not force day or night");
             for (int mode : new int[]{0, 1, 2}) {
                 prefs.edit().putInt("night_mode", mode).commit();
-                require((Integer) setting.invoke(observed) == (mode == 0 ? 1 : mode == 1 ? 0 : -1),
-                        "Manual night/day and phone control must ignore vehicle time");
+                require(!HeadlightNightMode.isEnabled(prefs) && (Integer) setting.invoke(observed) == -1,
+                        "Legacy modes and phone control must ignore vehicle time");
             }
         } finally {
             SharedPreferences.Editor editor = prefs.edit();
@@ -537,8 +543,10 @@ public final class ConnectionServiceInstrumentation extends Instrumentation {
         }
         }
         java.util.concurrent.atomic.AtomicReference<String> error = new java.util.concurrent.atomic.AtomicReference<>();
+        CountDownLatch firstOutput = new CountDownLatch(1);
         H264SurfaceRenderer renderer = new H264SurfaceRenderer(activity, new H264SurfaceRenderer.Listener() {
             public void onDecoderError(String message) { error.set(message); }
+            public void onFirstFrameRendered() { firstOutput.countDown(); }
         });
         try {
             runOnMainSync(() -> {
@@ -558,6 +566,7 @@ public final class ConnectionServiceInstrumentation extends Instrumentation {
                 SystemClock.sleep(20);
             }
             require(surface.getHolder().getSurface().isValid(), "Video test needs a live SurfaceView");
+            require(firstOutput.getCount() == 1, "Creating the Surface alone cannot report a frame");
             // Exceed the queue's capacity deliberately, then verify actual decoded pixels.
             Field queueField = H264SurfaceRenderer.class.getDeclaredField("frameQueue");
             queueField.setAccessible(true);
@@ -601,6 +610,7 @@ public final class ConnectionServiceInstrumentation extends Instrumentation {
             require(error.get() == null && rendered,
                     "SurfaceView must render neutral pixels after compressed queue overflow: " + error.get()
                             + " copy=" + lastCopyResult + " pixel=" + Integer.toHexString(lastColor));
+            require(firstOutput.await(1, TimeUnit.SECONDS), "Decoded pixels must trigger first output");
         } finally {
             renderer.close();
             runOnMainSync(activity::showMain);

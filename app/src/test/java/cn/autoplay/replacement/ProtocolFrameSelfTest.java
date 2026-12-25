@@ -1254,6 +1254,8 @@ public final class ProtocolFrameSelfTest {
                 "overflow must be explicitly reported");
         check(queue.generation() != pending.generation,
                 "overflow invalidates even an input frame held outside the queue");
+        check(queue.poll(pending.generation) == null,
+                "an old decoder must not consume the first frame of a new generation");
         VideoFrameQueue.Entry recovered = queue.poll();
         check(recovered.frame == d && recovered.generation == queue.generation()
                         && queue.poll() == null,

@@ -4,6 +4,8 @@ import android.content.SharedPreferences;
 
 /** Options exposed by this edition, including when upgrading over the other UI. */
 final class EditionPreferences {
+    static final int DEFAULT_NIGHT_MODE = HeadlightNightMode.FOLLOW_HEADLIGHTS;
+
     private EditionPreferences() { }
 
     static String carLogo(SharedPreferences prefs) {

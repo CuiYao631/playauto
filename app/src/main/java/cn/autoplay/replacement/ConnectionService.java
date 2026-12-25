@@ -54,6 +54,7 @@ public final class ConnectionService extends Service {
     private static final int NOTIFICATION_ID = 1002;
 
     interface Client {
+        default boolean isShowingProjection() { return false; }
         default void recordVendorKey(String key, String phase, boolean ordered, boolean noAbort) {}
         default boolean handleVendorKey(String key, String phase, boolean press, long now) { return false; }
         default void onHostUiRequested() { }
@@ -358,13 +359,13 @@ public final class ConnectionService extends Service {
 
     void setClientVisible(boolean visible) {
         clientVisible = visible;
+        refreshIncomingCallVisibility();
         if (session != null) session.setPhoneDiscoveryVisible(visible);
         if (visible) {
             updateBackgroundPolicy();
             refreshNavigationOverlay();
             refreshGpsSharing();
             connectAttached();
-            if (session != null) session.requestKeyFrame();
             if (microphoneDecodeType > 0) startMicrophone(microphoneDecodeType);
         }
     }
@@ -651,7 +652,7 @@ public final class ConnectionService extends Service {
         text.append("\n旧系统授权：").append(legacyUsbPermissionDiagnostic);
         text.append("\n").append(rootUsbPermissionDiagnostic);
         text.append("\nUSB 协议加密：AES/CFB/NoPadding");
-        if (prefs().getInt("night_mode", 2) == 3) {
+        if (HeadlightNightMode.isEnabled(prefs())) {
             text.append("\n大灯联动：").append(mcuReadingValid()
                     ? "MCU " + mcuRawStatus() : "MCU 暂不可用，" + mcuError());
         }
@@ -784,14 +785,25 @@ public final class ConnectionService extends Service {
 
     private void startProtocol() {
         Log.i(TAG, "初始化协议会话及盒子配置");
-        int epoch = ++generation;
+        generation++;
         // 调试日志：分隔不同会话，并开始每秒汇总高频帧计数
         handler.removeCallbacks(boxFrameFlush);
         appendBoxCommandLine(boxLogTime.format(new java.util.Date()) + "  —— 新会话 ——");
         handler.postDelayed(boxFrameFlush, 1000);
-        AudioPlayback sessionPlayback = playback;
         session = new BoxProtocolSession(connection, width, height,
-                VideoPreferences.frameRate(prefs()), new BoxProtocolSession.Listener() {
+                VideoPreferences.frameRate(prefs()), createProtocolListener());
+        session.setPhoneDiscoveryVisible(clientVisible);
+        refreshSettings();
+        session.start();
+        Log.i(TAG, "协议线程已启动，准备汽车图标");
+        syncCarLogo();
+        notifyClient();
+    }
+
+    private BoxProtocolSession.Listener createProtocolListener() {
+        int epoch = generation;
+        AudioPlayback sessionPlayback = playback;
+        return new BoxProtocolSession.Listener() {
             @Override public void onBoxName(boolean bluetooth, String name) {
                 dispatch(epoch, () -> {
                     if (bluetooth) boxBluetoothName = name;
@@ -999,13 +1011,7 @@ public final class ConnectionService extends Service {
             @Override public void onDiagnostic(String message) {
                 dispatch(epoch, () -> recordDiagnostic(message));
             }
-        });
-        session.setPhoneDiscoveryVisible(clientVisible);
-        refreshSettings();
-        session.start();
-        Log.i(TAG, "协议线程已启动，准备汽车图标");
-        syncCarLogo();
-        notifyClient();
+        };
     }
 
     /**
@@ -1081,6 +1087,10 @@ public final class ConnectionService extends Service {
         return current.requestManualDisconnect();
     }
 
+    void refreshIncomingCallVisibility() {
+        incomingCallOverlay.setProjectionVisible(clientVisible && client != null && client.isShowingProjection());
+    }
+
     void previewIncomingCall() {
         if (session != null && session.hasActiveCall()) {
             android.widget.Toast.makeText(this, "请在通话结束后测试", android.widget.Toast.LENGTH_SHORT).show();
@@ -1146,8 +1156,7 @@ public final class ConnectionService extends Service {
         refreshGpsSharing();
         setAlbumCoverEnabled(prefs.getBoolean(S111AlbumCover.PREF_ENABLED, true));
         fullCluster.setEnabled(prefs.getBoolean(FullClusterNavigation.PREF_ENABLED, false));
-        boolean headlightLinked = prefs.getInt("night_mode", 2) == 3;
-        if (headlightLinked) headlightNightMode.start(vehicleWorker);
+        if (HeadlightNightMode.isEnabled(prefs)) headlightNightMode.start(vehicleWorker);
         else headlightNightMode.stop();
         applyAudioGains(prefs);
         updateMediaSession();
@@ -1217,10 +1226,7 @@ public final class ConnectionService extends Service {
     }
 
     private int currentNightSetting() {
-        int mode = prefs().getInt("night_mode", 2);
-        if (mode == 3) return headlightNightMode.currentSetting();
-        // 设置页只保留「跟随手机」与「大灯联动」；历史值 0/1（开/关）统一按跟随手机处理。
-        return -1;
+        return HeadlightNightMode.isEnabled(prefs()) ? headlightNightMode.currentSetting() : -1;
     }
 
     private void onHeadlightEvent(String message) {
@@ -1229,7 +1235,7 @@ public final class ConnectionService extends Service {
     }
 
     private void onHeadlightChanged() {
-        if (destroyed || prefs().getInt("night_mode", 2) != 3) return;
+        if (destroyed || !HeadlightNightMode.isEnabled(prefs())) return;
         BoxProtocolSession current = session;
         if (current != null) current.setNightMode(headlightNightMode.currentSetting());
     }

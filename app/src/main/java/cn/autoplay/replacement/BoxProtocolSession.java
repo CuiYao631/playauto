@@ -546,7 +546,13 @@ public final class BoxProtocolSession implements AutoCloseable {
     }
 
     boolean sendMediaCommand(int command) {
-        int[] commands = steeringCommands(command, callState);
+        int state;
+        IncomingCall target;
+        synchronized (callLock) {
+            state = callState;
+            target = incomingCall;
+        }
+        int[] commands = steeringCommands(command, state);
         if (!protocolReady || !phonePlugged || closed) {
             android.util.Log.w("AutoPlayKeys", "command_rejected button="
                     + SettingsScreens.steeringActionName(command) + " phoneConnected=" + phonePlugged
@@ -554,12 +560,31 @@ public final class BoxProtocolSession implements AutoCloseable {
             return false;
         }
         android.util.Log.i("AutoPlayKeys", "command_queued button="
-                + SettingsScreens.steeringActionName(command) + " callState=" + callState
+                + SettingsScreens.steeringActionName(command) + " callState=" + state
                 + " wireCommands=" + java.util.Arrays.toString(commands));
-        Log.i("AutoPlayKeys", "方控动作=" + command + "，电话状态=" + callState
+        Log.i("AutoPlayKeys", "方控动作=" + command + "，电话状态=" + state
                 + "，排队命令=" + java.util.Arrays.toString(commands));
-        for (int value : commands) sendCarPlayCommand(value);
+        for (int value : commands) {
+            if (value == 301) sendSteeringHangup(target);
+            else sendCarPlayCommand(value);
+        }
         return true;
+    }
+
+    private void sendSteeringHangup(IncomingCall target) {
+        runOnControlExecutor(() -> {
+            synchronized (this) {
+                // 等到 USB 写锁可用后再检查，避免排队期间已换成下一通来电。
+                if (closed || !protocolReady || !phonePlugged || !hasActiveCall() || target != incomingCall) return;
+                writeCarPlayCommand(301);
+            }
+            // USB 写入成功只收起本次来电弹窗，通话状态仍以盒子的回报为准。
+            synchronized (callLock) {
+                if (target == null || target != incomingCall) return;
+                target.steeringHangupWritten = true;
+                if (listener != null) listener.onIncomingCallChanged(target);
+            }
+        });
     }
 
     // Local action IDs never go on the wire. Audio controls 14/4/5 report incoming/active/ended calls.
@@ -573,15 +598,18 @@ public final class BoxProtocolSession implements AutoCloseable {
         throw new IllegalArgumentException("Invalid media command: " + action);
     }
 
+    // 按顺序派发盒子的状态变化和方控写入结果，避免持有此锁进行 USB 读写。
+    private final Object callLock = new Object();
     private volatile int callState;
     private volatile IncomingCall incomingCall;
 
     // Bind actions to one ring. A late tap must never operate on the next call or skip a track.
     final class IncomingCall {
         private volatile boolean muted;
+        private volatile boolean steeringHangupWritten;
 
         boolean ringing() {
-            return this == incomingCall && callState == 2 && phonePlugged && !closed;
+            return this == incomingCall && callState == 2 && !steeringHangupWritten && phonePlugged && !closed;
         }
 
         boolean respond(boolean answer) {
@@ -597,11 +625,13 @@ public final class BoxProtocolSession implements AutoCloseable {
     }
 
     private void setCallState(int state) {
-        if (callState == state && state != 0) return;
-        callState = state;
-        if (state == 0) incomingCall = null;
-        if (state == 2 && phoneType == 3 && phonePlugged) incomingCall = new IncomingCall();
-        if (listener != null) listener.onIncomingCallChanged(incomingCall);
+        synchronized (callLock) {
+            if (callState == state && state != 0) return;
+            callState = state;
+            if (state == 0) incomingCall = null;
+            if (state == 2 && phoneType == 3 && phonePlugged) incomingCall = new IncomingCall();
+            if (listener != null) listener.onIncomingCallChanged(incomingCall);
+        }
     }
 
     boolean hasActiveCall() {

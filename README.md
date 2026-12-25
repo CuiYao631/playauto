@@ -1,149 +1,76 @@
-# PlayAuto
+<p align="center">
+  <img src="app/src/main/res/mipmap-xxxhdpi/playauto_launcher.png" width="76" height="76" alt="">
+</p>
 
-AutoPlay 车载盒子 Android 应用，提供 CarPlay 投屏、音频播放和触控操作。
+<h1 align="center">PlayAuto</h1>
 
-- 最低系统：Android 4.4（API 19）
-- 目标版本：Android 15（API 35）
-- 包名：`cn.autoplay.replacement`
+<p align="center">
+  <strong>在安卓车机上使用无线 CarPlay</strong><br>
+  用车机大屏看导航、听音乐、接打电话，用方向盘按键切歌或唤醒 Siri。
+</p>
 
-## 主要功能
+<p align="center">
+  <a href="https://github.com/CuiYao631/playauto/releases">版本记录</a> ·
+  <a href="#首次连接">首次连接</a> ·
+  <a href="#常见问题">常见问题</a>
+</p>
 
-- **USB 连接**：自动发现、权限申请和协议心跳。
-- **视频解码**：MediaCodec 硬解（默认）/ OpenH264 软解，默认 30fps、自适应 DPI。
-- **导航数据悬浮窗** 在「仪表投射 → 仪表导航调试」单独开启，可拖动，显示转向、路口距离、路名、剩余里程和时间。需要悬浮窗权限。
-- **音频与控制**：PCM 播放、麦克风上行、媒体按键、方控学习（固定长安 CS35Plus 协议）。
-- **后台连接**：前台服务维持连接和音频。
-- **界面**：标准版支持主题与自定义主页图片，S111 版采用原车侧栏和控件。两版都支持大灯联动。
-- **盒子固件升级** 收到盒子上报的升级状态后，应用自动显示进度。S111 版在原车设置的「盒子配置」内显示升级进度，标准版沿用独立进度页。软件更新页保持独立。
-- **调试日志窗口**：悬浮窗实时显示盒子上报的命令（视频/音频/副屏帧按秒汇总），
-  设置 → 更多设置 → 调试。
-- **高级功能**：连续点击版本号六次解锁，含 Root 语音禁用等。
+## 选择版本
 
-## 使用
+车机需运行 **Android 4.4 或更高版本**，并搭配 **CPC200-CCPA** 或 **CPC200-CCPW** 盒子。
 
-1. 安装应用，连接 USB 盒子（VID `0x1314`，PID `0x1520` / `0x1521`）。
-2. 授予 USB 权限，按需授予麦克风权限。
-3. 通过盒子连接手机，等待进入 CarPlay。
-4. 在标准版的「关于盒子」或 S111 版的「盒子配置」中查看 **盒子版本**。升级期间请勿拔出盒子或断电。升级成功后默认发送重启指令（`CMD 206`），盒子重新连接后自动退出升级页。
+| 标准版 | S111 原车风格版 |
+| :---: | :---: |
+| ![标准版主页，深色背景与蓝白 CarPlay 图标](docs/screenshots/home.png) | ![S111 版主页，原车壁纸与银色 CarPlay 图标](docs/screenshots/s111-home.png) |
+| 可换主题、主页图片和车标 | 原车壁纸与侧栏，固定长安车标 |
+| [设置预览](docs/screenshots/settings.png) · [方控学习](docs/screenshots/steering.png) | [设置预览](docs/screenshots/s111-settings.png) · [方控学习](docs/screenshots/s111-steering.png) |
+| **[下载标准版 APK](https://github.com/CuiYao631/playauto/releases/latest/download/AppleCarplay-Release.apk)** | **[下载 S111 版 APK](https://github.com/CuiYao631/playauto/releases/latest/download/AppleCarplay-S111.apk)** |
 
-错误日志：**设置 → 更多设置 → 错误日志**。
+两版可互相覆盖安装，同一台车机只能保留一个版本。进入「设置 → 关于软件 → 检查更新」，即可获取对应版本的更新。
 
-### 导航日志上传
+## 首次连接
 
-在 **设置 → 更多设置 → 导出导航日志** 中选择 **保存到文件** 或 **上传日志**。
-点 **上传日志** 即打包并上传已保存的 TXT。通用版和 S111 版都使用
-`app/src/main/res/raw/navigation_upload_endpoint.txt` 中的凭证接口地址。
-目前预置 `http://82.157.174.100:8088/navigation-log/token`，只有这一接口使用 HTTP。
-应用校验返回的对象地址和凭证与 `ebike-qiniu` 华南空间匹配后，通过 HTTPS 上传文件。
-**设置 → 更多设置 → 导出诊断日志** 同样支持上传。新服务端将诊断日志放到
-`diagnostic-logs/`，旧服务端继续使用 `navigation-logs/`，文件正文仍是完整的诊断报告。
+1. **安装应用。** 在车机上安装所选版本，打开桌面上的「Apple CarPlay」。
+2. **连接盒子。** 将盒子插入车机的 USB 数据接口，按提示授权。要接打电话或使用 Siri，请允许应用访问麦克风。
+3. **配对 iPhone。** 打开蓝牙和 Wi-Fi，在 iPhone 的蓝牙列表中选择盒子，按提示允许使用 CarPlay。
 
-应用请求 `GET <凭证接口>?filename=playauto-nav-YYYYMMDD-HHMMSS.txt`。
-上传诊断日志时附加 `kind=diagnostic`。
-接口返回 JSON，包含短期上传凭证 `token`、唯一对象名 `key` 和存储区域的
-七牛 HTTPS 入口 `uploadUrl`（`*.qiniup.com`）。例如：
+下次上车，盒子会尝试自动回连。已连接时，点一下应用主页的 **CarPlay 图标** 就能回到投屏画面。
 
-```json
-{
-  "token": "<短期上传凭证>",
-  "key": "navigation-logs/<服务端生成的唯一名称>.txt",
-  "uploadUrl": "https://up-z2.qiniup.com"
-}
-```
+## 常用设置
 
-服务器使用七牛密钥签发仅允许写入该对象的短期凭证。应用使用同一个
-`key` 将 UTF-8 TXT 直传七牛，凭证接口只接收建议文件名。
-
-仓库内的华南签发服务用 Python 3.9+ 运行：
-
-```sh
-python3 tools/qiniu-navigation-token.py
-```
-
-通过服务端环境注入 `QINIU_AK`、`QINIU_SK`、`QINIU_SCOPE`（空间名）、
-`QINIU_ZONE=Huanan` 和 `PLAYAUTO_NAV_UPLOAD_BEARER`（例如用
-`openssl rand -hex 32` 生成）。服务监听 `127.0.0.1:8765`，
-支持用 `PLAYAUTO_NAV_UPLOAD_PORT` 修改端口。HTTPS 网关对外提供凭证接口，
-在网关设置身份识别或限流，并在转发到服务的 `/navigation-log/token` 时加入
-`Authorization: Bearer <PLAYAUTO_NAV_UPLOAD_BEARER>`。七牛账号密钥和网关转发令牌
-均由服务端保管。
-
-## 相关文档
-
-- [长安 CS35 Plus 方控协议与 USB 发包示例](docs/CS35Plus方控协议.md)
-- `docs/box-protocol.md`：盒子 USB 协议完整命令表与帧格式
-- `postman/`：固件接口的 Postman 集合与测试说明
-
-## 两个版本如何维护
-
-在 `main` 上维护两个构建变体。新功能和修复先放入 `app/src/main`，两套界面分别接入。原车界面在 `app/src/s111` 维护，合并前的实现可查阅提交 `c1d889d`。
-
-| 位置 | 维护内容 |
+| 功能 | 设置路径 |
 | --- | --- |
-| `app/src/main` | `CarPlayActivity` 管理生命周期、投屏和手机回连，`SharedSettings` 处理方控学习、音频设置和仪表测试。桌面图标、连接服务、USB 协议、音频收发和更新逻辑也在此目录 |
-| `app/src/standard` | 标准版主页、主题、个性化、设置页与资源 |
-| `app/src/s111` | 原车主页、侧栏、开关、滑块和壁纸 |
-| `app/src/testDebug` | 两版共用的 Android 4.4（API 19）回归测试 |
+| 方控 | 标准版选「个性化 → 方控学习」，S111 版直接点左侧「方控学习」 |
+| 导航 | 仪表投射 → 仪表导航调试 → 导航数据悬浮窗 |
+| 夜间 | 显示 → 夜间模式 → 大灯联动 |
+| 定位 | 仪表投射 → 车机 GPS 定位共享 |
+| 封面 | 仪表投射 → 歌曲封面显示，配合 S111 科技桌面使用 |
 
-两版都固定使用长安 CS35Plus，保留已学习的长安按键。标准版从「设置 → 个性化 → 方控学习」进入，S111 版从左侧菜单进入。两版都可在盒子设置中选择「指定回连手机」，向当前已配对的手机发起一次回连。自动回连仍由盒子选择手机。
+两版均适配长安 CS35 Plus 的方向盘按键。仪表导航和大灯联动依赖原车组件，可在「设置 → 环境检测」中查看组件状态。
 
-每个变体的 `EditionPreferences` 集中处理两项差异。标准版保留 OEM 车标和升级后重启选项。S111 版的 CarPlay OEM 按钮固定显示长安车标和“长安”文字，覆盖安装时保留标准版的车标偏好。S111 版在固件升级成功后自动重启盒子。
+## 常见问题
 
-## 构建
+<details>
+<summary><strong>配对了多台手机，怎么连接指定的 iPhone？</strong></summary>
 
-需要 Java 17、Android SDK 35、Android Gradle Plugin 8.9.2。
+在标准版的「设置 → 关于盒子」或 S111 版的「设置 → 盒子配置」中，点「指定回连手机」并选择已配对的 iPhone。这个选择只对本次连接生效。
 
-```sh
-./build-apk.sh
-gradle :app:assembleStandardDebug :app:assembleS111Debug
-gradle :app:testStandardDebugUnitTest :app:testS111DebugUnitTest
-```
+</details>
 
-发布用 `./build-apk.sh`。脚本分别编译两版代码并运行协议自测，生成
-`build/manual/AppleCarplay-Release.apk` 和 `build/s111/AppleCarplay-S111.apk`。
-两份 APK 使用相同包名、版本和签名，互相覆盖安装。同一设备上只能保留一个版本。
-Gradle 调试包位于 `app/build/outputs/apk/{standard,s111}/debug/`。
-也可用 `./build-playauto-s111.sh /path/to/AppleCarplay-S111.apk` 构建并将 S111 版复制到指定路径。
+<details>
+<summary><strong>打开应用后一直没有连接，先检查什么？</strong></summary>
 
-`build-apk.sh` 会为每次构建生成：
+先进入「设置 → 环境检测」，检查车机能否识别盒子。如果盒子已就绪，确认 iPhone 的蓝牙和 Wi-Fi 都已打开，再点主页的 CarPlay 图标尝试回连。盒子正在升级时，请保持供电和 USB 连接。
 
-- `versionName`：`YYYY.MM.DD.HHMM`（东八区时间）
-- `versionCode`：`YYMMDDHH`（8 位，单调递增且不溢出 int）
+</details>
 
-## 发布更新
+<details>
+<summary><strong>连接异常或仪表导航不准，怎么反馈？</strong></summary>
 
-在线更新优先检查 GitHub Release，并按已安装的版本选择对应的附件。Release 接口不可用时读取仓库根目录的 `update.json`，其中 `url` 用于标准版，`urlS111` 用于 S111 版：
+进入「设置 → 更多设置」。连接问题选「导出诊断日志」，转向或距离显示异常选「导出导航日志」。可以保存到文件，也可以选择上传。反馈时请注明盒子型号和问题发生的时间。日志可能包含路线或设备信息，分享前请先检查。
 
-```json
-{
-  "version": "2026.11.13.1700",
-  "versionCode": 2,
-  "url": "https://github.com/<owner>/<repo>/releases/download/v2026.11.13.1700/AppleCarplay-Release.apk",
-  "urlS111": "https://github.com/<owner>/<repo>/releases/download/v2026.11.13.1700/AppleCarplay-S111.apk",
-  "notes": "更新说明"
-}
-```
+</details>
 
-旧 S111 版需要先手动覆盖安装带版本标识的新 S111 APK，之后可在线更新对应版本。
+---
 
-发布时必须让 `version` **大于** 已安装版本的 `versionName`。客户端判断规则：
-
-- 两侧 `version` 都符合 `YYYY.MM.DD.HHMM` → 以版本号字符串为准（推荐，构建脚本自动生成）
-- 任一格式不符 → 退回比较 `versionCode`
-
-> 历史问题：`versionCode` 曾硬编码为 1，而 `update.json` 写 2，导致新构建的版本被提示「升级」到更旧的版本。现已改为以 `versionName` 为主、`versionCode` 仅兜底；`build-apk.sh` 也会动态生成 `versionCode`。
-
-## 签名
-
-所有构建**必须**使用同一份密钥，否则 Android 会拒绝覆盖安装（应用内更新提示
-「签名不一致」/ `INSTALL_FAILED_UPDATE_INCOMPATIBLE`）。
-
-- 固定密钥：`keys/playauto.keystore`（别名 `androiddebugkey`，口令 `android`），
-  已随仓库提交，CI 与本地共用
-- 可用环境变量覆盖：`PLAYAUTO_KEYSTORE` / `PLAYAUTO_KEY_ALIAS` /
-  `PLAYAUTO_KS_PASS` / `PLAYAUTO_KEY_PASS`
-- 密钥丢失或更换后，已安装的应用必须先卸载才能重装；请自行备份该文件
-
-> 历史问题：脚本原先在 `build/debug.keystore` 不存在时自动生成密钥，而 `build/`
-> 与 `*.keystore` 都被 gitignore，导致 **CI 每次构建都生成新密钥**，每个 release
-> 的证书都不同（曾实测到 3 个不同指纹），在线更新必然失败。
+[开发与发布](docs/开发与发布.md) · [盒子通信协议](docs/box-protocol.md) · [方控协议](docs/CS35Plus方控协议.md) · [仪表导航](docs/仪表导航控制说明.md) · [副屏导航与歌词](docs/dashboard-nav-lyrics.md)

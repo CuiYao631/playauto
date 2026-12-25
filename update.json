@@ -1,7 +1,7 @@
 {
-  "version": "2026.12.25.0915",
-  "versionCode": 26122509,
-  "url": "https://github.com/CuiYao631/playauto/releases/download/v2026.12.25.0915/AppleCarplay-Release.apk",
-  "notes": "移除副屏视频悬浮窗，在仪表导航调试中独立显示导航和歌词\n\n标准版和 S111 版共用可拖动的导航数据悬浮窗。无歌词时显示歌曲和歌手，断开后清空内容，关闭窗口或拒绝授权时同步开关。\n",
-  "urlS111": "https://github.com/CuiYao631/playauto/releases/download/v2026.12.25.0915/AppleCarplay-S111.apk"
+  "version": "2026.12.25.1003",
+  "versionCode": 26122510,
+  "url": "https://github.com/CuiYao631/playauto/releases/download/v2026.12.25.1003/AppleCarplay-Release.apk",
+  "notes": "优化仪表导航悬浮窗布局，重绘转向图标并移除歌词显示\n",
+  "urlS111": "https://github.com/CuiYao631/playauto/releases/download/v2026.12.25.1003/AppleCarplay-S111.apk"
 }

@@ -24,7 +24,10 @@ final class NavigationText {
     /** 同一步的距离和动作可能分包发送，CCPW 实测相隔 17~66 ms。 */
     static final long STEP_MERGE_MS = 100L;
     private static final int ROUNDABOUT_ENTRY_PREVIEW_METERS = 50;
-    private static final int UTURN_PREVIEW_METERS = 500;
+    private static final int TURN_PREVIEW_METERS = 500;
+    private static final int DESTINATION_PREVIEW_METERS = 300;
+    private static final int ARRIVAL_FLAG_METERS = 30;
+    private static final int PREVIEW_HYSTERESIS_METERS = 5;
     private static final int ROUNDABOUT_EXIT_HOLD_METERS = 10;
 
     private String road = "";
@@ -34,6 +37,10 @@ final class NavigationText {
     private int destinationSeconds = -1;
     private int arrivalStepDistance = -1;
     private long pendingDistanceAt = -1;
+    private long lastActionAt = -1;
+    private boolean turnPreview;
+    private boolean destinationPreview;
+    private boolean arrivalFlag;
     private int turnAngle = -1;
     private int turnSide = -1;
     private int maneuverType = -1;
@@ -79,6 +86,8 @@ final class NavigationText {
         roundaboutExitHoldStart = -1;
         arrivalStepDistance = -1;
         pendingDistanceAt = -1;
+        lastActionAt = -1;
+        turnPreview = destinationPreview = arrivalFlag = false;
     }
 
     /** 收到 {@code CMD_CARPLAY_CMD 8 / 506}（盒子通知导航开始）时调用。 */
@@ -120,8 +129,18 @@ final class NavigationText {
         return turnDistance;
     }
 
+    /** 同方向连续路口图标相同。必须有新动作包且距离明显上跳，单独的距离波动不算。 */
+    boolean hasNextTurnSince(long sentAt, int previousDistance) {
+        return lastActionAt > sentAt && previousDistance >= 0
+                && turnDistance > previousDistance + PREVIEW_HYSTERESIS_METERS
+                && !isArrivalInstruction() && !isReplanning() && !isHoldingRoundaboutExit();
+    }
+
     /** 到目的地剩余里程（米）；{@code -1} 表示未下发。 */
     int destinationDistance() {
+        // 最后一段的路口距离就是剩余里程。盒子的总里程可能几十秒才更新一次。
+        if (arrived && hasContent()) return 0;
+        if (arrivalStepDistance >= 0 && isArrivalInstruction()) return arrivalStepDistance;
         return destinationDistance;
     }
 
@@ -231,6 +250,7 @@ final class NavigationText {
             changed = true;
         }
         int reportedOrderType = number(data, "NaviOrderType", -1);
+        if (reportedOrderType > 0 || reportedManeuver > 0 || reportedOrder > 0) lastActionAt = now;
         if (reportedDistance >= 0) {
             pendingDistanceAt = reportedDistance > 0 && reportedManeuver < 0
                     && reportedOrderType < 0 && reportedOrder < 0 ? now : -1;
@@ -248,8 +268,7 @@ final class NavigationText {
             turnSide = next;
             changed = true;
         }
-        boolean straightWithoutOrder = reportedOrder < 0
-                && (reportedManeuver == 3 || reportedManeuver == 5);
+        boolean newLegacyAction = reportedOrder < 0 && replacesPreviousOrder(reportedManeuver, reportedOrderType);
         next = reportedManeuver >= 0 ? reportedManeuver : maneuverType;
         boolean maneuverChanged = next != maneuverType;
         if (next != maneuverType) {
@@ -259,7 +278,7 @@ final class NavigationText {
         // 老固件切换终点和转向时可能不带新版编号，尤其不能让旧的 15 被解读为环岛第五出口。
         boolean destinationChange = (reportedOrderType == 2 && reportedManeuver == 12 && !wasArrival)
                 || (wasArrival && actionChanged && reportedManeuver != 12);
-        next = reportedOrder >= 0 || straightWithoutOrder || destinationChange ? reportedOrder : orderTypeNew;
+        next = reportedOrder >= 0 || newLegacyAction || destinationChange ? reportedOrder : orderTypeNew;
         if (next != orderTypeNew) {
             orderTypeNew = next;
             maneuverChanged = true;
@@ -272,7 +291,7 @@ final class NavigationText {
         boolean exitReported = reportedOrderType == 16 || reportedManeuver == 7
                 || ((nextOrderType == 16 || roundaboutExitInstruction) && reportedExit > 0);
         boolean nextExit = exitReported || (roundaboutExitInstruction
-                && !straightWithoutOrder && !maneuverChanged && nextOrderType == orderType);
+                && !newLegacyAction && !maneuverChanged && nextOrderType == orderType);
         updateRoundaboutExit(nextExit, reportedDistance);
         if (!nextExit) {
             roundaboutExitNumber = -1;
@@ -325,6 +344,7 @@ final class NavigationText {
         if (content) {
             endPending = false;
         }
+        updatePreviews(actionChanged || maneuverChanged || wasArrival != isArrivalInstruction());
 
         if (changed || content) {
             if (endPending) {
@@ -338,6 +358,14 @@ final class NavigationText {
             // 否则一次误发的 NaviStatus=0 会在 3 秒后把画面清掉。
             lastActiveAt = now;
         }
+    }
+
+    /** 仅带距离或路名的包沿用旧指令。起步、直行和新的明确转向不能沿用旧编号。 */
+    private boolean replacesPreviousOrder(int maneuver, int order) {
+        if (maneuver == 11 || maneuver == 3 || maneuver == 5) return true;
+        if (maneuver <= 0 || maneuver == maneuverType || maneuver == 12) return false;
+        return maneuver == 4 || (order == 7 && maneuver == 20)
+                || Maneuver.fromManeuverType(maneuver) != Maneuver.UNKNOWN;
     }
 
     private void updateRoundaboutExit(boolean nextExit, int reportedDistance) {
@@ -402,11 +430,12 @@ final class NavigationText {
 
     /** 第二行：{@code "22分钟 | 8.6km"}。 */
     String secondaryLine() {
-        if (destinationSeconds >= 0 && destinationDistance >= 0) {
-            return duration(destinationSeconds) + " | " + distance(destinationDistance);
+        int meters = destinationDistance();
+        if (destinationSeconds >= 0 && meters >= 0) {
+            return duration(destinationSeconds) + " | " + distance(meters);
         }
         if (destinationSeconds >= 0) return duration(destinationSeconds);
-        if (destinationDistance >= 0) return distance(destinationDistance);
+        if (meters >= 0) return distance(meters);
         if (!destination.isEmpty()) return destination;
         return "";
     }
@@ -453,11 +482,17 @@ final class NavigationText {
             distance = -1;
         } else if (isArrivalInstruction()) {
             distance = approachingDestinationDistance();
+            if (distance > 0 && !destinationPreview) {
+                turn = Maneuver.STRAIGHT;
+                instruction = "保持直行";
+            } else if (destinationPreview && !arrivalFlag) {
+                instruction = "即将到达目的地";
+            }
         } else if (isRoundaboutExitInstruction()) {
             int exit = roundaboutExitNumber();
             instruction = exit > 0 ? "第" + exit + "出口" : "驶出环岛";
             if (roundaboutExitDistance() > 0) distance = roundaboutExitDistance();
-        } else if (isRoundaboutEntryInstruction() && !shouldDeferRoundaboutEntry()) {
+        } else if (isRoundaboutEntryInstruction() && turnPreview) {
             turn = Maneuver.ROUNDABOUT;
             instruction = "进入环岛";
         }
@@ -467,8 +502,8 @@ final class NavigationText {
     Maneuver resolvedManeuver() {
         if (isArrivalInstruction()) return Maneuver.ARRIVE;
         if (isRoundaboutExitInstruction()) return Maneuver.ROUNDABOUT;
-        if (shouldDeferRoundaboutEntry()) return Maneuver.STRAIGHT;
-        if (isUTurnInstruction()) return isWithinUTurnPreview() ? Maneuver.UTURN : Maneuver.STRAIGHT;
+        if (shouldDeferTurn()) return Maneuver.STRAIGHT;
+        if (isUTurnInstruction()) return Maneuver.UTURN;
         if (isLeftForwardInstruction()) return Maneuver.SLIGHT_LEFT;
         return maneuverFor(orderTypeNew, maneuverType, turnAngle, turnSide);
     }
@@ -516,16 +551,37 @@ final class NavigationText {
         return orderType == 14 && maneuverType == 6 && matchesOptionalOrder(11);
     }
 
-    boolean shouldDeferRoundaboutEntry() {
-        return isRoundaboutEntryInstruction() && !isWithinPreview(ROUNDABOUT_ENTRY_PREVIEW_METERS);
+    boolean showDestinationPreview() {
+        return destinationPreview;
     }
 
-    boolean isWithinUTurnPreview() {
-        return isWithinPreview(UTURN_PREVIEW_METERS);
+    boolean showArrivalFlag() {
+        return arrivalFlag;
     }
 
-    private boolean isWithinPreview(int previewMeters) {
-        return turnDistance >= 0 && turnDistance <= previewMeters;
+    boolean shouldDeferTurn() {
+        if (turnPreview) return false;
+        if (isRoundaboutEntryInstruction() || isUTurnInstruction()) return true;
+        if (turnDistance < 0 || isArrivalInstruction() || isRoundaboutExitInstruction()) return false;
+        // 匝道、出口和靠左/靠右行驶要提前选道，只对普通转弯及左/右前方延后预告。
+        if (maneuverType == 8 || maneuverType == 9 || maneuverType == 13 || maneuverType == 14
+                || road.contains("匝道") || road.contains("出口") || road.contains("高速")
+                || road.contains("靠左") || road.contains("靠右")) return false;
+        if (orderTypeNew >= 0) return orderTypeNew >= 2 && orderTypeNew <= 5;
+        return maneuverType == 1 || maneuverType == 2 || maneuverType == 49 || maneuverType == 50;
+    }
+
+    private void updatePreviews(boolean newStep) {
+        int turnLimit = isRoundaboutEntryInstruction() ? ROUNDABOUT_ENTRY_PREVIEW_METERS : TURN_PREVIEW_METERS;
+        turnPreview = withinPreview(turnDistance, turnLimit, !newStep && turnPreview);
+        int remaining = approachingDestinationDistance();
+        destinationPreview = withinPreview(remaining, DESTINATION_PREVIEW_METERS, !newStep && destinationPreview);
+        arrivalFlag = withinPreview(remaining, ARRIVAL_FLAG_METERS, !newStep && arrivalFlag);
+    }
+
+    /** 进入时使用原阈值。仅同一动作的距离小幅回升时保留图标。 */
+    private static boolean withinPreview(int meters, int limit, boolean alreadyVisible) {
+        return meters >= 0 && meters <= limit + (alreadyVisible ? PREVIEW_HYSTERESIS_METERS : 0);
     }
 
     /**

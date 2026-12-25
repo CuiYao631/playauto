@@ -90,7 +90,8 @@ public class ClusterNavigationTest {
         distance(2018, 168);
         turn(18, 2);
         advance(2000);
-        assertEquals(Arrays.asList("27@43,m", "22@168,m", "27@38,m", "27@34,m",
+        // 右转先发，随后剩余时间由 540 变为 600，转向与新摘要需再成对发送一次。
+        assertEquals(Arrays.asList("27@43,m", "22@168,m", "22@168,m", "27@38,m", "27@34,m",
                 "22@168,m", "27@39,m", "22@168,m"), turns());
     }
 
@@ -108,17 +109,57 @@ public class ClusterNavigationTest {
 
     @Test public void retryPublishesOnlyLatestChangeWithoutAnotherPacket() throws Exception {
         turn(0, 1);
-        distance(0, 25);
+        distance(0, 180);
         distance(162, 166);
-        turn(61, 2);
+        distance(61, 159);
         distance(200, 151);
         advance(700);
-        assertEquals(Arrays.asList("27@25,m"), turns());
+        assertEquals(Arrays.asList("27@180,m"), turns());
         advance(40);
-        assertEquals(Arrays.asList("27@25,m", "22@151,m"), turns());
+        assertEquals(Arrays.asList("27@180,m", "27@151,m"), turns());
         distance(0, 151);
         advance(2000);
         assertEquals(2, turns().size());
+    }
+
+    @Test public void rapidLegacyTurnsAndStartReplacePriorOrderAfterMerge() throws Exception {
+        packet(0, "{\"NaviOrderTypeNew\":3,\"NaviManeuverType\":2,\"NaviRemainDistance\":14}");
+        distance(200, 26);
+        turn(61, 1);
+        advance(160);
+        assertEquals(Arrays.asList("22@14,m", "27@26,m"), turns());
+        // 12 月 19 日 08:30:48 盒子发起步，不能继承前一个动作的新版编号。
+        packet(0, "{\"NaviOrderTypeNew\":3,\"NaviManeuverType\":21,\"NaviRemainDistance\":184}");
+        distance(200, 22);
+        packet(4, "{\"NaviOrderType\":1,\"NaviManeuverType\":11,\"NaviRoadName\":\"前往这条路线\"}");
+        advance(160);
+        assertEquals(Arrays.asList("22@14,m", "27@26,m", "22@184,m", "17@22,m"), turns());
+    }
+
+    @Test public void consecutiveLeftTurnsNeedNewActionToBypassDistanceThrottle() throws Exception {
+        turn(0, 1);
+        distance(0, 3);
+        distance(200, 335);
+        turn(30, 1);
+        advance(160);
+        assertEquals(Arrays.asList("27@3,m", "27@335,m"), turns());
+        distance(0, 343);
+        advance(250);
+        assertEquals(2, turns().size());
+        advance(1000);
+        assertEquals(Arrays.asList("27@3,m", "27@335,m", "27@343,m"), turns());
+    }
+
+    @Test public void replanCancelsOldTurnAndPublishesOnlyCompleteNextStep() throws Exception {
+        packet(0, "{\"NaviOrderTypeNew\":3,\"NaviRemainDistance\":12}");
+        // 旧方向的 ② 尚未发出就重新规划。
+        packet(110, "{\"NaviManeuverType\":0,\"NaviRoadName\":\"重新规划路线\"}");
+        turn(450, 1);
+        advance(160);
+        assertEquals(Arrays.asList("0@1,m"), turns());
+        distance(0, 28);
+        advance(160);
+        assertEquals(Arrays.asList("0@1,m", "27@28,m"), turns());
     }
 
     @Test public void splitUpdateAcrossRetryDeadlineReplacesPendingTurn() throws Exception {
@@ -158,8 +199,8 @@ public class ClusterNavigationTest {
     @Test public void endCancelsRetryAndNewRouteStartsClean() throws Exception {
         turn(0, 1);
         distance(0, 25);
-        distance(200, 166);
-        turn(61, 2);
+        distance(200, 20);
+        distance(61, 18);
         packet(200, "{\"NaviStatus\":0}");
         advance(4000);
         assertFalse(service.clusterNavi().isActive());
@@ -250,6 +291,23 @@ public class ClusterNavigationTest {
         assertEquals(Arrays.asList("22@4,m", "333@201,m"), turns());
     }
 
+    @Test public void onlyDestinationStepUsesLiveDistanceForSummary() throws Exception {
+        packet(0, "{\"NaviOrderTypeNew\":3,\"NaviRemainDistance\":4,\"NaviDistanceToDestination\":860}");
+        distance(1000, 506);
+        packet(3, "{\"NaviOrderType\":2,\"NaviManeuverType\":12,\"NaviOrderTypeNew\":15}");
+        packet(1000, "{\"NaviDistanceToDestination\":402,\"NaviRemainDistance\":99}");
+        packet(1000, "{\"NaviRemainDistance\":94}");
+        packet(200, "{\"NaviOrderType\":6,\"NaviManeuverType\":1,\"NaviRemainDistance\":24,"
+                + "\"NaviDistanceToDestination\":350}");
+        advance(1200);
+        List<Integer> summaries = new ArrayList<>();
+        for (Intent intent : shadowOf(RuntimeEnvironment.getApplication()).getBroadcastIntents()) {
+            if (intent.hasExtra("ROUTE_REMAIN_DIS")) summaries.add(intent.getIntExtra("ROUTE_REMAIN_DIS", -1));
+        }
+        assertEquals(Arrays.asList("22@4,m", "332@506,m", "333@99,m", "333@94,m", "27@24,m"), turns());
+        assertEquals(Arrays.asList(860, 506, 99, 94, 350), summaries);
+    }
+
     @Test public void partialDataAndCcpaFlagDoNotFakeArrival() throws Exception {
         installMcu().setEnabled(true);
         service.boxVersion = "2025.10.15.1127";
@@ -262,10 +320,10 @@ public class ClusterNavigationTest {
         packet(0, "{\"NaviOrderType\":2,\"NaviManeuverType\":12,\"NaviOrderTypeNew\":15}");
         distance(10, 100);
         advance(300);
-        assertEquals("100/15/255/301/60/1", mcu.get(1));
+        assertEquals("100/15/255/100/60/1", mcu.get(1));
         distance(0, 30);
         advance(300);
-        assertEquals("30/0/3/301/60/1", mcu.get(2));
+        assertEquals("30/0/3/30/60/1", mcu.get(2));
         distance(0, 0);
         advance(300);
         assertEquals("1/0/3/0/0/3", mcu.get(3));

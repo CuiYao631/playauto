@@ -1780,9 +1780,11 @@ public final class ConnectionService extends Service {
         if (messages.isEmpty()) {
             return;
         }
-        // 断开时取消尚未发出的 ②③，避免在 ④ 之后又写回旧转向。
+        // 结束或重算时取消尚未发出的 ②③，避免旧路线的箭头再次闪现。
         boolean stopping = ClusterNavi.ACT_STOPPED.equals(messages.get(0).action);
-        if (stopping) handler.removeCallbacksAndMessages(clusterBroadcastToken);
+        if (stopping || navigationText.isReplanning()) {
+            handler.removeCallbacksAndMessages(clusterBroadcastToken);
+        }
         StringBuilder text = new StringBuilder();
         String previousAction = null;
         long delay = 0L;

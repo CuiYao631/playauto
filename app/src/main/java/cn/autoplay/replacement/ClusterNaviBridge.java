@@ -17,7 +17,7 @@ import java.util.List;
  *       ① 是幂等的状态设置，重复发无副作用。</li>
  *   <li><b>节流</b>：盒子每约 0.5 s 一条增量包，逐包转发会在车总线上刷屏。
  *       常规更新限频，受限时由调用方按 {@link #retryAt()} 补发最新状态。
- *       首次完整转向、环岛和目的地等关键图标切换不受此限制。</li>
+ *       首次完整转向和图标切换不受此限制。</li>
  *   <li><b>②③ 成对</b>：规范 §4.1 明确只发 ② 仪表不会更新，所以
  *       {@link #onNavigationUpdate} 永远同时产出 ② 和 ③。</li>
  *   <li><b>④ 必须先发 {@code NAVIGATION_STOPPED}</b>：只发结束状态不会清图标。</li>
@@ -31,8 +31,6 @@ import java.util.List;
 final class ClusterNaviBridge {
     /** 常规下发的最短间隔。 */
     static final long MIN_INTERVAL_MS = 1000L;
-    private static final int APPROACH_ICON_MAX_METERS = 300;
-    private static final int ARRIVAL_ICON_MAX_METERS = 30;
 
     private final ClusterNavi navi;
 
@@ -98,7 +96,8 @@ final class ClusterNaviBridge {
             // 终点是新的一步指引，不能复用刚完成的转弯距离。
             turnDistance = text.approachingDestinationDistance();
         } else {
-            turnDistance = text.turnDistance() >= 0 ? text.turnDistance() : lastDistance;
+            // 重新规划已清除旧距离，不能把清空图标的占位 1 米当成新路口距离。
+            turnDistance = text.turnDistance();
         }
         int distance = turnDistance < 0 ? -1 : clampDistance(turnDistance);
         int remainMeters = destinationReached ? 0 : Math.max(0, text.destinationDistance());
@@ -113,21 +112,11 @@ final class ClusterNaviBridge {
                 || remainMeters != lastRemainMeters
                 || remainSeconds != lastRemainSeconds
                 || !road.equals(lastRoad);
-        boolean urgentIconChange = distance >= 0
-                && (text.isArrivalInstruction()
-                        || iconId == ClusterNaviIcons.ID_CLEAR
-                        || iconId == ClusterNaviIcons.ID_UTURN_LEFT
-                        || iconId == ClusterNaviIcons.ID_ROUNDABOUT_ENTRY
-                        || iconId == ClusterNaviIcons.ID_ROUNDABOUT_EXIT
-                        || lastIconId == ClusterNaviIcons.ID_ARRIVE
-                        || lastIconId == ClusterNaviIcons.ID_APPROACH_DESTINATION
-                        || text.isRoundaboutExitInstruction()
-                        || lastIconId == ClusterNaviIcons.ID_ROUNDABOUT_EXIT)
-                && (lastIconId != iconId || lastDistance < 0);
         if (!changed) return Collections.emptyList();
-        // 先到的路线摘要可能已经占用了本秒的发送机会，不能因此漏掉第一组图标和距离。
-        boolean firstTurn = iconId >= 0 && distance >= 0 && (lastIconId < 0 || lastDistance < 0);
-        if (navi.isActive() && !firstTurn && !destinationReached && !urgentIconChange
+        // 分包已在服务中合并。连续转弯和重算后的首个有效指引无需再等一秒。
+        boolean newTurn = iconId >= 0 && distance >= 0 && (iconId != lastIconId || lastDistance < 0
+                || text.hasNextTurnSince(lastSentAt, lastDistance));
+        if (navi.isActive() && !newTurn && !destinationReached
                 && now - lastSentAt < MIN_INTERVAL_MS) {
             retryAt = lastSentAt + MIN_INTERVAL_MS;
             return Collections.emptyList();
@@ -200,10 +189,9 @@ final class ClusterNaviBridge {
         }
         if (text.isArrivalInstruction()) {
             if (text.endPending()) return ClusterNaviIcons.ID_CLEAR;
-            int distance = text.approachingDestinationDistance();
-            if (distance <= 0) return -1;
-            if (distance <= ARRIVAL_ICON_MAX_METERS) return ClusterNaviIcons.ID_ARRIVE;
-            if (distance <= APPROACH_ICON_MAX_METERS) return ClusterNaviIcons.ID_APPROACH_DESTINATION;
+            if (text.approachingDestinationDistance() <= 0) return -1;
+            if (text.showArrivalFlag()) return ClusterNaviIcons.ID_ARRIVE;
+            if (text.showDestinationPreview()) return ClusterNaviIcons.ID_APPROACH_DESTINATION;
             return ClusterNaviIcons.ID_KEEP_STRAIGHT;
         }
         if (text.isRoundaboutExitInstruction()) {
@@ -212,11 +200,9 @@ final class ClusterNaviBridge {
                     ? ClusterNaviIcons.ID_ROUNDABOUT_EXIT_1 + (exit - 1) * 4
                     : ClusterNaviIcons.ID_ROUNDABOUT_EXIT;
         }
-        if (text.shouldDeferRoundaboutEntry()) return ClusterNaviIcons.ID_KEEP_STRAIGHT;
+        if (text.shouldDeferTurn()) return ClusterNaviIcons.ID_KEEP_STRAIGHT;
         if (text.isRoundaboutEntryInstruction()) return ClusterNaviIcons.ID_ROUNDABOUT_ENTRY;
-        if (text.isUTurnInstruction()) {
-            return text.isWithinUTurnPreview() ? ClusterNaviIcons.ID_UTURN_LEFT : ClusterNaviIcons.ID_KEEP_STRAIGHT;
-        }
+        if (text.isUTurnInstruction()) return ClusterNaviIcons.ID_UTURN_LEFT;
         if (text.isLeftForwardInstruction()) return ClusterNaviIcons.ID_KEEP_LEFT;
         int iconId = iconIdFor(text.orderTypeNew(), text.maneuverType());
         if (iconId < 0) {

@@ -1004,7 +1004,7 @@ public abstract class CarPlayActivity extends Activity {
     void showNavigationOverlayHelp() {
         new AlertDialog.Builder(this)
                 .setTitle("导航数据悬浮窗")
-                .setMessage("显示转向、路名、剩余时间、距离和歌词。没有歌词时显示歌曲信息。"
+                .setMessage("显示下一步转向、路口距离和路名，以及全程剩余距离和时间。"
                         + "可拖动调整位置，点 × 关闭。需要「显示在其他应用上层」权限。")
                 .setPositiveButton("知道了", null).show();
     }

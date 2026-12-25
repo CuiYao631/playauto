@@ -45,26 +45,10 @@ final class S111HomeState {
             arrivalAt = wallClock + 1000L * remaining;
         }
         if (remaining >= 0) state.putExtra("arrivalAt", arrivalAt);
-        Maneuver turn = nav.resolvedManeuver();
-        int distance = nav.turnDistance();
-        String instruction = turn == Maneuver.UNKNOWN ? "" : turn.label();
-        if (nav.destinationReached()) {
-            turn = Maneuver.ARRIVE;
-            instruction = "已到达";
-            distance = -1;
-        } else if (nav.isArrivalInstruction()) {
-            distance = nav.approachingDestinationDistance();
-        } else if (nav.isRoundaboutExitInstruction()) {
-            int exit = nav.roundaboutExitNumber();
-            instruction = exit > 0 ? "第" + exit + "出口" : "驶出环岛";
-            if (nav.roundaboutExitDistance() > 0) distance = nav.roundaboutExitDistance();
-        } else if (nav.isRoundaboutEntryInstruction() && !nav.shouldDeferRoundaboutEntry()) {
-            turn = Maneuver.ROUNDABOUT;
-            instruction = "进入环岛";
-        }
-        return state.putExtra("maneuver", turn.name())
-                .putExtra("guidance", instruction)
-                .putExtra("turnMeters", distance)
+        NavigationText.Guidance step = nav.guidance();
+        return state.putExtra("maneuver", step.turn.name())
+                .putExtra("guidance", step.instruction)
+                .putExtra("turnMeters", step.meters)
                 .putExtra("road", nav.roadName())
                 .putExtra("destination", nav.destinationName())
                 .putExtra("remainingMeters", nav.destinationDistance())

@@ -416,6 +416,40 @@ final class NavigationText {
         return resolved == Maneuver.UNKNOWN ? Maneuver.STRAIGHT : resolved;
     }
 
+    /** 桌面与导航悬浮窗共用同一步指引，避免把驶出环岛等动作配上下一路口的距离。 */
+    static final class Guidance {
+        final Maneuver turn;
+        final int meters;
+        final String instruction;
+
+        Guidance(Maneuver turn, int meters, String instruction) {
+            this.turn = turn;
+            this.meters = meters;
+            this.instruction = instruction;
+        }
+    }
+
+    Guidance guidance() {
+        Maneuver turn = resolvedManeuver();
+        int distance = turnDistance();
+        String instruction = turn == Maneuver.UNKNOWN ? "" : turn.label();
+        if (destinationReached()) {
+            turn = Maneuver.ARRIVE;
+            instruction = "已到达";
+            distance = -1;
+        } else if (isArrivalInstruction()) {
+            distance = approachingDestinationDistance();
+        } else if (isRoundaboutExitInstruction()) {
+            int exit = roundaboutExitNumber();
+            instruction = exit > 0 ? "第" + exit + "出口" : "驶出环岛";
+            if (roundaboutExitDistance() > 0) distance = roundaboutExitDistance();
+        } else if (isRoundaboutEntryInstruction() && !shouldDeferRoundaboutEntry()) {
+            turn = Maneuver.ROUNDABOUT;
+            instruction = "进入环岛";
+        }
+        return new Guidance(turn, distance, instruction);
+    }
+
     Maneuver resolvedManeuver() {
         if (isArrivalInstruction()) return Maneuver.ARRIVE;
         if (isRoundaboutExitInstruction()) return Maneuver.ROUNDABOUT;
@@ -539,11 +573,14 @@ final class NavigationText {
     /** 距离格式化，与原版 {@code util/n0.b(int)} 一致。 */
     static String distance(int meters) {
         if (meters < 0) return "";
-        if (meters < 1000) return meters + "m";
-        double km = meters / 1000.0;
-        int whole = (int) km;
-        if (km == whole) return whole + "km";
-        return String.format(java.util.Locale.ROOT, "%.1fkm", km);
+        return distanceValue(meters) + (meters < 1000 ? "m" : "km");
+    }
+
+    static String distanceValue(int meters) {
+        if (meters < 0) return "";
+        if (meters < 1000) return String.valueOf(meters);
+        if (meters % 1000 == 0) return String.valueOf(meters / 1000);
+        return String.format(java.util.Locale.ROOT, "%.1f", meters / 1000.0);
     }
 
     /** 时间格式化，与原版 {@code util/n0.c(int)} 一致。 */

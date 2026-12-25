@@ -1585,8 +1585,6 @@ public final class ConnectionService extends Service {
             handler.postDelayed(dashboardTextRefresh, navigationText.endClearDelay(now));
         }
     }
-    /** 上一次推送到导航悬浮窗的文字摘要，只在变化时记日志。 */
-    private String lastDashboardTextLog = "";
 
     private void clearNavigationState(String message) {
         // 盒子断开或换了一轮手机会话：先把仪表上的导航收掉，避免永远停在最后一个图标
@@ -1844,7 +1842,7 @@ public final class ConnectionService extends Service {
         mediaText.update(data);
         // 初次接收时图片有可能先于歌名抵达。歌词、进度、暂停更新都保留当前封面。
         if (!previous.isEmpty() && !previous.equals(mediaText.song())) albumCover.clear();
-        pushDashboardText();
+        scheduleHomeUpdate();
     }
 
     private static final String S111_MUSIC_REQUEST = "cn.autoplay.replacement.s111.MUSIC_REQUEST";
@@ -1892,38 +1890,19 @@ public final class ConnectionService extends Service {
         if (phonePlugged) handler.postDelayed(s111MusicHeartbeat, 5000);
     }
 
-    /** 从 CMD 42 的最新导航和音乐状态刷新文字。 */
-    private void pushDashboardText() {
+    private void scheduleHomeUpdate() {
         // 同一路口的距离、方向、路名分包抵达。合并短时间内的变化，持续来包也不会推迟刷新。
         // 主页联动独立于导航悬浮窗开关，连接变化和桌面主动查询仍立即发送完整状态。
         if (phonePlugged && !destroyed && !homeUpdateQueued) {
             homeUpdateQueued = handler.postDelayed(homeUpdate, 180L);
         }
-        NavigationDataOverlay overlay = navigationOverlay;
-        if (overlay == null || !overlay.isShowing()) {
-            return;
-        }
-        long now = SystemClock.uptimeMillis();
-        boolean showNav = navigationText.shouldShow(now);
-        String primary = showNav ? navigationText.primaryLine() : "";
-        String secondary = showNav ? navigationText.secondaryLine() : "";
-        Maneuver maneuver = showNav ? navigationText.maneuver() : Maneuver.STRAIGHT;
-        String lyric = mediaText.lyricLine();
-        overlay.setDashboardText(primary, secondary, maneuver, showNav, lyric);
-        logDashboardText(primary, secondary, maneuver, showNav, lyric);
     }
 
-    /** 导航悬浮窗文字只在内容变化时记一条日志，便于不截图也能确认上屏内容。 */
-    private void logDashboardText(String primary, String secondary, Maneuver maneuver,
-            boolean showNav, String lyric) {
-        String snapshot = (showNav ? primary + " | " + secondary + " | 图标 "
-                + maneuver.label() : "<无导航>") + " ｜ 歌词："
-                + (lyric.isEmpty() ? "<无>" : lyric);
-        if (snapshot.equals(lastDashboardTextLog)) {
-            return;
+    private void pushDashboardText() {
+        scheduleHomeUpdate();
+        if (navigationOverlay != null && navigationOverlay.isShowing()) {
+            navigationOverlay.setNavigation(navigationText, SystemClock.uptimeMillis());
         }
-        lastDashboardTextLog = snapshot;
-        Log.i("AutoPlayNavigation", "导航悬浮窗文字：" + snapshot);
     }
 
     String navigationLogText() {

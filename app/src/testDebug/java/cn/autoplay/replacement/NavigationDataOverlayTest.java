@@ -43,42 +43,94 @@ public class NavigationDataOverlayTest {
         service.destroy();
     }
 
-    @Test public void navigationAndLyricsShareOneWindowWithoutVideo() throws Exception {
+    private void send(String method, JSONObject data) {
+        callInstanceMethod(service.get(), method, ClassParameter.from(JSONObject.class, data));
+    }
+
+    private static void assertNoMusic(View root) {
+        var matches = new ArrayList<View>();
+        for (String word : new String[]{"歌词", "歌手", "歌曲"}) {
+            root.findViewsWithText(matches, word, View.FIND_VIEWS_WITH_TEXT);
+        }
+        assertTrue(matches.isEmpty());
+    }
+
+    @Test public void navigationWindowIgnoresMusicAndClearsOnDisconnect() throws Exception {
         var toggle = activity.get().screens.navigationOverlayToggle;
         assertFalse(toggle.isChecked());
         toggle.performClick();
         NavigationDataOverlay window = getField(service.get(), "navigationOverlay");
         assertTrue(window.isShowing());
-        TextView waiting = getField(window, "waiting");
-        TextView primary = getField(window, "primary");
-        TextView secondary = getField(window, "secondary");
-        TextView lyric = getField(window, "lyric");
-        assertEquals(View.VISIBLE, waiting.getVisibility());
-        callInstanceMethod(service.get(), "updateNavigationText", ClassParameter.from(JSONObject.class,
-                new JSONObject().put("NaviStatus", 2).put("NaviRoadName", "人民大道")
-                        .put("NaviRemainDistance", 300).put("NaviTimeToDestination", 1080)
-                        .put("NaviDistanceToDestination", 12600)));
-        callInstanceMethod(service.get(), "updateMediaText", ClassParameter.from(JSONObject.class,
-                new JSONObject().put("MediaSongName", "歌曲").put("MediaArtistName", "歌手")
-                        .put("MediaLyrics", "第一行歌词")));
-        assertEquals(View.GONE, waiting.getVisibility());
-        assertEquals("300m 人民大道", primary.getText().toString());
-        assertEquals("18分钟 | 12.6km", secondary.getText().toString());
-        assertEquals("第一行歌词", lyric.getText().toString());
-        callInstanceMethod(service.get(), "updateMediaText", ClassParameter.from(JSONObject.class,
-                new JSONObject().put("MediaLyrics", "")));
-        assertEquals("歌曲 · 歌手", lyric.getText().toString());
-        callInstanceMethod(service.get(), "closeConnection");
-        assertEquals(View.VISIBLE, waiting.getVisibility());
-        assertEquals(View.GONE, lyric.getVisibility());
-        assertEquals(View.GONE, primary.getVisibility());
-        var buttons = new ArrayList<View>();
         View root = getField(window, "root");
+        TextView title = getField(window, "headline");
+        TextView road = getField(window, "road");
+        TextView remaining = getField(window, "remaining");
+        TurnIconView arrow = getField(window, "arrow");
+        send("updateMediaText", new JSONObject().put("MediaSongName", "歌曲")
+                .put("MediaArtistName", "歌手").put("MediaLyrics", "第一行歌词"));
+        assertEquals("等待导航数据", title.getText().toString());
+        assertNoMusic(root);
+        MediaText media = getField(service.get(), "mediaText");
+        assertEquals("第一行歌词", media.lyrics());
+        send("updateNavigationText", new JSONObject().put("NaviStatus", 2)
+                .put("NaviRoadName", "人民大道").put("NaviRemainDistance", 300)
+                .put("NaviTimeToDestination", 1080).put("NaviDistanceToDestination", 12600));
+        assertEquals(Maneuver.UNKNOWN, getField(arrow, "maneuver"));
+        assertEquals("300 米", title.getText().toString());
+        send("updateNavigationText", new JSONObject().put("NaviOrderTypeNew", 3));
+        send("updateMediaText", new JSONObject().put("MediaLyrics", "第二行歌词"));
+        assertEquals(Maneuver.RIGHT, getField(arrow, "maneuver"));
+        assertEquals("300 米  右转", title.getText().toString());
+        assertEquals("人民大道", road.getText().toString());
+        assertEquals("剩余 12.6km  ·  18分钟", remaining.getText().toString());
+        assertNoMusic(root);
+        send("updateMediaText", new JSONObject().put("MediaLyrics", ""));
+        assertNoMusic(root);
+        assertEquals("歌曲", media.song());
+        callInstanceMethod(service.get(), "closeConnection");
+        assertEquals("等待导航数据", title.getText().toString());
+        assertEquals(Maneuver.UNKNOWN, getField(arrow, "maneuver"));
+        assertEquals(View.GONE, road.getVisibility());
+        assertEquals(View.GONE, remaining.getVisibility());
+        var buttons = new ArrayList<View>();
         root.findViewsWithText(buttons, "关闭导航数据悬浮窗", View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
         assertTrue(buttons.get(0).performClick());
         assertFalse(window.isShowing());
         assertFalse(toggle.isChecked());
         assertNull(getField(service.get(), "navigationOverlay"));
+    }
+
+    @Test public void exitReplanningAndArrivalClearStaleDirections() throws Exception {
+        activity.get().screens.navigationOverlayToggle.performClick();
+        NavigationDataOverlay window = getField(service.get(), "navigationOverlay");
+        TurnIconView arrow = getField(window, "arrow");
+        TextView title = getField(window, "headline");
+        TextView road = getField(window, "road");
+        TextView remaining = getField(window, "remaining");
+        NavigationText nav = new NavigationText();
+        nav.update(new JSONObject().put("NaviOrderType", 16).put("NaviRoundaboutExit", 3)
+                .put("NaviRemainDistance", 40).put("NaviTimeToDestination", 6252), 1000);
+        window.setNavigation(nav, 1000);
+        assertEquals(Maneuver.ROUNDABOUT, getField(arrow, "maneuver"));
+        assertEquals("40 米  第3出口", title.getText().toString());
+        assertEquals("剩余 1小时44分钟", remaining.getText().toString());
+        nav.update(new JSONObject().put("NaviManeuverType", 0).put("NaviRoadName", "重新规划路线"), 1100);
+        window.setNavigation(nav, 1100);
+        assertEquals("重新规划路线", title.getText().toString());
+        assertEquals(Maneuver.UNKNOWN, getField(arrow, "maneuver"));
+        assertEquals(View.GONE, remaining.getVisibility());
+        nav.update(new JSONObject().put("NaviOrderType", 2).put("NaviManeuverType", 12)
+                .put("NaviOrderTypeNew", 15).put("NaviDestinationName", "湖滨公园")
+                .put("NaviRemainDistance", 0), 1200);
+        window.setNavigation(nav, 1200);
+        assertEquals("已到达", title.getText().toString());
+        assertEquals(Maneuver.ARRIVE, getField(arrow, "maneuver"));
+        assertEquals("湖滨公园", road.getText().toString());
+        assertEquals(View.GONE, remaining.getVisibility());
+        nav.markEnded(1300);
+        window.setNavigation(nav, 1300 + NavigationText.CLEAR_DEBOUNCE_MS);
+        assertEquals("等待导航数据", title.getText().toString());
+        assertEquals(View.GONE, road.getVisibility());
     }
 
     @Test public void deniedPermissionDoesNotLeaveToggleOn() {

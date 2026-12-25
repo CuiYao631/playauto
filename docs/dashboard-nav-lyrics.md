@@ -477,8 +477,8 @@ rootView.setBackgroundColor(0xFF000000);
 | **导航字段容错解析** | 非法字段只跳过本字段，字符串数字也接受 |
 | **`NaviStatus == 0` 防抖（3s）** | `NavigationText.shouldShow()` |
 | **距离/时间格式化（m/km、秒/分钟/小时）** | `NavigationText.distance()` / `duration()` |
-| **转向图标（可旋转箭头）** | `TurnIconView` + `NavigationText.iconRotation()` |
-| **导航数据悬浮窗（导航两行和歌词）** | `NavigationDataOverlay.setDashboardText()` |
+| **转向图标（按动作绘制）** | `TurnIconView` + `NavigationText.guidance()` |
+| **导航数据悬浮窗（仅导航）** | `NavigationDataOverlay.setNavigation()` |
 | `cmd 8 / 506 / 507` 导航起止通知 | `onNavigationStarted()` / `onNavigationEnded()` |
 | `cmd 25` 下发 `DashboardInfo` / `naviScreenInfo` | `BoxSetting.dashboardInfo()` / `naviScreenInfo()` |
 | `naviScreenInfo` 未就绪补发 | `pendingNaviScreenInfo` + `flushNaviScreenInfo()` |
@@ -494,9 +494,8 @@ rootView.setBackgroundColor(0xFF000000);
 | `NaviTurnSide` 取值含义未验证 | 仅作为角度缺失时的兜底（1=右、2=左） |
 | subtype `2/3` 专辑封面图未处理 | 需要图片解码与副屏图片区 |
 | subtype `100` 来电信息未处理 | — |
-| 歌词不滚动、不逐字高亮 | 盒子一次只下发一行，悬浮窗只显示当前行 |
 
-> 「仪表投射 → 仪表导航调试 → 导航数据悬浮窗」默认关闭。开启后显示转向、路名、剩余时间、距离和歌词。关闭窗口不影响[原车仪表广播](./仪表导航控制说明.md)。
+> 「仪表投射 → 仪表导航调试 → 导航数据悬浮窗」默认关闭。开启后显示转向、路口距离、路名、剩余里程和时间。歌词仍会发送给支持的桌面。关闭窗口不影响[原车仪表广播](./仪表导航控制说明.md)。
 
 | 相关配置 | 说明 |
 |---|---|

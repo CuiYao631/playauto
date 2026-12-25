@@ -35,8 +35,8 @@
 
     <application
         android:allowBackup="false"
-        android:icon="@mipmap/${launcherIcon}"
-        android:roundIcon="@mipmap/${launcherIcon}"
+        android:icon="@mipmap/playauto_launcher"
+        android:roundIcon="@mipmap/playauto_launcher"
         android:networkSecurityConfig="@xml/navigation_network_security"
         android:label="Apple CarPlay"
         android:theme="@style/AppThemeDark">

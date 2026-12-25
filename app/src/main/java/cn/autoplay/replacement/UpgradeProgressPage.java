@@ -14,12 +14,12 @@ import android.widget.ProgressBar;
 import android.widget.TextView;
 
 /**
- * 全屏升级进度页，盒子固件升级与软件更新共用同一套视觉与交互。
+ * 两个版本的软件更新页和标准版的盒子固件升级页。
  *
  * <p>布局自上而下：标题 → 警告提示 → 百分比 → 进度条 → 状态文字 → 补充说明 → 退出按钮。
  * 退出按钮默认隐藏，仅在允许离开的阶段显示。
  */
-final class UpgradeProgressPage {
+final class UpgradeProgressPage implements CarPlayActivity.FirmwarePage {
 
     private final Context context;
     private final ScrollView root;
@@ -96,12 +96,12 @@ final class UpgradeProgressPage {
         card.addView(exitButton, exitParams);
     }
 
-    View root() {
+    @Override public View root() {
         return root;
     }
 
     /** 0~100，超范围会被裁剪。 */
-    void setProgress(int percent) {
+    @Override public void setProgress(int percent) {
         int value = Math.max(0, Math.min(100, percent));
         bar.setProgress(value);
         percentView.setText(value + "%");
@@ -119,12 +119,12 @@ final class UpgradeProgressPage {
         percentView.setText(text);
     }
 
-    void setStatus(CharSequence text, int color) {
+    @Override public void setStatus(CharSequence text, int color) {
         statusView.setText(text);
         statusView.setTextColor(color);
     }
 
-    void setHint(CharSequence text) {
+    @Override public void setHint(CharSequence text) {
         hintView.setText(text);
         hintView.setVisibility(text == null || text.length() == 0 ? View.GONE : View.VISIBLE);
     }
@@ -133,7 +133,7 @@ final class UpgradeProgressPage {
         hintView.setTextColor(color);
     }
 
-    void setExitVisible(boolean visible) {
+    @Override public void setExitVisible(boolean visible) {
         exitButton.setVisibility(visible ? View.VISIBLE : View.GONE);
     }
 

@@ -60,12 +60,10 @@ build_edition() (
     edition=$1
     variant_dir=$2
     apk=$3
-    launcher=$4
     edition_src="$PROJECT_DIR/app/src/$edition"
     mkdir -p "$variant_dir/classes" "$variant_dir/dex"
     echo "Building $edition ($BUILD_VERSION)"
-    sed -e "s|[$]{launcherIcon}|$launcher|g" \
-        -e "s|[$]{updateVariant}|$edition|g" \
+    sed "s|[$]{updateVariant}|$edition|g" \
         "$APP_DIR/AndroidManifest.xml" > "$variant_dir/AndroidManifest.xml"
 
     find "$APP_DIR/java" "$edition_src/java" -name '*.java' -print0 |
@@ -128,8 +126,8 @@ build_edition() (
 STANDARD_APK="$OUT_DIR/AppleCarplay-Release.apk"
 S111_STAGE="$OUT_DIR/s111"
 S111_APK="$S111_DIR/AppleCarplay-S111.apk"
-build_edition standard "$OUT_DIR" "$STANDARD_APK" playauto_launcher
-build_edition s111 "$S111_STAGE" "$S111_STAGE/AppleCarplay-S111.apk" playauto_s111
+build_edition standard "$OUT_DIR" "$STANDARD_APK"
+build_edition s111 "$S111_STAGE" "$S111_STAGE/AppleCarplay-S111.apk"
 if cmp -s "$OUT_DIR/dex/classes.dex" "$S111_STAGE/dex/classes.dex"; then
     echo "Standard and S111 unexpectedly share the same UI code" >&2
     exit 1

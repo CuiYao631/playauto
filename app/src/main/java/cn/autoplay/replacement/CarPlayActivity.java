@@ -141,7 +141,7 @@ public abstract class CarPlayActivity extends Activity {
             connectionService.sendSteeringCommand(action, "android");
         }
     };
-    // ---- 升级页面状态（盒子固件 / 软件更新共用同一套页面样式） ----
+    // ---- 盒子固件升级状态，两个版本共用同一套升级流程 ----
     private static final int FIRMWARE_IDLE = 0;
     private static final int FIRMWARE_UPGRADING = 1;
     private static final int FIRMWARE_WAIT_REBOOT = 2;
@@ -152,7 +152,7 @@ public abstract class CarPlayActivity extends Activity {
     private boolean firmwareSawDisconnect;
     private boolean firmwareSuppressed;
     private int firmwareShownProgress = -1;
-    private UpgradeProgressPage firmwarePage;
+    private FirmwarePage firmwarePage;
     private final android.os.Handler uiHandler =
             new android.os.Handler(android.os.Looper.getMainLooper());
     private final Runnable projectionFrameTimeout = () -> {
@@ -1812,6 +1812,22 @@ public abstract class CarPlayActivity extends Activity {
 
     // ---- 盒子固件升级页面 ----
 
+    interface FirmwarePage {
+        View root();
+        void setProgress(int percent);
+        void setStatus(CharSequence text, int color);
+        void setHint(CharSequence text);
+        void setExitVisible(boolean visible);
+    }
+
+    FirmwarePage createFirmwarePage(String title, String warning, Runnable exit) {
+        UpgradeProgressPage page = new UpgradeProgressPage(this, title, warning);
+        page.setIndeterminate(false);
+        page.setExitText("退出升级页");
+        page.setOnExit(exit);
+        return page;
+    }
+
     /**
      * 固件升级专用页面：全屏展示进度，升级成功后等待盒子重启再自动退出。
      *
@@ -1825,10 +1841,8 @@ public abstract class CarPlayActivity extends Activity {
         }
         firmwarePageVisible = true;
         if (firmwarePage == null) {
-            firmwarePage = new UpgradeProgressPage(this, "盒子固件升级",
-                    "升级过程中请勿拔出盒子或断开电源");
-            firmwarePage.setExitText("退出升级页");
-            firmwarePage.setOnExit(this::exitFirmwarePage);
+            firmwarePage = createFirmwarePage("盒子固件升级",
+                    "升级过程中请勿拔出盒子或断开电源", this::exitFirmwarePage);
         }
         View page = firmwarePage.root();
         showOverlayPage(page);
@@ -1839,7 +1853,6 @@ public abstract class CarPlayActivity extends Activity {
         if (!firmwarePageVisible || firmwarePage == null) {
             return;
         }
-        firmwarePage.setIndeterminate(false);
         firmwarePage.setProgress(firmwareShownProgress < 0 ? 0 : firmwareShownProgress);
 
         switch (firmwarePagePhase) {
@@ -1981,7 +1994,7 @@ public abstract class CarPlayActivity extends Activity {
 
     // ---- 软件更新页面 ----
 
-    /** 进入全屏更新页面（与盒子固件升级页同一套样式）。 */
+    /** 进入软件更新进度页。 */
     private void showAppUpdatePage() {
         if (appUpdatePageVisible) {
             updateAppUpdatePageUi();

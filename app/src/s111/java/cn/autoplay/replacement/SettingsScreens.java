@@ -41,21 +41,15 @@ final class SettingsScreens extends SharedSettings {
     // ---- pages ----
 
     View settingsPage(int targetPage) {
-        LinearLayout page = newPage("设置", host::showMain, true);
-        LinearLayout body = list;
-        body.setOrientation(LinearLayout.HORIZONTAL);
-        ScrollView categories = new ScrollView(host);
-        LinearLayout menu = new LinearLayout(host);
-        menu.setOrientation(LinearLayout.VERTICAL);
-        categories.addView(menu);
-        body.addView(categories, new LinearLayout.LayoutParams(sidebarWidth(), -1));
+        releasePageViews();
+        Sidebar sidebar = new Sidebar();
         ScrollView scroll = new ScrollView(host);
-        body.addView(scroll, new LinearLayout.LayoutParams(0, -1, 1));
+        LinearLayout page = settingsShell(sidebar, scroll, host::showMain, false);
         FrameLayout panels = new FrameLayout(host);
         panels.setPadding(dp(30), dp(20), dp(32), dp(20));
         scroll.addView(panels);
 
-        category(menu, panels, "显示", helpTabIcon("vedio"), false);
+        sidebar.category(sidebar.display, panels, false);
         resolutionRow();
         int[] rates = VideoOptions.SELECTABLE_FRAME_RATES;
         String[] rateLabels = new String[rates.length];
@@ -86,36 +80,31 @@ final class SettingsScreens extends SharedSettings {
                 new int[]{VideoOptions.SOFTWARE, VideoOptions.HARDWARE},
                 VideoOptions.HARDWARE, host::onDecoderChanged);
 
-        category(menu, panels, "仪表投射", helpTabIcon("yongche"), false);
+        sidebar.category(sidebar.projection, panels, false);
         toggleRow("歌曲封面显示", S111AlbumCover.PREF_ENABLED, true, host::onAlbumCoverChanged);
         gpsToggle = toggleRow("车机 GPS 定位共享", CarGps.PREF_ENABLED, false,
                 host::onGpsSharingChanged, host::showGpsSharingHelp);
         navigationRow("仪表导航调试", host::showNavigationTest);
 
-        if (targetPage == MainActivity.PAGE_STEERING) selectedCategory = menu.getChildCount();
-        steeringTab = category(menu, panels, "方控学习", Widgets.steeringIcon(dp(34)), false);
+        steeringTab = sidebar.steering;
+        sidebar.category(steeringTab, panels, false);
         addSteeringLearning();
 
-        if (targetPage == MainActivity.PAGE_MORE) selectedCategory = menu.getChildCount();
-        category(menu, panels, "更多设置", settingsTabIcon("more_settings"), true);
+        sidebar.category(sidebar.more, panels, true);
         addMoreSettings();
 
-        environmentTab = category(menu, panels, "环境检测", settingsTabIcon("environment"), false);
+        environmentTab = sidebar.environment;
+        sidebar.category(environmentTab, panels, false);
         addEnvironmentCheck();
 
-        category(menu, panels, Ui.BOX_SETTINGS, settingsTabIcon("about_box"), true);
+        sidebar.category(sidebar.box, panels, true);
         addBoxInfo();
-        category(menu, panels, "关于软件", settingsTabIcon("about_software"), false);
+        sidebar.category(sidebar.about, panels, false);
         addSoftwareInfo();
 
-        selectCategory(menu, panels, selectedCategory);
-        // Keep the highlighted item in view on shorter screens after returning from a subpage.
-        categories.post(() -> {
-            View tab = menu.getChildAt(selectedCategory);
-            if (tab.getBottom() > categories.getHeight()) {
-                categories.scrollTo(0, tab.getBottom() - categories.getHeight());
-            }
-        });
+        if (targetPage == MainActivity.PAGE_STEERING) selectedCategory = sidebar.tabs.indexOfChild(steeringTab);
+        if (targetPage == MainActivity.PAGE_MORE) selectedCategory = sidebar.tabs.indexOfChild(sidebar.more);
+        sidebar.select(panels, selectedCategory);
         return page;
     }
 
@@ -145,39 +134,72 @@ final class SettingsScreens extends SharedSettings {
         return icon;
     }
 
-    private TextView category(LinearLayout menu, FrameLayout panels, String name,
-            android.graphics.drawable.Drawable icon, boolean splitOnWideScreens) {
-        int index = menu.getChildCount();
-        TextView tab = Ui.text(host, name, 27, Ui.TEXT, false);
-        tab.setGravity(Gravity.LEFT | Gravity.CENTER_VERTICAL);
-        int inset = (dp(44) - icon.getBounds().width()) / 2;
-        tab.setPadding(dp(12) + inset, 0, 0, 0);
-        tab.setCompoundDrawables(icon, null, null, null);
-        tab.setCompoundDrawablePadding(dp(12) + inset);
-        tab.setFocusable(true);
-        tab.setOnClickListener(view -> {
-            selectCategory(menu, panels, index);
-            if (view == environmentTab) host.requestEnvironmentMicrophone();
-        });
-        // 1920 × 720 下，七个分类都位于标题和底栏之间。
-        menu.addView(tab, new LinearLayout.LayoutParams(-1, dp(76)));
-        boolean split = splitOnWideScreens && host.getResources().getConfiguration().screenWidthDp >= 1360;
-        panels.addView(createColumns(split), new FrameLayout.LayoutParams(-1, -2));
-        group = null;
-        return tab;
-    }
-
     boolean isSteeringSelected() {
         return steeringTab != null && steeringTab.isSelected();
     }
 
-    private void selectCategory(LinearLayout menu, FrameLayout panels, int selected) {
-        if (isSteeringSelected() && selected != selectedCategory) cancelSteeringLearning();
-        selectedCategory = selected;
-        ((ScrollView) panels.getParent()).scrollTo(0, 0);
-        for (int i = 0; i < menu.getChildCount(); i++) {
-            boolean active = i == selected;
-            TextView tab = (TextView) menu.getChildAt(i);
+    // 升级页和普通设置共用一份菜单。仅普通设置绑定面板和导航事件。
+    private final class Sidebar extends ScrollView {
+        final LinearLayout tabs = new LinearLayout(host);
+        final TextView display = tab("显示", helpTabIcon("vedio"));
+        final TextView projection = tab("仪表投射", helpTabIcon("yongche"));
+        final TextView steering = tab("方控学习", Widgets.steeringIcon(dp(34)));
+        final TextView more = tab("更多设置", settingsTabIcon("more_settings"));
+        final TextView environment = tab("环境检测", settingsTabIcon("environment"));
+        final TextView box = tab(Ui.BOX_SETTINGS, settingsTabIcon("about_box"));
+        final TextView about = tab("关于软件", settingsTabIcon("about_software"));
+
+        Sidebar() {
+            super(host);
+            tabs.setOrientation(LinearLayout.VERTICAL);
+            addView(tabs);
+        }
+
+        private TextView tab(String name, android.graphics.drawable.Drawable icon) {
+            TextView tab = Ui.text(host, name, 27, Ui.TEXT, false);
+            tab.setGravity(Gravity.LEFT | Gravity.CENTER_VERTICAL);
+            int inset = (dp(44) - icon.getBounds().width()) / 2;
+            tab.setPadding(dp(12) + inset, 0, 0, 0);
+            tab.setCompoundDrawables(icon, null, null, null);
+            tab.setCompoundDrawablePadding(dp(12) + inset);
+            tabs.addView(tab, new LinearLayout.LayoutParams(-1, dp(76)));
+            return tab;
+        }
+
+        void category(TextView tab, FrameLayout panels, boolean splitOnWideScreens) {
+            tab.setFocusable(true);
+            tab.setOnClickListener(view -> {
+                select(panels, tabs.indexOfChild(view));
+                if (view == environmentTab) host.requestEnvironmentMicrophone();
+            });
+            boolean split = splitOnWideScreens && host.getResources().getConfiguration().screenWidthDp >= 1360;
+            panels.addView(createColumns(split), new FrameLayout.LayoutParams(-1, -2));
+            group = null;
+        }
+
+        void select(FrameLayout panels, int selected) {
+            if (isSteeringSelected() && selected != selectedCategory) cancelSteeringLearning();
+            selectedCategory = selected;
+            ((ScrollView) panels.getParent()).scrollTo(0, 0);
+            for (int i = 0; i < tabs.getChildCount(); i++) {
+                panels.getChildAt(i).setVisibility(i == selected ? VISIBLE : GONE);
+            }
+            highlight(selected);
+            refreshEnvironmentCheck();
+        }
+
+        void highlight(int selected) {
+            for (int i = 0; i < tabs.getChildCount(); i++) {
+                styleTab((TextView) tabs.getChildAt(i), i == selected);
+            }
+            View tab = tabs.getChildAt(selected);
+            post(() -> {
+                if (tab.getBottom() > getScrollY() + getHeight()) scrollTo(0, tab.getBottom() - getHeight());
+                else if (tab.getTop() < getScrollY()) scrollTo(0, tab.getTop());
+            });
+        }
+
+        private void styleTab(TextView tab, boolean active) {
             tab.setSelected(active);
             tab.setTextColor(active ? 0xFFFFFFFF : 0xFFC9C9C9);
             tab.setShadowLayer(active ? dp(3) : 0, 0, dp(2), 0xFF000000);
@@ -189,9 +211,7 @@ final class SettingsScreens extends SharedSettings {
             android.graphics.drawable.LayerDrawable layers = new android.graphics.drawable.LayerDrawable(art);
             if (!active) layers.setLayerInset(0, 0, tab.getLayoutParams().height - dp(1), 0, 0);
             tab.setBackground(Ui.ripple(Ui.RIPPLE, layers, null));
-            panels.getChildAt(i).setVisibility(active ? View.VISIBLE : View.GONE);
         }
-        refreshEnvironmentCheck();
     }
 
     private void addSoftwareInfo() {
@@ -312,7 +332,7 @@ final class SettingsScreens extends SharedSettings {
     }
 
     View advancedPage() {
-        LinearLayout page = newPage("高级功能", host::showMore, false);
+        LinearLayout page = newPage("高级功能", host::showMore);
         section("仪表导航测试");
         toggleRow("完整仪表导航", FullClusterNavigation.PREF_ENABLED, false,
                 host::onFullClusterChanged, host::showFullClusterHelp);
@@ -432,7 +452,7 @@ final class SettingsScreens extends SharedSettings {
     }
 
     View navigationTestPage() {
-        LinearLayout page = newPage("仪表导航调试", host::showSettings, false);
+        LinearLayout page = newPage("仪表导航调试", host::showSettings);
         navigationOverlayToggle = toggleRow("导航数据悬浮窗", NavigationDataOverlay.PREF_ENABLED, false,
                 host::onNavigationOverlayChanged, host::showNavigationOverlayHelp);
         buildClusterNaviDebugSection();
@@ -559,8 +579,7 @@ final class SettingsScreens extends SharedSettings {
         refreshChecks = null;
     }
 
-    private LinearLayout newPage(String title, Runnable back, boolean settingsRoot) {
-        releasePageViews();
+    private LinearLayout vehiclePage() {
         LinearLayout page = new LinearLayout(host);
         page.setOrientation(LinearLayout.VERTICAL);
         page.setBackgroundColor(0x66000000);
@@ -569,38 +588,55 @@ final class SettingsScreens extends SharedSettings {
                     insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
             return insets;
         });
+        return page;
+    }
 
+    LinearLayout firmwareShell(View content, Runnable exit) {
+        Sidebar sidebar = new Sidebar();
+        sidebar.highlight(sidebar.tabs.indexOfChild(sidebar.box));
+        return settingsShell(sidebar, content, exit, true);
+    }
+
+    private LinearLayout settingsShell(Sidebar sidebar, View content, Runnable back, boolean locked) {
+        LinearLayout page = vehiclePage();
+        String backLabel = locked ? "返回" : "返回软件主页";
+        page.addView(titleBar("设置", backButton(backLabel, back), true),
+                new LinearLayout.LayoutParams(-1, dp(58)));
+        LinearLayout body = new LinearLayout(host);
+        body.addView(sidebar, new LinearLayout.LayoutParams(sidebarWidth(), -1));
+        body.addView(content, new LinearLayout.LayoutParams(0, -1, 1));
+        addSettingsContent(page, body, true, locked);
+        return page;
+    }
+
+    private int paneWidth() {
+        android.content.res.Configuration configuration = host.getResources().getConfiguration();
+        boolean landscape = configuration.orientation
+                == android.content.res.Configuration.ORIENTATION_LANDSCAPE;
+        boolean wide = landscape && configuration.screenWidthDp >= 1120;
+        return landscape
+                ? Math.min(dp(configuration.screenWidthDp), dp(wide ? 1420 : 940))
+                : FrameLayout.LayoutParams.MATCH_PARENT;
+    }
+
+    private FrameLayout titleBar(String title, View leading, boolean vehicleStyle) {
         LinearLayout bar = new LinearLayout(host);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
         bar.setPadding(dp(24), dp(10), dp(24), dp(10));
 
-        String backLabel = settingsRoot ? "返回软件主页" : "返回";
-        View backButton = new Widgets.LinkIcon(host, Widgets.LinkIcon.BACK);
-        backButton.setContentDescription(backLabel);
-        Ui.pressable(backButton);
-        backButton.setFocusable(true);
-        if (android.os.Build.VERSION.SDK_INT >= 26) backButton.setTooltipText(backLabel);
-        backButton.setOnClickListener(view -> back.run());
-        bar.addView(backButton, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        bar.addView(leading, new LinearLayout.LayoutParams(dp(48), dp(48)));
 
         TextView titleView = Ui.text(host, title, 30, Ui.TEXT, false);
         titleView.setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.ITALIC);
         titleView.setPadding(dp(16), 0, dp(8), 0);
         bar.addView(titleView, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
 
-        android.content.res.Configuration configuration = host.getResources().getConfiguration();
-        boolean landscape = configuration.orientation
-                == android.content.res.Configuration.ORIENTATION_LANDSCAPE;
-        boolean wide = landscape && configuration.screenWidthDp >= 1120;
-        int paneWidth = landscape
-                ? Math.min(dp(configuration.screenWidthDp), dp(wide ? 1420 : 940))
-                : FrameLayout.LayoutParams.MATCH_PARENT;
         FrameLayout toolbar = new FrameLayout(host);
-        if (settingsRoot) {
+        if (vehicleStyle) {
             bar.setPadding(dp(24), 0, dp(28), 0);
             titleView.setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD_ITALIC);
-            if (configuration.screenWidthDp >= 900) {
+            if (host.getResources().getConfiguration().screenWidthDp >= 900) {
                 android.widget.TextClock clock = new android.widget.TextClock(host);
                 clock.setFormat12Hour("a h:mm");
                 clock.setFormat24Hour("HH:mm");
@@ -611,16 +647,28 @@ final class SettingsScreens extends SharedSettings {
             }
             toolbar.setBackground(helpArt("help_top_bg"));
             toolbar.addView(bar, new FrameLayout.LayoutParams(-1, -1));
-            page.addView(toolbar, new LinearLayout.LayoutParams(-1, dp(58)));
-            list = new LinearLayout(host);
-            addSettingsContent(page, list, true);
-            secondColumn = group = null;
-            return page;
+        } else {
+            toolbar.setBackground(Ui.pageBackground());
+            toolbar.addView(bar, new FrameLayout.LayoutParams(
+                    paneWidth(), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL));
         }
-        toolbar.setBackground(Ui.pageBackground());
-        toolbar.addView(bar, new FrameLayout.LayoutParams(
-                paneWidth, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL));
-        page.addView(toolbar);
+        return toolbar;
+    }
+
+    private View backButton(String backLabel, Runnable back) {
+        View backButton = new Widgets.LinkIcon(host, Widgets.LinkIcon.BACK);
+        backButton.setContentDescription(backLabel);
+        Ui.pressable(backButton);
+        backButton.setFocusable(true);
+        if (android.os.Build.VERSION.SDK_INT >= 26) backButton.setTooltipText(backLabel);
+        backButton.setOnClickListener(view -> back.run());
+        return backButton;
+    }
+
+    private LinearLayout newPage(String title, Runnable back) {
+        releasePageViews();
+        LinearLayout page = vehiclePage();
+        page.addView(titleBar(title, backButton("返回", back), false));
         View rule = new View(host);
         rule.setBackgroundColor(Ui.DIVIDER);
         page.addView(rule, new LinearLayout.LayoutParams(-1, Math.max(1, dp(1))));
@@ -632,11 +680,11 @@ final class SettingsScreens extends SharedSettings {
         columns.setPadding(dp(24), dp(8), dp(24), dp(24));
         FrameLayout content = new FrameLayout(host);
         FrameLayout.LayoutParams listParams = new FrameLayout.LayoutParams(
-                paneWidth, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+                paneWidth(), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
         content.addView(columns, listParams);
         scroll.addView(content, new ScrollView.LayoutParams(
                 ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.WRAP_CONTENT));
-        addSettingsContent(page, scroll, false);
+        addSettingsContent(page, scroll, false, false);
         group = null;
         return page;
     }
@@ -673,12 +721,19 @@ final class SettingsScreens extends SharedSettings {
         button.setImageDrawable(states);
         button.setScaleType(ImageView.ScaleType.FIT_CENTER);
         button.setContentDescription(description);
-        button.setOnClickListener(v -> action.run());
+        if (action != null) {
+            button.setOnClickListener(v -> action.run());
+        } else {
+            button.setEnabled(false);
+            button.setFocusable(false);
+            button.setClickable(false);
+            button.setAlpha(0.52f);
+        }
         return button;
     }
 
     /** Reserve the bottom strip so scrolling settings never pass under the OEM buttons. */
-    private void addSettingsContent(LinearLayout page, View content, boolean sidebar) {
+    private void addSettingsContent(LinearLayout page, View content, boolean sidebar, boolean locked) {
         FrameLayout frame = new FrameLayout(host);
         page.addView(frame, new LinearLayout.LayoutParams(-1, 0, 1));
         if (sidebar) {
@@ -693,7 +748,7 @@ final class SettingsScreens extends SharedSettings {
         FrameLayout.LayoutParams viewport = new FrameLayout.LayoutParams(-1, -1);
         viewport.bottomMargin = height;
         frame.addView(content, viewport);
-        frame.addView(vehicleFooter(null), new FrameLayout.LayoutParams(-1, height, Gravity.BOTTOM));
+        frame.addView(vehicleFooter(null, locked), new FrameLayout.LayoutParams(-1, height, Gravity.BOTTOM));
     }
 
     private int footerHeight() {
@@ -702,10 +757,14 @@ final class SettingsScreens extends SharedSettings {
     }
 
     LinearLayout vehicleFooter(View connectionState) {
+        return vehicleFooter(connectionState, false);
+    }
+
+    private LinearLayout vehicleFooter(View connectionState, boolean locked) {
         int height = footerHeight();
         LinearLayout footer = new LinearLayout(host);
         footer.setGravity(Gravity.CENTER_VERTICAL);
-        footer.addView(cornerButton("home", "返回车机主页", host::goToCarHome),
+        footer.addView(cornerButton("home", "返回车机主页", locked ? null : host::goToCarHome),
                 new LinearLayout.LayoutParams(height, height));
         if (connectionState != null) {
             View divider = new View(host);
@@ -718,11 +777,11 @@ final class SettingsScreens extends SharedSettings {
         actions.setBackground(helpArt("bg_bottom_right"));
         actions.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
         int width = height * 112 / 105;
-        actions.addView(cornerButton("di_button_user", "用户中心", host::openVehicleUserCenter),
+        actions.addView(cornerButton("di_button_user", "用户中心", locked ? null : host::openVehicleUserCenter),
                 new LinearLayout.LayoutParams(width, -1));
         View endButton;
         if (connectionState == null) {
-            endButton = cornerButton("di_button_yuyin", "原车语音", host::startVehicleVoice);
+            endButton = cornerButton("di_button_yuyin", "原车语音", locked ? null : host::startVehicleVoice);
         } else {
             endButton = new Widgets.LinkIcon(host, Widgets.LinkIcon.GEAR, Ui.TEXT);
             endButton.setContentDescription("设置");

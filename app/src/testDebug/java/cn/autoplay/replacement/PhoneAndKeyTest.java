@@ -185,6 +185,71 @@ public class PhoneAndKeyTest {
         assertEquals("CarLogo/Audi.png", prefs.getString("CarPlayOEMIconPath", ""));
     }
 
+    @Test public void firmwareProgressBlocksExitAndWaitsForRebootOnBothEditions() {
+        var activity = startActivity();
+        try {
+            MainActivity main = activity.get();
+            main.showSettings();
+            if (S111) find(main, "盒子配置").performClick();
+            service.firmwareStatus = 1;
+            service.firmwareProgress = 68;
+            callInstanceMethod(main, "syncFirmwareState", ClassParameter.from(ConnectionService.class, service));
+            CarPlayActivity.FirmwarePage page = getField(main, "firmwarePage");
+            assertEquals(!S111, page instanceof UpgradeProgressPage);
+            if (S111) {
+                assertTrue(find(main, "盒子配置").isSelected());
+                assertFalse(find(main, "仪表投射").isClickable());
+                for (String control : new String[]{"返回车机主页", "用户中心", "原车语音"}) {
+                    assertFalse(find(main, control).isEnabled());
+                }
+                assertTrue(find(main, "返回").performClick());
+                assertTrue(page.root().isShown());
+            }
+            assertTrue(find(main, "68%").isShown());
+            assertTrue(find(main, "升级过程中请勿拔出盒子或断开电源").isShown());
+            var exits = new ArrayList<View>();
+            page.root().findViewsWithText(exits, "退出升级页", View.FIND_VIEWS_WITH_TEXT);
+            assertTrue(exits.stream().noneMatch(View::isShown));
+            main.onBackPressed();
+            assertTrue(page.root().isShown());
+
+            service.firmwareStatus = 2;
+            service.firmwareProgress = 100;
+            callInstanceMethod(main, "syncFirmwareState", ClassParameter.from(ConnectionService.class, service));
+            assertTrue(find(main, "100%").isShown());
+            assertTrue(find(main, "升级成功，正在重启盒子…").isShown());
+            assertTrue(find(main, "退出升级页").performClick());
+            assertFalse(page.root().isShown());
+            if (S111) assertTrue(find(main, "盒子配置").isSelected());
+            assertTrue(writes.isEmpty());
+        } finally {
+            activity.pause().stop().destroy();
+        }
+    }
+
+    @Test public void failedFirmwareUpgradeShowsReasonAndAllowsBack() {
+        var activity = startActivity();
+        try {
+            MainActivity main = activity.get();
+            if (S111) {
+                main.showSettings();
+                find(main, "仪表投射").performClick();
+            }
+            service.firmwareStatus = 7;
+            service.firmwareProgress = -1;
+            callInstanceMethod(main, "syncFirmwareState", ClassParameter.from(ConnectionService.class, service));
+            assertTrue(find(main, "升级失败").isShown());
+            assertTrue(find(main, "盒子报告升级失败，请稍后重试或使用 U 盘升级").isShown());
+            assertTrue(find(main, "退出升级页").isShown());
+            main.onBackPressed();
+            assertFalse((boolean) getField(main, "firmwarePageVisible"));
+            if (S111) assertTrue(find(main, "仪表投射").isSelected());
+            assertTrue(writes.isEmpty());
+        } finally {
+            activity.pause().stop().destroy();
+        }
+    }
+
     @Test public void upgradeRebootHonorsEditionPreference() throws Exception {
         service.getSharedPreferences("MainActivity", 0).edit().putBoolean("reboot_after_upgrade", false).commit();
         setField(session, "protocolReady", false);

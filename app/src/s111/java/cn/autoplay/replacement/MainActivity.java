@@ -17,6 +17,10 @@ public final class MainActivity extends CarPlayActivity {
         return new SettingsScreens(this);
     }
 
+    @Override FirmwarePage createFirmwarePage(String title, String warning, Runnable exit) {
+        return new S111FirmwarePage(this, screens, title, warning, exit);
+    }
+
     @Override void configureWindow() {
         if (Build.VERSION.SDK_INT >= 21) {
             getWindow().setStatusBarColor(Ui.BG_TOP);

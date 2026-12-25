@@ -38,11 +38,11 @@ android {
     productFlavors {
         standard {
             dimension "edition"
-            manifestPlaceholders = [launcherIcon: "playauto_launcher", updateVariant: "standard"]
+            manifestPlaceholders = [updateVariant: "standard"]
         }
         s111 {
             dimension "edition"
-            manifestPlaceholders = [launcherIcon: "playauto_s111", updateVariant: "s111"]
+            manifestPlaceholders = [updateVariant: "s111"]
         }
     }
 

@@ -1,7 +1,7 @@
 {
-  "version": "2026.12.25.1647",
+  "version": "2026.12.25.1655",
   "versionCode": 26122516,
-  "url": "https://github.com/CuiYao631/playauto/releases/download/v2026.12.25.1647/AppleCarplay-Release.apk",
-  "notes": "适配 S111 原车风格的盒子固件升级页，统一两版桌面图标\n",
-  "urlS111": "https://github.com/CuiYao631/playauto/releases/download/v2026.12.25.1647/AppleCarplay-S111.apk"
+  "url": "https://github.com/CuiYao631/playauto/releases/download/v2026.12.25.1655/AppleCarplay-Release.apk",
+  "notes": "docs: 精简 README，补充标准版与 S111 版界面对比和下载入口\n",
+  "urlS111": "https://github.com/CuiYao631/playauto/releases/download/v2026.12.25.1655/AppleCarplay-S111.apk"
 }

@@ -1,7 +1,7 @@
 {
-  "version": "2026.12.22.1006",
-  "versionCode": 26122210,
-  "url": "https://github.com/CuiYao631/playauto/releases/download/v2026.12.22.1006/AppleCarplay-Release.apk",
-  "notes": "完善开机 USB 检测与自动重连，修复大灯联动及状态误报\n\n打开 USB 通道后等待两秒再复查设备和授权，处理重新枚举、授权回调丢失和空载荷。服务在主页启动前也能读取投屏尺寸。\n\n按原车导航配置读取启动时的 car_mode，持续读取失败时重新绑定 MCU，同步刷新环境检测并记录灯光变化。补充两版回归测试。\n",
-  "urlS111": "https://github.com/CuiYao631/playauto/releases/download/v2026.12.22.1006/AppleCarplay-S111.apk"
+  "version": "2026.12.25.0915",
+  "versionCode": 26122509,
+  "url": "https://github.com/CuiYao631/playauto/releases/download/v2026.12.25.0915/AppleCarplay-Release.apk",
+  "notes": "移除副屏视频悬浮窗，在仪表导航调试中独立显示导航和歌词\n\n标准版和 S111 版共用可拖动的导航数据悬浮窗。无歌词时显示歌曲和歌手，断开后清空内容，关闭窗口或拒绝授权时同步开关。\n",
+  "urlS111": "https://github.com/CuiYao631/playauto/releases/download/v2026.12.25.0915/AppleCarplay-S111.apk"
 }

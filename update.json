@@ -1,7 +1,7 @@
 {
-  "version": "2026.12.25.1655",
-  "versionCode": 26122516,
-  "url": "https://github.com/CuiYao631/playauto/releases/download/v2026.12.25.1655/AppleCarplay-Release.apk",
-  "notes": "docs: 精简 README，补充标准版与 S111 版界面对比和下载入口\n",
-  "urlS111": "https://github.com/CuiYao631/playauto/releases/download/v2026.12.25.1655/AppleCarplay-S111.apk"
+  "version": "2026.12.28.0814",
+  "versionCode": 26122808,
+  "url": "https://github.com/CuiYao631/playauto/releases/download/v2026.12.28.0814/AppleCarplay-Release.apk",
+  "notes": "修复 CarPlay 返回投屏黑屏和来电弹窗残留，S111 默认启用大灯联动\n\n显示层就绪后请求关键帧，首帧输出后停止重试。投屏时隐藏来电弹窗，方控挂断命令写入成功后收起对应弹窗。\n\n按版本设置夜间模式默认值，保留用户已选模式。补充回归测试和协议说明。\n",
+  "urlS111": "https://github.com/CuiYao631/playauto/releases/download/v2026.12.28.0814/AppleCarplay-S111.apk"
 }

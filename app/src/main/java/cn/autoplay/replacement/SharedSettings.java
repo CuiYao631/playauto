@@ -1,21 +1,16 @@
 package cn.autoplay.replacement;
 
 import android.app.AlertDialog;
-import android.content.Intent;
 import android.content.SharedPreferences;
 import android.media.MediaCodecInfo;
-import android.view.Gravity;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.View;
 import android.view.KeyEvent;
-import android.widget.EditText;
 import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.Switch;
 import android.widget.TextView;
-
-import java.util.Collections;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
 
 /** Both editions provide the rows and controls. Settings and device commands stay here. */
 abstract class SharedSettings {
@@ -27,11 +22,41 @@ abstract class SharedSettings {
     abstract void sliderRow(String title, int max, String key, int defaultValue, String unit,
             MainActivity.IntListener listener);
     abstract void choiceRow(String title, String key, String[] choices, int defaultIndex, Runnable changed);
-    abstract void toggleRow(String title, String key, boolean initial, MainActivity.BooleanListener listener);
+    abstract Switch toggleRow(String title, String key, boolean initial,
+            MainActivity.BooleanListener listener, Runnable help);
+
+    final void toggleRow(String title, String key, boolean initial, MainActivity.BooleanListener listener) {
+        toggleRow(title, key, initial, listener, null);
+    }
 
     LinearLayout list;
-    android.widget.Switch gpsToggle;
-    android.widget.Switch navigationOverlayToggle;
+    AdvancedSettings advanced;
+
+    Switch addSwitch(LinearLayout row, String label) {
+        Switch toggle = new Switch(host);
+        toggle.setContentDescription(label);
+        row.addView(toggle);
+        return toggle;
+    }
+
+    final void updateAdvancedStatus() {
+        if (advanced != null) advanced.refresh();
+    }
+
+    final void updateAdvancedUsb() {
+        if (advanced != null) advanced.refreshUsb();
+    }
+
+    Switch gpsToggle;
+    Switch navigationOverlayToggle;
+
+    final void addNavigationSettings() {
+        navigationOverlayToggle = toggleRow("导航数据悬浮窗", NavigationDataOverlay.PREF_ENABLED, false,
+                host::onNavigationOverlayChanged, host::showNavigationOverlayHelp);
+        gpsToggle = toggleRow("车机 GPS 定位共享", CarGps.PREF_ENABLED, false,
+                host::onGpsSharingChanged, host::showGpsSharingHelp);
+        toggleRow("歌曲封面显示", S111AlbumCover.PREF_ENABLED, true, host::onAlbumCoverChanged);
+    }
 
     final void syncNavigationOverlayToggle() {
         if (navigationOverlayToggle != null) {
@@ -48,11 +73,15 @@ abstract class SharedSettings {
     }
 
     final void addAudioSettings() {
-        section("交互与音频");
+        section("音频");
+        toggleRow(MicrophoneEffects.Feature.NS.title, MicrophoneEffects.Feature.NS.key, true,
+                enabled -> host.onMicrophoneEffectsChanged());
+        toggleRow(MicrophoneEffects.Feature.AEC.title, MicrophoneEffects.Feature.AEC.key, true,
+                enabled -> host.onMicrophoneEffectsChanged());
+        choiceRow(MicrophoneEffects.Feature.AGC.title, MicrophoneEffects.Feature.AGC.key,
+                new String[]{"跟随系统", "开启", "关闭"}, MicrophoneEffects.SYSTEM,
+                host::onMicrophoneEffectsChanged);
         sliderRow("麦克风增益", 30, "mic_gain_db", 0, "dB", host::onMicGainChanged);
-        Button preview = Ui.button(host, "测试来电弹窗", false);
-        preview.setOnClickListener(view -> host.previewIncomingCall());
-        addRow(preview);
         sliderRow("媒体播放增益", 100, "audio_output_gain", 100, "%", host::onOutputGainChanged);
         choiceRow("媒体延迟", "media_delay_choice",
                 new String[]{"0 ms", "100 ms", "200 ms", "500 ms", "1000 ms"}, 0, () -> {
@@ -66,12 +95,100 @@ abstract class SharedSettings {
                 host::onNavigationGainChanged);
     }
 
+    private final Handler checkHandler = new Handler(Looper.getMainLooper());
+    private final EnvironmentPanel.Row[] microphoneChecks =
+            new EnvironmentPanel.Row[MicrophoneEffects.Feature.values().length];
+    private EnvironmentPanel.Row mcuRow;
+    private EnvironmentPanel.Row gpsRow;
+    private Runnable refreshChecks;
+    private EnvironmentPanel environment;
+
+    final void addEnvironmentCheck() {
+        environment = new EnvironmentPanel(host, list, () -> {
+            host.requestEnvironmentMicrophone();
+            refreshEnvironmentCheck();
+        });
+        LinearLayout vehicle = environment.optionalGroup(EnvironmentPanel.Icon.CAR, "原车组件");
+        EnvironmentPanel.Row cluster = environment.optionalRow(vehicle, "仪表导航");
+        mcuRow = environment.optionalRow(vehicle, "大灯联动");
+        gpsRow = environment.optionalRow(vehicle, "车机 GPS");
+
+        LinearLayout audio = environment.optionalGroup(EnvironmentPanel.Icon.AUDIO, "麦克风处理");
+        for (MicrophoneEffects.Feature feature : MicrophoneEffects.Feature.values()) {
+            microphoneChecks[feature.ordinal()] = environment.optionalRow(audio, feature.title);
+        }
+
+        refreshChecks = () -> {
+            if (!environment.isShown() || host.isFinishing() || host.isDestroyed()) return;
+            environment.showBasicResults(host.checkMicrophone(), host.checkUsb(), checkDecoder());
+
+            CheckResult component = host.checkClusterComponents();
+            cluster.show(component.ok ? "已启用" : "不可用", component.ok ? Ui.SUCCESS : Ui.TEXT_SECONDARY,
+                    component.ok ? "仪表服务组件已安装并启用" : "仪表服务未安装或已停用");
+            refreshMcuCheck();
+            refreshGpsCheck();
+            refreshMicrophoneChecks();
+        };
+    }
+
+    void refreshEnvironmentCheck() {
+        if (refreshChecks == null) return;
+        environment.checking();
+        checkHandler.removeCallbacks(refreshChecks);
+        checkHandler.postDelayed(refreshChecks, 200);
+    }
+
+    final void refreshGpsCheck() {
+        if (gpsRow == null || !gpsRow.badge.isShown()) return;
+        if (!prefs().getBoolean(CarGps.PREF_ENABLED, false)) {
+            gpsRow.show("未开启", Ui.TEXT_SECONDARY, "可在导航设置中开启定位共享");
+            return;
+        }
+        CheckResult result = host.checkGps();
+        gpsRow.show(result.ok ? "已定位" : "未定位", result.ok ? Ui.SUCCESS : Ui.TEXT_SECONDARY,
+                result.text.replace("已定位 · ", ""));
+    }
+
+    final void refreshMcuCheck() {
+        if (mcuRow == null || !mcuRow.badge.isShown()) return;
+        CheckResult result = host.checkMcu();
+        mcuRow.show(result.label, result.ok ? Ui.SUCCESS : Ui.TEXT_SECONDARY,
+                result.text.replace("不可用：", ""));
+    }
+
+    final void refreshMicrophoneChecks() {
+        if (microphoneChecks[0] == null || !microphoneChecks[0].badge.isShown()) return;
+        for (MicrophoneEffects.Feature feature : MicrophoneEffects.Feature.values()) {
+            MicrophoneEffects.Status status = host.connectionService == null
+                    ? feature.idleStatus() : host.connectionService.microphoneEffectStatus(feature);
+            int mode = feature.configuredMode(prefs());
+            String setting = "应用设置 · " + (mode == MicrophoneEffects.SYSTEM ? "跟随系统"
+                    : mode == MicrophoneEffects.ON ? "开启" : "关闭");
+            microphoneChecks[feature.ordinal()].show(status.text,
+                    status == MicrophoneEffects.Status.ENABLED ? Ui.SUCCESS : Ui.TEXT_SECONDARY, setting);
+        }
+    }
+
+    final void releaseEnvironmentCheck() {
+        if (refreshChecks != null) checkHandler.removeCallbacks(refreshChecks);
+        refreshChecks = null;
+        environment = null;
+        mcuRow = gpsRow = null;
+        java.util.Arrays.fill(microphoneChecks, null);
+    }
+
     static final class CheckResult {
         final boolean ok;
+        final String label;
         final String text;
 
         CheckResult(boolean ok, String text) {
+            this(ok, ok ? "可用" : "不可用", text);
+        }
+
+        CheckResult(boolean ok, String label, String text) {
             this.ok = ok;
+            this.label = label;
             this.text = text;
         }
     }
@@ -103,10 +220,10 @@ abstract class SharedSettings {
                 }
             }
             if (bestWidth == 0) {
-                if (found) return new CheckResult(true, "支持 H.264；此系统无法查询分辨率上限");
+                if (found) return new CheckResult(true, "H.264 · 分辨率上限未知");
                 return new CheckResult(false, "未找到 H.264 解码器");
             }
-            return new CheckResult(true, "解码能力: " + bestWidth + "x" + bestHeight);
+            return new CheckResult(true, "H.264 · " + bestWidth + " × " + bestHeight);
         } catch (RuntimeException exception) {
             return new CheckResult(false, "解码器查询失败");
         }
@@ -468,373 +585,5 @@ abstract class SharedSettings {
     static Integer parseAndroidKeyCode(String key, String prefix) {
         AndroidBinding binding = parseAndroidBinding(key, prefix);
         return binding == null ? null : binding.keyCode;
-    }
-
-
-    // Manual cluster tests share the active session with ConnectionService.
-    /**
-     * 仪表导航调试用的状态机。
-     *
-     * <p>优先复用 {@link ConnectionService} 里的共享实例：自动桥接和手工调试
-     * 必须看到同一个 {@code active} 状态，否则手工点过 ① 之后自动逻辑会重复发 ①。
-     * 服务未就绪（未连接）时退回本地实例，页面仍可操作。
-     */
-    private ClusterNavi clusterNaviInstance;
-
-    private ClusterNavi clusterNavi() {
-        ClusterNavi shared = host.clusterNavi();
-        if (shared != null) {
-            clusterNaviInstance = shared;
-        } else if (clusterNaviInstance == null) {
-            clusterNaviInstance = new ClusterNavi();
-        }
-        return clusterNaviInstance;
-    }
-    /** 当前选中的仪表图标 ID，默认左转（规范 §6.1，已实车验证）。 */
-    private int clusterNaviIconId = 27;
-    private TextView clusterNaviStatus;
-    private TextView clusterNaviIconValue;
-    private TextView clusterNaviStateLabel;
-    private EditText clusterNaviDistance;
-    private EditText clusterRemainingMeters;
-    private EditText clusterRemainingSeconds;
-
-    final void releaseClusterViews() {
-        // 仪表调试的视图引用随页面重建失效，状态机本身（clusterNavi）要保留
-        clusterNaviStatus = null;
-        clusterNaviIconValue = null;
-        clusterNaviStateLabel = null;
-        clusterNaviDistance = null;
-        clusterRemainingMeters = clusterRemainingSeconds = null;
-    }
-
-    /**
-     * 仪表导航调试区（规范 {@code docs/仪表导航控制说明.md}）。
-     *
-     * <p>旧版只发 {@code NAVIGATION_UPDATES}(②)、从不发 {@code 10001} 摘要(③)，
-     * 按规范 §4.1「只发 ② 不发 ③，仪表不会更新」，等于从未真正可用。这里改为
-     * 完整的 ①→②③→④ 序列，并按 §8 加状态机保护。
-     */
-    final void buildClusterNaviDebugSection() {
-        section("仪表手动测试");
-        TextView warning = Ui.text(host, "仅在车辆停稳时测试。这是向原车仪表投送导航，"
-                + "无需连接盒子。\n"
-                + "顺序必须是 ① 开始 → ②③ 发送 → ④ 结束；只发 ② 不发 ③ 仪表不会更新。\n"
-                + "广播提交不代表仪表已接收，实际效果请观察仪表。", 13, Ui.TEXT_SECONDARY, false);
-        warning.setPadding(dp(8), dp(12), dp(8), dp(12));
-        list.addView(warning);
-
-        clusterNaviStatus = Ui.text(host, "", 13, Ui.TEXT_SECONDARY, false);
-        clusterNaviStatus.setTextIsSelectable(true);
-        clusterNaviStatus.setPadding(dp(8), dp(4), dp(8), dp(4));
-        clusterNaviStateLabel = Ui.text(host, "", 12, Ui.TEXT_SECONDARY, false);
-        clusterNaviStateLabel.setPadding(dp(8), 0, dp(8), dp(8));
-        LinearLayout statusCard = Ui.card(host);
-        statusCard.addView(clusterNaviStatus);
-        statusCard.addView(clusterNaviStateLabel);
-        list.addView(statusCard);
-
-        Button checkComponents = clusterNaviButton("原车组件自检", false,
-                view -> checkClusterComponents());
-        Button startNavigation = clusterNaviButton("① 开始导航", true, view -> {
-            sendClusterMessages(host, clusterNavi().start(), "① 开始导航");
-            refreshClusterNaviStatus();
-        });
-        addClusterNaviButtonRow(checkComponents, startNavigation);
-
-        // 图标选择：47 项较多，用弹窗列表而不是下拉框
-        LinearLayout iconRow = baseRow(true);
-        iconRow.addView(title("② 转向图标"), grow());
-        clusterNaviIconValue = Ui.text(host, "", 13, Ui.ACCENT, false);
-        iconRow.addView(clusterNaviIconValue);
-        iconRow.setOnClickListener(view -> showClusterIconPicker());
-        addRow(iconRow);
-
-        clusterNaviDistance = clusterNumberRow("路口距离（米）", "300");
-        if (prefs().getBoolean(FullClusterNavigation.PREF_ENABLED, false)) {
-            clusterRemainingMeters = clusterNumberRow("剩余距离（米）", "3500");
-            clusterRemainingSeconds = clusterNumberRow("剩余时间（秒）", "600");
-        }
-
-        Button sendTurn = clusterNaviButton("②③ 发送", true,
-                view -> sendClusterTurnAndFlush());
-        sendTurn.setContentDescription("②③ 发送转向和摘要，触发提交");
-        Button endNavigation = clusterNaviButton("④ 结束", false,
-                view -> {
-                    if (host.connectionService != null) host.connectionService.endFullClusterTest();
-                    sendClusterMessages(host, clusterNavi().stop(), "④ 结束导航");
-                    refreshClusterNaviStatus();
-                });
-        endNavigation.setContentDescription("④ 结束导航，清除图标");
-        Button exitNavigation = clusterNaviButton("退出导航", false, view -> {
-            if (host.connectionService != null) host.connectionService.endFullClusterTest();
-            // 规范 §4.2 可选项：直接让原车退出导航
-            Map<String, Object> extras = new LinkedHashMap<>();
-            extras.put("KEY_TYPE", ClusterNavi.KEY_TYPE_STATE);
-            extras.put("EXTRA_STATE", 2);
-            sendClusterMessages(host, Collections.singletonList(
-                    new ClusterNavi.Message(ClusterNavi.ACT_STANDARD, extras)), "退出导航");
-        });
-        exitNavigation.setContentDescription("退出导航，可选，EXTRA_STATE=2");
-        addClusterNaviButtonRow(sendTurn, endNavigation, exitNavigation);
-
-        refreshClusterNaviStatus();
-    }
-
-    private EditText clusterNumberRow(String label, String initial) {
-        LinearLayout row = baseRow(false);
-        row.addView(title(label), grow());
-        EditText field = new EditText(host);
-        field.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
-        field.setSingleLine(true);
-        field.setText(initial);
-        field.setTextSize(14);
-        field.setGravity(Gravity.END);
-        field.setWidth(dp(96));
-        field.setContentDescription(label);
-        row.addView(field);
-        addRow(row);
-        return field;
-    }
-
-    private void addClusterNaviButtonRow(Button... buttons) {
-        LinearLayout row = new LinearLayout(host);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setPadding(dp(8), dp(6), dp(8), dp(6));
-        for (int i = 0; i < buttons.length; i++) {
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1);
-            if (i > 0) params.leftMargin = dp(6);
-            row.addView(buttons[i], params);
-        }
-        addRow(row);
-    }
-
-    private Button clusterNaviButton(String label, boolean primary,
-            View.OnClickListener listener) {
-        Button button = Ui.button(host, label, primary);
-        button.setMinimumHeight(dp(48));
-        button.setPadding(dp(8), dp(8), dp(8), dp(8));
-        button.setOnClickListener(listener);
-        return button;
-    }
-
-    /** ②③ 必须成对发送（规范 §4.1），所以两者合成一个按钮。 */
-    private void sendClusterTurnAndFlush() {
-        int iconId = clusterNaviIconId;
-        ClusterNaviIcons.Icon icon = ClusterNaviIcons.find(iconId);
-        if (icon == null) {
-            android.widget.Toast.makeText(host, "请先选择转向图标",
-                    android.widget.Toast.LENGTH_SHORT).show();
-            return;
-        }
-        if (!ClusterNaviIcons.selectable(icon)) {
-            setClusterNaviMessage(icon.label + "（ID " + icon.id + "）不显示："
-                    + icon.excluded + "，请换一个图标。", Ui.WARNING);
-            return;
-        }
-        int distance;
-        try {
-            distance = Integer.parseInt(clusterNaviDistance.getText().toString().trim());
-        } catch (NumberFormatException exception) {
-            setClusterNaviMessage("路口距离必须是整数（1~" + ClusterNavi.MAX_DISTANCE + " 米）",
-                    Ui.WARNING);
-            return;
-        }
-        if (!clusterNavi().isActive()) {
-            setClusterNaviMessage("未开始导航，已忽略。请先点 ① 开始导航。", Ui.WARNING);
-            return;
-        }
-        boolean full = clusterRemainingMeters != null && clusterRemainingSeconds != null;
-        int meters = distance, seconds = 0;
-        if (full) {
-            try {
-                meters = Integer.parseInt(clusterRemainingMeters.getText().toString().trim());
-                seconds = Integer.parseInt(clusterRemainingSeconds.getText().toString().trim());
-            } catch (NumberFormatException exception) {
-                setClusterNaviMessage("剩余距离和时间都需要填写整数。", Ui.WARNING);
-                return;
-            }
-            if (meters < 0 || meters > FullClusterNavigation.MAX_METERS
-                    || seconds < 0 || seconds > FullClusterNavigation.MAX_SECONDS) {
-                setClusterNaviMessage("剩余距离范围 0～" + FullClusterNavigation.MAX_METERS
-                        + " 米，剩余时间范围 0～" + FullClusterNavigation.MAX_SECONDS + " 秒。", Ui.WARNING);
-                return;
-            }
-        }
-        List<ClusterNavi.Message> messages;
-        try {
-            messages = ClusterNavi.combine(
-                    clusterNavi().turn(iconId, distance),
-                    clusterNavi().flush(meters, seconds, ClusterNaviBridge.remainText(seconds), 0, "", ""));
-        } catch (IllegalArgumentException exception) {
-            setClusterNaviMessage(exception.getMessage(), Ui.WARNING);
-            return;
-        }
-        clusterNaviDistance.clearFocus();
-        boolean sent = sendClusterMessages(host, messages,
-                "②③ " + ClusterNaviIcons.describe(icon) + "，" + distance + " 米");
-        if (sent && full) {
-            if (host.connectionService != null) {
-                host.connectionService.testFullCluster(iconId, distance, meters, seconds);
-            } else {
-                setClusterNaviMessage("连接服务未就绪，仅已发送普通广播。", Ui.WARNING);
-            }
-        }
-        refreshClusterNaviStatus();
-    }
-
-    private void showClusterIconPicker() {
-        List<ClusterNaviIcons.Icon> icons = ClusterNaviIcons.SELECTABLE;
-        String[] labels = new String[icons.size()];
-        int checked = 0;
-        for (int index = 0; index < labels.length; index++) {
-            ClusterNaviIcons.Icon icon = icons.get(index);
-            labels[index] = ClusterNaviIcons.describe(icon);
-            if (icon.id == clusterNaviIconId) {
-                checked = index;
-            }
-        }
-        new AlertDialog.Builder(host)
-                .setTitle("选择转向图标（规范 §6）")
-                .setSingleChoiceItems(labels, checked, (dialog, which) -> {
-                    clusterNaviIconId = icons.get(which).id;
-                    dialog.dismiss();
-                    refreshClusterNaviStatus();
-                })
-                .setNegativeButton("取消", null)
-                .show();
-    }
-
-    /**
-     * 原车组件自检（规范 §4.5）。
-     *
-     * <p>只报告 {@code tsetservices} 的安装/启用状态——实测没有
-     * {@code com.chinatsp.dual.service} 也能操控仪表，检测它只会误报。
-     *
-     * <p><b>「已安装」不等于「服务在运行」</b>：接收器是动态注册的，
-     * 普通广播不会拉起这些服务。
-     */
-    private void checkClusterComponents() {
-        String[] packages = VehicleComponents.CLUSTER_PACKAGES;
-        StringBuilder report = new StringBuilder("原车组件自检（仅安装/启用状态，"
-                + "不代表服务在运行）：");
-        for (String packageName : packages) {
-            VehicleComponents.Presence state = VehicleComponents.presence(host, packageName);
-            report.append('\n').append(packageName).append('：')
-                    .append(VehicleComponents.describe(state));
-            android.util.Log.i("AutoPlayClusterNavi",
-                    packageName + " → " + VehicleComponents.describe(state));
-        }
-        report.append("\n\n本项只影响仪表能否收到广播。未安装/禁用时先诊断原车服务，"
-                + "不要改本应用的协议字段。");
-        setClusterNaviMessage(report.toString(), Ui.TEXT_SECONDARY);
-    }
-
-    /**
-     * 按 {@link ClusterNavi.Message} 组装并发送广播。
-     *
-     * <p>{@code putExtra} 必须传<b>基本类型 int</b>：传装箱的 {@code Integer} 会走
-     * {@code Serializable} 重载，原车用 {@code getIntExtra} 读会拿到默认值，
-     * 表现为「发出去了但没反应」（规范 §2.2）。
-     */
-    private boolean sendClusterMessages(android.content.Context context,
-            List<ClusterNavi.Message> messages, String label) {
-        if (messages.isEmpty()) {
-            setClusterNaviMessage("没有可发送的消息（" + label + "）"
-                    + "\n未开始导航时 ②③④ 都会被忽略，请先点 ①。", Ui.WARNING);
-            return false;
-        }
-        StringBuilder text = new StringBuilder();
-        int sent = 0;
-        for (ClusterNavi.Message message : messages) {
-            Intent intent = new Intent(message.action);
-            for (Map.Entry<String, Object> entry : message.extras.entrySet()) {
-                Object value = entry.getValue();
-                if (value instanceof Integer) {
-                    // 关键：intValue() 让重载解析到 putExtra(String, int)
-                    intent.putExtra(entry.getKey(), ((Integer) value).intValue());
-                } else {
-                    intent.putExtra(entry.getKey(), String.valueOf(value));
-                }
-            }
-            try {
-                context.sendBroadcast(intent);
-                sent++;
-                text.append("TX ").append(message).append('\n');
-            } catch (SecurityException exception) {
-                android.util.Log.e("AutoPlayClusterNavi", "广播被拒绝：" + message.action, exception);
-                setClusterNaviMessage("发送失败（SecurityException）：" + exception
-                        + "\n" + message.action, Ui.ERROR);
-                return false;
-            }
-        }
-        String time = new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.ROOT)
-                .format(new java.util.Date());
-        String summary = time + " 已发送 " + sent + " 条：" + label
-                + "\n" + text + "仅表示本应用调用了发送，不代表仪表已切换。";
-        android.util.Log.i("AutoPlayClusterNavi", label + " → " + text);
-        setClusterNaviMessage(summary, Ui.TEXT_SECONDARY);
-        return true;
-    }
-
-    private void setClusterNaviMessage(String message, int color) {
-        if (clusterNaviStatus == null) {
-            return;
-        }
-        clusterNaviStatus.setText(message);
-        clusterNaviStatus.setTextColor(color);
-    }
-
-    /** 刷新图标/状态显示，让「未开始导航」这类前置条件一眼可见。 */
-    private void refreshClusterNaviStatus() {
-        if (clusterNaviIconValue != null) {
-            ClusterNaviIcons.Icon icon = ClusterNaviIcons.find(clusterNaviIconId);
-            clusterNaviIconValue.setText(icon == null
-                    ? "未选择"
-                    : icon.label + " · ID " + icon.id);
-        }
-        if (clusterNaviStateLabel != null) {
-            clusterNaviStateLabel.setText(clusterNavi().isActive() ? "导航中（可发 ②③）" : "未开始");
-            clusterNaviStateLabel.setTextColor(clusterNavi().isActive() ? Ui.ACCENT : Ui.TEXT_SECONDARY);
-        }
-        if (clusterNaviStatus != null && clusterNaviStatus.getText().length() == 0) {
-            setClusterNaviMessage("尚未发送。顺序：① → ②③ → ④。", Ui.TEXT_SECONDARY);
-        }
-    }
-
-    /**
-     * Activity 销毁时的仪表收尾。
-     *
-     * <p>状态机现在由 {@link ConnectionService} 持有（盒子断开时才真正结束导航），
-     * <b>不能</b>在这里 {@code stop()}：那会让每次退出界面都把仪表清掉，而导航还在继续。
-     *
-     * <p>只有在拿到的是本地兜底实例（服务未就绪）时才需要显式收尾，避免仪表停住。
-     */
-    void releaseClusterNavi() {
-        if (host.clusterNavi() != null) {
-            return;
-        }
-        if (!clusterNavi().isActive()) {
-            return;
-        }
-        List<ClusterNavi.Message> messages = clusterNavi().stop();
-        for (ClusterNavi.Message message : messages) {
-            Intent intent = new Intent(message.action);
-            for (Map.Entry<String, Object> entry : message.extras.entrySet()) {
-                Object value = entry.getValue();
-                if (value instanceof Integer) {
-                    intent.putExtra(entry.getKey(), ((Integer) value).intValue());
-                } else {
-                    intent.putExtra(entry.getKey(), String.valueOf(value));
-                }
-            }
-            try {
-                host.sendBroadcast(intent);
-            } catch (SecurityException exception) {
-                android.util.Log.e("AutoPlayClusterNavi", "退出时清除仪表失败", exception);
-            }
-        }
-        android.util.Log.i("AutoPlayClusterNavi", "页面销毁，已发送仪表导航结束");
     }
 }

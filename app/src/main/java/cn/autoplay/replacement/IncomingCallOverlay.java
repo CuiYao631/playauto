@@ -48,9 +48,9 @@ final class IncomingCallOverlay {
     void setProjectionVisible(boolean visible) {
         if (projectionVisible == visible) return;
         projectionVisible = visible;
-        // 投屏页由 CarPlay 自己显示来电。只收起窗口，保留仍在响铃的来电和联系人。
+        // 投屏由 CarPlay 展示电话界面，离开投屏时恢复同一通来电或通话。
         if (visible) dismiss();
-        else if (current != null && current.ringing()) showBanner(current);
+        else refreshBanner();
     }
 
     void onCallChanged(BoxProtocolSession.IncomingCall call) {
@@ -58,29 +58,36 @@ final class IncomingCallOverlay {
             close();
             return;
         }
-        dismiss();
-        if (current != call && SystemClock.elapsedRealtime() - callerUpdated > CALLER_LEAD_MS) {
-            clearCaller();
+        if (current != call) {
+            dismiss();
+            if (SystemClock.elapsedRealtime() - callerUpdated > CALLER_LEAD_MS) clearCaller();
+            current = call;
         }
-        current = call;
-        if (call.ringing()) showBanner(call);
+        refreshBanner();
     }
 
-    void preview() {
-        // Preview buttons capture a null call, never a live USB session.
-        close();
-        showBanner(null);
+    private void refreshBanner() {
+        if (projectionVisible || current == null) return;
+        boolean ringing = current.ringing();
+        if (!ringing && !current.connected()) {
+            dismiss();
+            return;
+        }
+        if (window == null) showBanner(current);
+        if (!ringing && window != null && !window.isConnected()) {
+            // 原地切换，立即允许挂断。取消响铃时的按钮重试定时器。
+            handler.removeCallbacksAndMessages(null);
+            window.showConnected();
+        }
     }
 
     private void showBanner(BoxProtocolSession.IncomingCall call) {
-        if (projectionVisible) return;
         if (!AndroidCompat.canDrawOverlays(context)) {
             toast("请开启「显示在其他应用上层」权限");
             return;
         }
-        IncomingCallBanner banner = new IncomingCallBanner(context, call == null);
-        if (call == null) banner.setCaller("测试联系人", "138 0000 0000");
-        else banner.setCaller(name, number);
+        IncomingCallBanner banner = new IncomingCallBanner(context);
+        banner.setCaller(name, number);
         banner.answer.setOnClickListener(v -> respond(banner, call, true));
         banner.reject.setOnClickListener(v -> respond(banner, call, false));
 
@@ -94,7 +101,6 @@ final class IncomingCallOverlay {
         try {
             windows.addView(banner, params);
             window = banner;
-            if (call == null) handler.postDelayed(this::dismiss, 30000);
         } catch (RuntimeException error) {
             Log.w("AutoPlayCall", "无法显示来电弹窗", error);
             toast("无法显示来电弹窗，请检查悬浮窗权限");
@@ -102,18 +108,15 @@ final class IncomingCallOverlay {
     }
 
     private void respond(IncomingCallBanner banner, BoxProtocolSession.IncomingCall call, boolean answer) {
-        if (window != banner || !banner.answer.isEnabled()) return;
-        if (call == null) {
-            dismiss();
-            toast(answer ? "已模拟接听" : "已模拟拒接");
-        } else if (!call.respond(answer)) {
-            toast("来电状态已改变");
-            dismiss();
-        } else {
-            // Wait for the box to confirm. If it stays ringing, allow another tap.
-            banner.setActionsEnabled(false);
-            handler.postDelayed(() -> banner.setActionsEnabled(true), 1500);
+        if (window != banner || !banner.reject.isEnabled() || (answer && banner.isConnected())) return;
+        boolean queued = banner.isConnected() ? call.hangUp() : call.respond(answer);
+        if (!queued) {
+            refreshBanner();
+            return;
         }
+        // 等盒子确认接听或结束。未收到确认时允许再次操作。
+        banner.setActionsEnabled(false);
+        handler.postDelayed(() -> banner.setActionsEnabled(true), 1500);
     }
 
     private void toast(String message) {

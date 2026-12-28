@@ -311,7 +311,7 @@ public class CarGpsTest {
             main.showSettings();
             if ("s111".equals(BuildConfig.FLAVOR)) {
                 ArrayList<View> matches = new ArrayList<>();
-                main.findViewById(android.R.id.content).findViewsWithText(matches, "仪表投射", View.FIND_VIEWS_WITH_TEXT);
+                main.findViewById(android.R.id.content).findViewsWithText(matches, "导航设置", View.FIND_VIEWS_WITH_TEXT);
                 matches.get(0).performClick();
             }
             var toggle = main.screens.gpsToggle;

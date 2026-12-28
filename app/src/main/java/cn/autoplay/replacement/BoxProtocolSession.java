@@ -215,20 +215,6 @@ public final class BoxProtocolSession implements AutoCloseable {
         }
 
         /**
-         * 每收到一条盒子→主机的命令都会回调一次，用于「盒子指令日志」窗口。
-         *
-         * <p>高频帧（6 视频 / 7 音频 / 44 副屏）由调用方自行聚合计次，
-         * 协议层不做节流，避免漏掉关键控制命令。
-         *
-         * @param command       命令号
-         * @param payloadLength 负载字节数（不含 16 字节帧头）
-         * @param value         有意义的首个整数值（cmd 3 阶段 / cmd 8 子命令 /
-         *                      cmd 177、187 状态 / cmd 2 手机类型），无意义时为 {@code -1}
-         */
-        default void onBoxCommand(int command, int payloadLength, int value) {
-        }
-
-        /**
          * 盒子信息上报（CMD_BOX_INFO 25），用于固件检查请求里的 uuid / mfd / model / fwn。
          *
          * @param firmwareName 盒子建议的固件文件名，已按 productType 推导
@@ -578,10 +564,10 @@ public final class BoxProtocolSession implements AutoCloseable {
                 if (closed || !protocolReady || !phonePlugged || !hasActiveCall() || target != incomingCall) return;
                 writeCarPlayCommand(301);
             }
-            // USB 写入成功只收起本次来电弹窗，通话状态仍以盒子的回报为准。
+            // 响铃时方控拒接成功即收起。接通后等盒子上报通话结束，避免提前隐藏挂断按钮。
             synchronized (callLock) {
-                if (target == null || target != incomingCall) return;
-                target.steeringHangupWritten = true;
+                if (target == null || target != incomingCall || callState != 2) return;
+                target.steeringRejectWritten = true;
                 if (listener != null) listener.onIncomingCallChanged(target);
             }
         });
@@ -603,19 +589,36 @@ public final class BoxProtocolSession implements AutoCloseable {
     private volatile int callState;
     private volatile IncomingCall incomingCall;
 
-    // Bind actions to one ring. A late tap must never operate on the next call or skip a track.
+    // Keep one identity from ringing through hang-up. Never apply a delayed action to another call.
     final class IncomingCall {
         private volatile boolean muted;
-        private volatile boolean steeringHangupWritten;
+        private boolean steeringRejectWritten;
 
-        boolean ringing() {
-            return this == incomingCall && callState == 2 && !steeringHangupWritten && phonePlugged && !closed;
+        private boolean matches(int state) {
+            synchronized (callLock) {
+                return this == incomingCall && callState == state && phonePlugged && !closed
+                        && (state != 2 || !steeringRejectWritten);
+            }
         }
 
+        boolean ringing() { return matches(2); }
+        boolean connected() { return matches(1); }
+
         boolean respond(boolean answer) {
-            if (!protocolReady || !ringing()) return false;
+            return sendIfCurrent(2, answer ? 300 : 301);
+        }
+
+        boolean hangUp() {
+            return sendIfCurrent(1, 301);
+        }
+
+        private boolean sendIfCurrent(int expectedState, int command) {
+            if (!protocolReady || !matches(expectedState)) return false;
             runOnControlExecutor(() -> {
-                if (protocolReady && ringing()) writeCarPlayCommand(answer ? 300 : 301);
+                // A reject queued during ringing must not hang up a call answered elsewhere.
+                synchronized (BoxProtocolSession.this) {
+                    if (protocolReady && matches(expectedState)) writeCarPlayCommand(command);
+                }
             });
             return true;
         }
@@ -732,11 +735,6 @@ public final class BoxProtocolSession implements AutoCloseable {
                 } catch (SocketTimeoutException timeout) {
                     continue;
                 }
-                if (listener != null) {
-                    listener.onBoxCommand(packet.command, packet.payload.length,
-                            commandValue(packet.command, packet.payload));
-                }
-
                 if (packet.command == CMD_ENABLE_CRYPT) {
                     cryptEnabled = true;
                     if (earlyCryptFrames > 0) {
@@ -983,21 +981,6 @@ public final class BoxProtocolSession implements AutoCloseable {
                 .putInt(data.length)
                 .put(data)
                 .array();
-    }
-
-    /** 十六进制转储，仅用于诊断日志（上限 64 B，避免刷屏）。 */
-    static String hex(byte[] data) {
-        if (data == null) return "";
-        int limit = Math.min(data.length, 64);
-        StringBuilder text = new StringBuilder(limit * 3);
-        for (int i = 0; i < limit; i++) {
-            if (i > 0) text.append(' ');
-            int value = data[i] & 0xFF;
-            if (value < 0x10) text.append('0');
-            text.append(Integer.toHexString(value));
-        }
-        if (data.length > limit) text.append(" …(").append(data.length).append(" B)");
-        return text.toString();
     }
 
     /**
@@ -1687,19 +1670,6 @@ public final class BoxProtocolSession implements AutoCloseable {
             throw new IOException("Invalid CarPlay command payload length: " + payload.length);
         }
         int subcommand = ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN).getInt();
-        // 导航/播放状态全在这条命令里，且只在应用内日志窗口可见；
-        // 500 以上（导航起止、蓝牙/Wi-Fi、自动连接）低频，直接落 logcat 便于 adb 判定
-        if (subcommand >= 500) {
-            if (subcommand == 506 || subcommand == 507) {
-                // 506/507 的实际语义尚未定论（可能是「导航开始/结束」，也可能是
-                // 「导航语音播报音频通道开关」）。连负载一起打印，
-                // 便于用"是否有音频帧"和"负载长度"两条线索一起判定。
-                Log.i(TAG, "CMD 8 子命令=" + subcommand + " 负载 " + payload.length
-                        + " B" + (payload.length > 4 ? "：" + hex(payload) : "（仅 4 B 子命令）"));
-            } else {
-                Log.i(TAG, "CMD 8 子命令=" + subcommand);
-            }
-        }
         if (subcommand == 1) {
             microphoneRequested = true;
             if (microphoneDecodeType > 0 && listener != null) {
@@ -2190,67 +2160,6 @@ public final class BoxProtocolSession implements AutoCloseable {
             if (listener != null) listener.onSessionEnded();
         }
         return true;
-    }
-
-    /**
-     * 取命令中有意义的首个整数值，供指令日志显示（阶段 / 子命令 / 状态 / 手机类型）。
-     *
-     * @return 无意义的命令或负载不足 4 字节时返回 {@code -1}
-     */
-    static int commandValue(int command, byte[] payload) {
-        if (payload == null || payload.length < 4) {
-            return -1;
-        }
-        switch (command) {
-            case CMD_PLUG:
-            case CMD_PHASE:
-            case CMD_CARPLAY:
-            case CMD_UPDATE_PROGRESS:
-            case CMD_UPDATE:
-            case 42:
-                // cmd 42 的首个 int 是子类型（1 媒体 / 200 导航 / 100 来电 …）
-                return ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN).getInt(0);
-            default:
-                return -1;
-        }
-    }
-
-    /** 命令号 → 协议名，用于「盒子指令日志」窗口；未知命令返回 {@code null}。 */
-    static String describeCommand(int command) {
-        switch (command) {
-            case 1: return "CMD_OPEN";
-            case CMD_PLUG: return "CMD_PLUG";
-            case CMD_PHASE: return "CMD_PHASE";
-            case 4: return "CMD_PLUGOUT";
-            case CMD_VIDEO_FRAME: return "CMD_VIDEO_FRAME";
-            case 7: return "CMD_AUDIO_FRAME";
-            case CMD_CARPLAY: return "CMD_CARPLAY_CMD";
-            case 11: return "CMD_CARPLAY_MODE_CHANGE";
-            case 13: return "CMD_BOX_BLUETOOTH_NAME";
-            case 14: return "CMD_BOX_WIFI_NAME";
-            case CMD_BLUETOOTH_PAIR_LIST: return "CMD_BLUETOOTH_PAIR_LIST";
-            case CMD_BLUETOOTH_ONLINE_LIST: return "CMD_BLUETOOTH_ONLINE_LIST";
-            case CMD_BLUETOOTH_CONNECT_START: return "CMD_BLUETOOTH_CONNECT_START";
-            case CMD_BLUETOOTH_CONNECTED: return "CMD_BLUETOOTH_CONNECTED";
-            case CMD_BLUETOOTH_DISCONNECT: return "CMD_BLUETOOTH_DISCONNECT";
-            case 22: return "CMD_CAMERA_INFO";
-            case 24: return "CMD_HICAR_URL";
-            case CMD_BOX_INFO: return "CMD_BOX_INFO";
-            case 42: return "CMD_DASHBOARD_DATA";
-            case 43: return "CMD_CONNECTION_PIN_CODE";
-            case CMD_DASHBOARD_FRAME: return "CMD_DASHBOARD_FRAME";
-            case 119: return "CMD_APP_RESET";
-            case 136: return "CMD_DEBUG_TEST";
-            case CMD_UPLOAD_FILE: return "CMD_FILE";
-            case 161: return "CMD_APP_LOG_GET";
-            case 163: return "CMD_CRYPT_BOX_INFO";
-            case CMD_UPDATE_PROGRESS: return "CMD_UPDATE_PROGRESS";
-            case CMD_UPDATE: return "CMD_UPDATE";
-            case 204: return "CMD_BOX_SOFTWARE_VERSION";
-            case CMD_ENABLE_CRYPT: return "CMD_ENABLE_CRYPT";
-            case 255: return "（忽略）";
-            default: return null;
-        }
     }
 
     private static String phoneTypeName(int type) {

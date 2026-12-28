@@ -59,7 +59,7 @@ final class ClusterNaviBridge {
     /** 跟随刚下发的 ②，沿用已修正的方向、环岛保持和终点预告距离。 */
     void sendFullUpdate(FullClusterNavigation output, NavigationText text, long delayMs) {
         output.update(lastIconId, lastDistance, text.destinationDistance(), text.destinationSeconds(),
-                text.destinationReached(), false, delayMs);
+                text.destinationReached(), delayMs);
     }
 
     /** 丢弃全部状态（会话断开/重连）。不会产生结束广播。 */
@@ -104,8 +104,7 @@ final class ClusterNaviBridge {
         int remainSeconds = destinationReached ? 0 : Math.max(0, text.destinationSeconds());
         String road = text.roadName();
 
-        // !navi.isActive() 也要算"有变化"：别处（设置页 ④、Activity 销毁）可能已把
-        // 状态机 stop 掉，此时下一包必须重新发 ① 才能重新接上仪表。
+        // 导航已停止时，即使转向数据与上次相同也要重新发 ①。
         boolean changed = !navi.isActive()
                 || iconId != lastIconId
                 || distance != lastDistance

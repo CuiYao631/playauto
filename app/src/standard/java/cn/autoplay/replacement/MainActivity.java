@@ -107,7 +107,6 @@ public final class MainActivity extends CarPlayActivity {
             case PAGE_MORE: return screens.morePage();
             case PAGE_ADVANCED: return screens.advancedPage();
             case PAGE_ENVIRONMENT: return screens.environmentPage();
-            case PAGE_NAVIGATION: return screens.navigationTestPage();
             case PAGE_STEERING: return screens.steeringPage();
             case PAGE_ABOUT: return screens.aboutPage();
             case PAGE_ABOUT_BOX: return screens.aboutBoxPage();

@@ -2,8 +2,6 @@ package cn.autoplay.replacement;
 
 import android.app.AlertDialog;
 import android.graphics.Bitmap;
-import android.os.Handler;
-import android.os.Looper;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.FrameLayout;
@@ -11,7 +9,6 @@ import android.widget.EditText;
 import android.widget.Button;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.Switch;
@@ -20,10 +17,6 @@ import android.widget.TextView;
 
 /** Settings pages: application settings, more settings and the environment check. */
 final class SettingsScreens extends SharedSettings {
-    private Runnable refreshChecks;
-    private CheckRow mcuRow;
-    private CheckRow gpsRow;
-    private final Handler handler = new Handler(Looper.getMainLooper());
     private LinearLayout secondColumn;
     private LinearLayout group;
     private TextView overlayPermissionStatus;
@@ -34,11 +27,6 @@ final class SettingsScreens extends SharedSettings {
     private ImageView carLogoPreview;
     private Widgets.LinkIcon bluetoothStatusIcon;
     private Widgets.LinkIcon wifiStatusIcon;
-    private TextView advancedRootStatus;
-    private TextView advancedUsbStatus;
-
-    private final java.util.ArrayList<Runnable> voiceStatusRefreshers = new java.util.ArrayList<>();
-
     SettingsScreens(MainActivity host) {
         super(host);
     }
@@ -47,7 +35,7 @@ final class SettingsScreens extends SharedSettings {
 
     View settingsPage() {
         LinearLayout page = newPage("设置", "环境检测", host::showEnvironmentCheck, host::showMain,
-                true, true);
+                true, PageLayout.TWO_COLUMNS);
         host.updateConnectionStatusViews();
 
         section("显示");
@@ -81,11 +69,8 @@ final class SettingsScreens extends SharedSettings {
                 new int[]{VideoOptions.SOFTWARE, VideoOptions.HARDWARE},
                 VideoOptions.HARDWARE, host::onDecoderChanged);
 
-        section("仪表投射");
-        toggleRow("歌曲封面显示", S111AlbumCover.PREF_ENABLED, true, host::onAlbumCoverChanged);
-        gpsToggle = toggleRow("车机 GPS 定位共享", CarGps.PREF_ENABLED, false,
-                host::onGpsSharingChanged, host::showGpsSharingHelp);
-        navigationRow("仪表导航调试", host::showNavigationTest);
+        section("导航设置");
+        addNavigationSettings();
 
         useSecondColumn();
         section("个性化");
@@ -179,7 +164,7 @@ final class SettingsScreens extends SharedSettings {
     }
 
     View aboutBoxPage() {
-        LinearLayout page = newPage(Ui.BOX_SETTINGS, null, null, host::showSettings, false, true);
+        LinearLayout page = newPage(Ui.BOX_SETTINGS, null, null, host::showSettings, false, PageLayout.TWO_COLUMNS);
         page.setFocusableInTouchMode(true);
         page.requestFocus();
 
@@ -210,15 +195,10 @@ final class SettingsScreens extends SharedSettings {
     }
 
     View morePage() {
-        LinearLayout page = newPage("更多设置", null, null, host::showSettings, false, true);
-        LinearLayout primaryColumn = list;
+        LinearLayout page = newPage("更多设置", null, null, host::showSettings, false, PageLayout.TWO_COLUMNS);
+        addAudioSettings();
 
-        section("显示");
-        segmentedRow("应用全屏", new String[]{"开", "关"}, "fullscreen", 0, host::onFullscreenChanged);
-        toggleRow("保持屏幕常亮", "keep_screen_on", true, host::onKeepScreenOnChanged);
-        toggleRow("隐藏系统导航栏", "hide_navigation", false, value -> host.onNavigationBarChanged());
-        segmentedRow("字体大小", new String[]{"标准", "大", "更大"}, "font_size", 0, host::refreshUiLayout);
-
+        useSecondColumn();
         section("系统权限与启动");
         LinearLayout overlayRow = baseRow(true);
         overlayRow.addView(title("显示在其他应用上层"), grow());
@@ -231,10 +211,6 @@ final class SettingsScreens extends SharedSettings {
         toggleRow("开机自动启动", BootStartReceiver.PREFERENCE, true,
                 host::onBootAutoStartChanged, host::showBootAutoStartHelp);
 
-        useSecondColumn();
-        addAudioSettings();
-
-        list = primaryColumn;
         section("调试");
         navigationRow("导出诊断日志", host::exportDiagnosticLog);
         navigationRow("导出导航日志", host::exportNavigationLog);
@@ -260,194 +236,28 @@ final class SettingsScreens extends SharedSettings {
 
     View advancedPage() {
         LinearLayout page = newPage("高级功能", null, null, host::showMore);
-        section("仪表导航测试");
-        toggleRow("完整仪表导航", FullClusterNavigation.PREF_ENABLED, false,
-                host::onFullClusterChanged, host::showFullClusterHelp);
-        section("盒子指令日志");
-        toggleRow("盒子指令日志窗口", BoxLogOverlay.PREF_ENABLED, false,
-                host::onBoxLogOverlayChanged, host::showBoxLogOverlayHelp);
-        navigationRow("清空盒子指令日志", host::clearBoxCommandLog);
-        section("Root 授权状态");
-        LinearLayout rootCard = Ui.card(host);
-        advancedRootStatus = Ui.text(host, "", 14, Ui.TEXT, false);
-        rootCard.setPadding(dp(14), dp(12), dp(14), dp(12));
-        rootCard.addView(advancedRootStatus);
-        list.addView(rootCard);
-        section("高权限操作");
-        navigationRow("申请 Root 权限", host::showRootPermissionRequest);
-        infoRow("系统应用身份", (host.getApplicationInfo().flags
-                & (android.content.pm.ApplicationInfo.FLAG_SYSTEM
-                | android.content.pm.ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0 ? "是" : "否");
-        navigationRow("连接详情", host::showConnectionDetails);
-        section("禁用原车语音");
-        vehicleVoiceRow("禁用语音按键唤醒", VehicleVoiceControl.KEY_PACKAGE,
-                "禁用后，原车语音按键广播不再通过此应用拉起语音助理。"
-                        + "不会自动将语音按键绑定到 PlayAuto；语音助理的唤醒词可能仍可使用。");
-        vehicleVoiceRow("禁用原车语音助理", VehicleVoiceControl.ASSISTANT_PACKAGE,
-                "禁用后，原车语音助理及其唤醒引擎不可用，语音按键和唤醒词均无法使用该助理。"
-                        + "其他原车语音功能也可能受到影响。");
-        section("USB 权限状态");
-        LinearLayout usbCard = Ui.card(host);
-        advancedUsbStatus = Ui.text(host, "", 13, Ui.TEXT, false);
-        advancedUsbStatus.setTextIsSelectable(true);
-        usbCard.setPadding(dp(14), dp(12), dp(14), dp(12));
-        usbCard.addView(advancedUsbStatus);
-        list.addView(usbCard);
-        TextView help = Ui.text(host, "进入本页不会自动请求 Root。Root 状态仅代表本次应用运行期间"
-                + "最近一次检查，管理器可能随时撤销授权；再次点击申请可重新验证。"
-                + "申请仅验证 Root 身份，不修改 USB 权限或系统文件。",
-                13, Ui.TEXT_SECONDARY, false);
-        help.setPadding(dp(8), dp(12), dp(8), dp(12));
-        list.addView(help);
-        updateAdvancedStatus();
-        return page;
-    }
-
-    private void vehicleVoiceRow(String label, String packageName, String warning) {
-        LinearLayout row = baseRow(true);
-        row.addView(title(label), grow());
-        Switch toggle = new Switch(host);
-        toggle.setContentDescription(label);
-        row.addView(toggle);
-        Runnable refresh = () -> {
-            try {
-                android.content.pm.ApplicationInfo application = VehicleVoiceControl.application(host, packageName);
-                toggle.setChecked(!application.enabled);
-                toggle.setEnabled(true);
-                row.setEnabled(true);
-            } catch (android.content.pm.PackageManager.NameNotFoundException exception) {
-                toggle.setChecked(false);
-                toggle.setEnabled(false);
-                row.setEnabled(false);
-                toggle.setText("未安装");
-                android.util.Log.i("AutoPlayVoice", "Vehicle voice package not installed: " + packageName);
-            }
-        };
-        voiceStatusRefreshers.add(refresh);
-        refresh.run();
-        View.OnClickListener change = view -> {
-            boolean disable;
-            try {
-                disable = VehicleVoiceControl.application(host, packageName).enabled;
-                toggle.setChecked(!disable);
-            } catch (android.content.pm.PackageManager.NameNotFoundException exception) {
-                refresh.run();
-                android.widget.Toast.makeText(host, "应用未安装：" + packageName,
-                        android.widget.Toast.LENGTH_LONG).show();
-                return;
-            }
-            new AlertDialog.Builder(host)
-                    .setTitle(disable ? label : "恢复原车语音应用")
-                    .setMessage((disable ? warning : "将重新启用此应用，恢复其运行资格。"
-                            + "若另一个语音组件仍被禁用，完整语音功能可能仍不可用。")
-                            + "\n\n" + packageName + "\n\n需要 Root，不卸载应用、不清除数据。"
-                            + "禁用状态由系统保存，退出 PlayAuto 或恢复默认设置不会自动恢复。"
-                            + "关闭此开关可重新启用，部分车机可能需要重启。")
-                    .setNegativeButton("取消", null)
-                    .setPositiveButton(disable ? "确认禁用" : "确认恢复", (dialog, which) -> {
-                        AlertDialog progress = new AlertDialog.Builder(host)
-                                .setTitle("正在修改原车语音状态")
-                                .setMessage("请允许 Root 请求，最多等待 30 秒。")
-                                .setCancelable(false).show();
-                        VehicleVoiceControl.change(host, packageName, disable, result -> {
-                            android.util.Log.i("AutoPlayVoice", result);
-                            if (progress.isShowing()) progress.dismiss();
-                            if (host.isFinishing() || host.isDestroyed()) return;
-                            refresh.run();
-                            new AlertDialog.Builder(host).setTitle("原车语音操作结果")
-                                    .setMessage(result).setPositiveButton("知道了", null).show();
-                        });
-                    }).show();
-        };
-        toggle.setOnClickListener(change);
-        row.setOnClickListener(change);
-        addRow(row);
-    }
-
-    void updateAdvancedStatus() {
-        if (advancedRootStatus != null) advancedRootStatus.setText(RootUsbAuthorization.rootStatus());
-        if (advancedUsbStatus != null) advancedUsbStatus.setText(host.connectionDiagnostics());
-
-        for (Runnable refresh : voiceStatusRefreshers) refresh.run();
-    }
-
-    View navigationTestPage() {
-        LinearLayout page = newPage("仪表导航调试", null, null, host::showSettings);
-        navigationOverlayToggle = toggleRow("导航数据悬浮窗", NavigationDataOverlay.PREF_ENABLED, false,
-                host::onNavigationOverlayChanged, host::showNavigationOverlayHelp);
-        buildClusterNaviDebugSection();
+        advanced = new AdvancedSettings(this);
         return page;
     }
 
     View environmentPage() {
-        LinearLayout page = newPage("运行环境检测", "重新检测",
-                host::showEnvironmentCheck, host::showSettings);
-
-        LinearLayout summary = Ui.card(host);
-        summary.setOrientation(LinearLayout.HORIZONTAL);
-        summary.setGravity(Gravity.CENTER_VERTICAL);
-        summary.setPadding(dp(20), dp(20), dp(20), dp(20));
-        FrameHolder holder = new FrameHolder(host);
-        summary.addView(holder.view, new LinearLayout.LayoutParams(dp(64), dp(64)));
-        LinearLayout summaryText = new LinearLayout(host);
-        summaryText.setOrientation(LinearLayout.VERTICAL);
-        summaryText.setPadding(dp(16), 0, 0, 0);
-        TextView summaryTitle = Ui.text(host, "检测中...", 18, Ui.TEXT, true);
-        TextView summaryHint = Ui.text(host,
-                "「可用」只代表组件已安装启用，不代表服务正在运行", 13, Ui.TEXT_SECONDARY, false);
-        summaryText.addView(summaryTitle);
-        summaryText.addView(summaryHint);
-        summary.addView(summaryText, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
-        list.addView(summary, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-
-        section("检测项目");
-        CheckRow mic = checkRow("麦克风检测");
-        CheckRow usb = checkRow("USB检测");
-        CheckRow decode = checkRow("解码检测");
-
-        section("原车组件");
-        CheckRow cluster = checkRow("仪表投射");
-        CheckRow mcu = checkRow("大灯联动");
-        mcuRow = mcu;
-        gpsRow = checkRow("车机 GPS");
-
-        refreshChecks = () -> {
-            if (host.isFinishing() || host.isDestroyed()) return;
-            CheckResult micResult = host.checkMicrophone();
-            CheckResult usbResult = host.checkUsb();
-            CheckResult decodeResult = checkDecoder();
-            CheckResult clusterResult = host.checkClusterComponents();
-            CheckResult mcuResult = host.checkMcu();
-            mic.show(micResult);
-            usb.show(usbResult);
-            decode.show(decodeResult);
-            cluster.show(clusterResult);
-            mcu.show(mcuResult);
-            refreshGpsCheck();
-            boolean allOk = micResult.ok && usbResult.ok && decodeResult.ok;
-            holder.showResult(allOk);
-            summaryTitle.setText(allOk ? "检测完成" : "存在问题");
-            summaryTitle.setTextColor(allOk ? Ui.SUCCESS : Ui.WARNING);
-        };
-        handler.postDelayed(refreshChecks, 700);
+        LinearLayout page = newPage("运行环境检测", null, null, host::showSettings,
+                false, PageLayout.FULL_WIDTH);
+        addEnvironmentCheck();
+        refreshEnvironmentCheck();
         return page;
-    }
-
-    void refreshEnvironmentCheck() {
-        if (refreshChecks == null) return;
-        handler.removeCallbacks(refreshChecks);
-        refreshChecks.run();
     }
 
     // ---- scaffolding ----
 
+    private enum PageLayout { SINGLE, TWO_COLUMNS, FULL_WIDTH }
+
     private LinearLayout newPage(String title, String rightText, Runnable rightAction, Runnable back) {
-        return newPage(title, rightText, rightAction, back, false, false);
+        return newPage(title, rightText, rightAction, back, false, PageLayout.SINGLE);
     }
 
     private LinearLayout newPage(String title, String rightText, Runnable rightAction, Runnable back,
-            boolean showConnectionIcons, boolean allowTwoColumns) {
+            boolean showConnectionIcons, PageLayout layout) {
         releasePageViews();
         LinearLayout page = new LinearLayout(host);
         page.setOrientation(LinearLayout.VERTICAL);
@@ -496,9 +306,9 @@ final class SettingsScreens extends SharedSettings {
         boolean landscape = configuration.orientation
                 == android.content.res.Configuration.ORIENTATION_LANDSCAPE;
         boolean wide = landscape && configuration.screenWidthDp >= 1120;
-        boolean twoColumns = wide && allowTwoColumns;
+        boolean twoColumns = wide && layout == PageLayout.TWO_COLUMNS;
         int paneWidth = landscape
-                ? Math.min(dp(configuration.screenWidthDp), dp(twoColumns ? 1520 : wide ? 1080 : 840))
+                ? Math.min(dp(configuration.screenWidthDp), dp(wide ? (layout == PageLayout.SINGLE ? 1080 : 1520) : 840))
                 : FrameLayout.LayoutParams.MATCH_PARENT;
         FrameLayout toolbar = new FrameLayout(host);
         toolbar.setBackgroundColor(Ui.BG_TOP);
@@ -629,8 +439,7 @@ final class SettingsScreens extends SharedSettings {
             MainActivity.IntListener selection, Runnable onChange) {
         LinearLayout row = baseRow(false);
         boolean stacked = options.length > 3
-                || host.getResources().getConfiguration().screenWidthDp < 420
-                || prefs().getInt("font_size", 0) > 0;
+                || host.getResources().getConfiguration().screenWidthDp < 420;
         if (stacked) {
             row.setOrientation(LinearLayout.VERTICAL);
             row.setGravity(Gravity.START);
@@ -905,36 +714,18 @@ final class SettingsScreens extends SharedSettings {
         return page;
     }
 
-    void refreshGpsCheck() {
-        if (gpsRow == null || !gpsRow.badge.isShown()) return;
-        CheckResult result = host.checkGps();
-        gpsRow.detail.setVisibility(View.VISIBLE);
-        gpsRow.detail.setText(result.text);
-        gpsRow.badge.setText(result.ok ? "✓" : "—");
-        gpsRow.badge.setTextColor(result.ok ? Ui.SUCCESS : Ui.TEXT_SECONDARY);
-    }
-
-    void refreshMcuCheck() {
-        if (mcuRow != null && mcuRow.badge.isShown()) mcuRow.show(host.checkMcu());
-    }
-
     void releasePageViews() {
-        mcuRow = null;
-        gpsRow = null;
+        releaseEnvironmentCheck();
         gpsToggle = null;
         navigationOverlayToggle = null;
-        if (refreshChecks != null) handler.removeCallbacks(refreshChecks);
-        refreshChecks = null;
         list = secondColumn = group = null;
-        advancedRootStatus = advancedUsbStatus = null;
+        advanced = null;
         carLogoPreview = null;
-        voiceStatusRefreshers.clear();
         overlayPermissionStatus = null;
         cancelSteeringLearning();
         steeringHint = null;
         steeringLog = null;
         steeringLogCard = null;
-        releaseClusterViews();
         boxBluetoothName = boxWifiName = null;
         boxModelValue = boxVersionValue = null;
         java.util.Arrays.fill(steeringBindings, null);
@@ -978,11 +769,7 @@ final class SettingsScreens extends SharedSettings {
         }
     }
 
-    @Override void toggleRow(String title, String key, boolean defaultValue, MainActivity.BooleanListener listener) {
-        toggleRow(title, key, defaultValue, listener, null);
-    }
-
-    private Switch toggleRow(String title, String key, boolean defaultValue,
+    @Override Switch toggleRow(String title, String key, boolean defaultValue,
             MainActivity.BooleanListener listener, Runnable help) {
         LinearLayout row = baseRow(true);
         if (help == null) {
@@ -1011,14 +798,12 @@ final class SettingsScreens extends SharedSettings {
             label.addView(helpButton, new LinearLayout.LayoutParams(dp(48), dp(48)));
             row.addView(label, grow());
         }
-        Switch toggle = new Switch(host);
-        toggle.setContentDescription(title);
+        Switch toggle = addSwitch(row, title);
         toggle.setChecked(prefs().getBoolean(key, defaultValue));
         toggle.setOnCheckedChangeListener((button, checked) -> {
             prefs().edit().putBoolean(key, checked).apply();
             listener.onChanged(checked);
         });
-        row.addView(toggle);
         row.setOnClickListener(view -> toggle.toggle());
         addRow(row);
         return toggle;
@@ -1095,72 +880,5 @@ final class SettingsScreens extends SharedSettings {
 
     private static int clamp(int index, int length) {
         return Math.max(0, Math.min(index, length - 1));
-    }
-
-    // ---- environment check ----
-
-    private final class FrameHolder {
-        final android.widget.FrameLayout view;
-        private final ProgressBar spinner;
-        private final TextView mark;
-
-        FrameHolder(android.content.Context context) {
-            view = new android.widget.FrameLayout(context);
-            view.setBackground(Ui.rounded(Ui.ACCENT_SOFT, dp(32)));
-            spinner = new ProgressBar(context, null, android.R.attr.progressBarStyleSmall);
-            AndroidCompat.tintSpinner(spinner);
-            spinner.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            view.addView(spinner, new android.widget.FrameLayout.LayoutParams(
-                    dp(28), dp(28), Gravity.CENTER));
-            mark = Ui.text(context, "", 30, Ui.ACCENT, true);
-            mark.setGravity(Gravity.CENTER);
-            mark.setVisibility(View.GONE);
-            view.addView(mark, new android.widget.FrameLayout.LayoutParams(
-                    android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
-                    android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
-        }
-
-        void showResult(boolean ok) {
-            spinner.setVisibility(View.GONE);
-            view.setBackground(Ui.rounded(ok ? Ui.ACCENT_SOFT : Ui.DIVIDER, dp(32)));
-            mark.setText(ok ? "✓" : "!");
-            mark.setTextColor(ok ? Ui.SUCCESS : Ui.WARNING);
-            mark.setVisibility(View.VISIBLE);
-        }
-    }
-
-    private final class CheckRow {
-        private final TextView badge;
-        private final TextView detail;
-
-        CheckRow(TextView badge, TextView detail) {
-            this.badge = badge;
-            this.detail = detail;
-        }
-
-        void show(CheckResult result) {
-            badge.setText(result.ok ? "✓" : "✗");
-            badge.setTextColor(result.ok ? Ui.SUCCESS : Ui.WARNING);
-            badge.setBackground(Ui.rounded(result.ok ? Ui.ACCENT_SOFT : Ui.DIVIDER, dp(16)));
-            detail.setText(result.text);
-        }
-    }
-
-    private CheckRow checkRow(String title) {
-        LinearLayout row = baseRow(false);
-        row.setMinimumHeight(dp(64));
-        TextView badge = Ui.text(host, "…", 16, Ui.TEXT_DISABLED, true);
-        badge.setGravity(Gravity.CENTER);
-        badge.setBackground(Ui.rounded(Ui.DIVIDER, dp(16)));
-        row.addView(badge, new LinearLayout.LayoutParams(dp(32), dp(32)));
-        LinearLayout labels = new LinearLayout(host);
-        labels.setOrientation(LinearLayout.VERTICAL);
-        labels.setPadding(dp(14), 0, 0, 0);
-        labels.addView(title(title));
-        TextView detail = Ui.text(host, "检测中", 13, Ui.TEXT_SECONDARY, false);
-        labels.addView(detail);
-        row.addView(labels, grow());
-        addRow(row);
-        return new CheckRow(badge, detail);
     }
 }

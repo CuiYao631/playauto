@@ -26,11 +26,12 @@ import android.widget.TextView;
 final class IncomingCallBanner extends LinearLayout {
     private static final int WIDTH = 1104;
     private final float scale;
-    private final TextView caller, number;
+    private final TextView caller, number, status;
+    private boolean connected;
     private final View divider;
     final Button answer, reject;
 
-    IncomingCallBanner(Context context, boolean preview) {
+    IncomingCallBanner(Context context) {
         super(context);
         DisplayMetrics screen = getResources().getDisplayMetrics();
         scale = Math.min(1f, Math.min((screen.widthPixels - 24f) / WIDTH,
@@ -68,8 +69,8 @@ final class IncomingCallBanner extends LinearLayout {
         LayoutParams rule = new LayoutParams(Math.max(1, px(2)), px(24));
         rule.setMargins(px(18), 0, px(18), 0);
         details.addView(divider, rule);
-        TextView status = label(24, 0xff81dfc4);
-        status.setText(preview ? "模拟来电" : "CarPlay 来电");
+        status = label(24, 0xff81dfc4);
+        status.setText("CarPlay 来电");
         status.setCompoundDrawablePadding(px(10));
         status.setCompoundDrawablesWithIntrinsicBounds(new BitmapDrawable(getResources(), waveform()), null, null, null);
         details.addView(status);
@@ -94,8 +95,18 @@ final class IncomingCallBanner extends LinearLayout {
         divider.setVisibility(number.getVisibility());
     }
 
+    boolean isConnected() { return connected; }
+
+    void showConnected() {
+        connected = true;
+        status.setText("通话中");
+        answer.setVisibility(GONE);
+        reject.setText("挂断");
+        setActionsEnabled(true);
+    }
+
     void setActionsEnabled(boolean enabled) {
-        answer.setEnabled(enabled);
+        answer.setEnabled(enabled && !connected);
         reject.setEnabled(enabled);
         answer.setAlpha(enabled ? 1f : 0.55f);
         reject.setAlpha(enabled ? 1f : 0.55f);

@@ -35,7 +35,14 @@ public class NavigationDataOverlayTest {
         shadowOf(app).setComponentNameAndServiceForBindService(
                 new ComponentName(app, ConnectionService.class), service.get().onBind(new Intent()));
         activity = Robolectric.buildActivity(MainActivity.class).setup();
-        activity.get().showNavigationTest();
+        MainActivity main = activity.get();
+        main.showSettings();
+        View content = main.findViewById(android.R.id.content);
+        var menu = new ArrayList<View>();
+        content.findViewsWithText(menu, "导航设置", View.FIND_VIEWS_WITH_TEXT);
+        assertEquals(1, menu.size());
+        if ("s111".equals(BuildConfig.FLAVOR)) assertTrue(menu.get(0).performClick());
+        assertTrue(main.screens.navigationOverlayToggle.isShown());
     }
 
     @After public void tearDown() {
@@ -57,6 +64,11 @@ public class NavigationDataOverlayTest {
 
     @Test public void navigationWindowIgnoresMusicAndClearsOnDisconnect() throws Exception {
         var toggle = activity.get().screens.navigationOverlayToggle;
+        var removed = new ArrayList<View>();
+        for (String label : new String[]{"仪表导航调试", "① 开始导航", "②③ 发送"}) {
+            activity.get().findViewById(android.R.id.content).findViewsWithText(removed, label, View.FIND_VIEWS_WITH_TEXT);
+        }
+        assertTrue(removed.isEmpty());
         assertFalse(toggle.isChecked());
         toggle.performClick();
         NavigationDataOverlay window = getField(service.get(), "navigationOverlay");

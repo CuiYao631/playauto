@@ -24,11 +24,13 @@ public class MicrophoneTest {
     @Implements(AudioRecord.class)
     public static class FakeRecorder {
         static boolean failStart;
+        static int sessionId = 42;
         static boolean failRead;
         static final AtomicInteger releases = new AtomicInteger();
 
         @Implementation protected void __constructor__(int source, int rate, int mask, int format, int size) {}
         @Implementation protected static int getMinBufferSize(int rate, int mask, int format) { return 1024; }
+        @Implementation protected int getAudioSessionId() { return sessionId; }
         @Implementation protected int getState() { return AudioRecord.STATE_INITIALIZED; }
         @Implementation protected int getRecordingState() { return AudioRecord.RECORDSTATE_RECORDING; }
         @Implementation protected void startRecording() {

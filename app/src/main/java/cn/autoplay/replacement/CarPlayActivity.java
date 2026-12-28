@@ -65,7 +65,6 @@ public abstract class CarPlayActivity extends Activity {
     static final int PAGE_MORE = 1;
     static final int PAGE_STEERING = 3;
     static final int PAGE_ADVANCED = 4;
-    static final int PAGE_NAVIGATION = 5;
     /** CarPlay 里点 OEM（车标）图标时的动作：回到 PlayAuto 自己的首页。 */
     static final int OEM_ICON_ACTION_APP = 0;
     /** CarPlay 里点 OEM（车标）图标时的动作：收起 PlayAuto，露出车机原来的桌面。 */
@@ -241,9 +240,12 @@ public abstract class CarPlayActivity extends Activity {
         }
 
         @Override public void onConnectionState() {
-            if (settingsVisible && screens != null) screens.syncNavigationOverlayToggle();
+            if (settingsVisible && screens != null) {
+                screens.syncNavigationOverlayToggle();
+                screens.refreshMicrophoneChecks();
+            }
             screens.updateBoxNames();
-            if (screens != null) screens.updateAdvancedStatus();
+            screens.updateAdvancedUsb();
             ConnectionService service = connectionService;
             if (service == null) return;
             protocolSession = service.getSession();
@@ -304,7 +306,11 @@ public abstract class CarPlayActivity extends Activity {
 
         @Override public void onServiceDisconnected(ComponentName name) {
             connectionService = null;
-            if (settingsVisible) screens.refreshGpsCheck();
+            if (settingsVisible) {
+                screens.updateAdvancedUsb();
+                screens.refreshGpsCheck();
+                screens.refreshMicrophoneChecks();
+            }
             protocolSession = null;
             boxVersion = null;
             if (settingsVisible) screens.refreshMcuCheck();
@@ -327,7 +333,7 @@ public abstract class CarPlayActivity extends Activity {
         configureWindow();
         VideoPreferences.migrate(getPreferences(MODE_PRIVATE));
         usbManager = (UsbManager) getSystemService(Context.USB_SERVICE);
-        applyKeepScreenOn(getPreferences(MODE_PRIVATE).getBoolean("keep_screen_on", true));
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         connectionStatus = new ConnectionStatus.StatusText(this, ConnectionStatus::classifyBox);
         phoneStatus = new ConnectionStatus.StatusText(this, ConnectionStatus::classifyPhone);
         connectionStatus.setText("盒子：未连接");
@@ -360,7 +366,6 @@ public abstract class CarPlayActivity extends Activity {
             connectionStatus.setText("盒子：无法绑定连接服务");
             android.util.Log.e("AutoPlay", "Cannot bind connection service");
         }
-        onNavigationBarChanged();
         cancelBootNotification();
     }
 
@@ -379,7 +384,10 @@ public abstract class CarPlayActivity extends Activity {
         if (settingsVisible && screens != null) screens.refreshMcuCheck();
         if (connectionService != null) connectionService.setClientVisible(true);
         restoreVisibleProjection();
-        if (settingsVisible && screens != null) screens.refreshGpsCheck();
+        if (settingsVisible && screens != null) {
+            screens.refreshGpsCheck();
+            screens.refreshMicrophoneChecks();
+        }
         videoDisplayUpdate.schedule();
     }
 
@@ -401,12 +409,7 @@ public abstract class CarPlayActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        // 仪表导航状态由 ConnectionService 持有，Activity 销毁不代表导航结束；
-        // 只有服务未就绪时的本地兜底状态才需要在退出时收尾
-        if (screens != null) {
-            screens.releaseClusterNavi();
-            screens.releasePageViews();
-        }
+        if (screens != null) screens.releasePageViews();
         uiHandler.removeCallbacks(firmwareRebootTimeout);
         uiHandler.removeCallbacks(steeringLongPressTask);
         videoDisplayUpdate.cancel();
@@ -648,10 +651,6 @@ public abstract class CarPlayActivity extends Activity {
         updateStage();
     }
 
-    boolean isFullscreenApp() {
-        return getPreferences(MODE_PRIVATE).getInt("fullscreen", 0) == 0;
-    }
-
     private void updateRootPadding() {
         if (rootPage == null) {
             return;
@@ -670,7 +669,7 @@ public abstract class CarPlayActivity extends Activity {
                 - (decor.getWidth() - left - rootPage.getWidth()));
         int safeBottom = Math.max(0, insetBottom
                 - (decor.getHeight() - top - rootPage.getHeight()));
-        if (isProjectionVisible() && isFullscreenApp()) {
+        if (isProjectionVisible()) {
             rootPage.setPadding(0, 0, 0, 0);
         } else {
             rootPage.setPadding(safeLeft, safeTop, safeRight, safeBottom);
@@ -743,11 +742,13 @@ public abstract class CarPlayActivity extends Activity {
         String message = connectionDetail("盒子：", connectionStatus)
                 + "\n\n" + connectionDetail("手机：", phoneStatus)
                 + "\n\n" + connectionDiagnostics();
-        new AlertDialog.Builder(this)
+        AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle("连接详情")
                 .setMessage(message)
                 .setPositiveButton("知道了", null)
                 .show();
+        TextView details = (TextView) dialog.findViewById(android.R.id.message);
+        if (details != null) details.setTextIsSelectable(true);
     }
 
     private static String connectionDetail(String prefix, ConnectionStatus.StatusText status) {
@@ -757,7 +758,6 @@ public abstract class CarPlayActivity extends Activity {
         return prefix + state + (detail.isEmpty() || detail.equals(state) ? "" : "\n" + detail);
     }
 
-    /** 「连接详情」和「高级功能」共用的 USB 诊断。 */
     String connectionDiagnostics() {
         ConnectionService service = connectionService;
         return service == null ? "连接服务未就绪，请返回首页稍候" : service.usbDiagnostics();
@@ -986,19 +986,6 @@ public abstract class CarPlayActivity extends Activity {
         }
     }
 
-
-
-    void previewIncomingCall() {
-        if (!AndroidCompat.canDrawOverlays(this)) {
-            Toast.makeText(this, "请开启「显示在其他应用上层」后再次测试", Toast.LENGTH_LONG).show();
-            openOverlayPermission();
-        } else if (connectionService == null) {
-            Toast.makeText(this, "连接服务尚未就绪，请稍后重试", Toast.LENGTH_SHORT).show();
-        } else {
-            connectionService.previewIncomingCall();
-        }
-    }
-
     void onNavigationOverlayChanged(boolean enabled) {
         if (enabled && !AndroidCompat.canDrawOverlays(this)) {
             Toast.makeText(this, "请允许在其他应用上层显示导航数据", Toast.LENGTH_LONG).show();
@@ -1063,63 +1050,6 @@ public abstract class CarPlayActivity extends Activity {
                 .setPositiveButton("知道了", null).show();
     }
 
-    // ---- 完整仪表导航 ----
-
-    void onFullClusterChanged(boolean enabled) {
-        if (connectionService != null) connectionService.setFullClusterEnabled(enabled);
-        if (enabled) Toast.makeText(this, "完整仪表导航已开启，请停车后测试", Toast.LENGTH_SHORT).show();
-    }
-
-    void showFullClusterHelp() {
-        new AlertDialog.Builder(this)
-                .setTitle("完整仪表导航（测试）")
-                .setMessage("保留原有转向提示，额外向兼容的 S111 仪表发送到目的地的剩余距离（米）和时间（秒）。"
-                        + "原车服务不可用时，仍使用普通广播。"
-                        + "\n\n停车后可在「仪表投射 → 仪表导航调试」手动测试。"
-                        + "建议先发送 3500 米、600 秒，核对仪表是否显示 3.5 公里、10 分钟。"
-                        + "服务接收请求后，实际显示仍取决于仪表固件。")
-                .setPositiveButton("知道了", null)
-                .show();
-    }
-
-    // ---- 盒子指令日志窗口 ----
-
-    void onBoxLogOverlayChanged(boolean enabled) {
-        if (enabled && !AndroidCompat.canDrawOverlays(this)) {
-            Toast.makeText(this, "日志窗口需要「显示在其他应用上层」权限，请先授权",
-                    Toast.LENGTH_LONG).show();
-            openOverlayPermission();
-        }
-        ConnectionService service = connectionService;
-        if (service != null) service.refreshBoxLogOverlay();
-    }
-
-    void showBoxLogOverlayHelp() {
-        new AlertDialog.Builder(this)
-                .setTitle("盒子指令日志窗口")
-                .setMessage("用悬浮窗实时显示盒子上报的命令（盒子 → 主机），"
-                        + "用于排查连接、投屏与副屏问题。"
-                        + "\n\n每行格式：时间  命令号  协议名  负载字节数  首个整数值"
-                        + "（连接阶段 / 子命令 / 升级状态 / 手机类型）。"
-                        + "\n\n视频帧（6）、音频帧（7）、副屏帧（44）数量很大，"
-                        + "按每秒汇总成一行计数，避免刷屏；其他控制命令逐条显示。"
-                        + "\n\n拖动标题栏可移动；「清空」丢弃已记录的日志；"
-                        + "「×」关闭窗口并同时关闭本开关。保留最近 200 条，最新在最上面。"
-                        + "\n\n日志只在本次应用运行期间保留，服务销毁后清空。"
-                        + "需要「显示在其他应用上层」权限。")
-                .setPositiveButton("知道了", null)
-                .show();
-    }
-
-    void clearBoxCommandLog() {
-        ConnectionService service = connectionService;
-        if (service == null) {
-            Toast.makeText(this, "连接服务尚未就绪", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        service.clearBoxCommandLog();
-    }
-
     void openOverlayPermission() {
         Intent intent = new Intent(Build.VERSION.SDK_INT >= 23
                 ? android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION
@@ -1141,16 +1071,6 @@ public abstract class CarPlayActivity extends Activity {
     private boolean steeringTabVisible() {
         return activityVisible && settingsVisible && !firmwarePageVisible
                 && !appUpdatePageVisible && isSteeringPage();
-    }
-
-    void showNavigationTest() {
-        showSettingsPageOf(PAGE_NAVIGATION);
-    }
-
-    /** 供设置页的仪表导航调试复用服务里的状态机；未连接时返回 {@code null}。 */
-    ClusterNavi clusterNavi() {
-        ConnectionService service = connectionService;
-        return service == null ? null : service.clusterNavi();
     }
 
     String boxNameText(boolean bluetooth) {
@@ -1224,26 +1144,23 @@ public abstract class CarPlayActivity extends Activity {
                 });
     }
 
-    /** 完整诊断日志：连接状态 + 盒子指令 + 导航原始 JSON + 导航对照。 */
+    /** 完整诊断日志：连接状态 + 导航原始 JSON + 导航对照。 */
     private String diagnosticReport() {
         ConnectionService service = connectionService;
         DiagnosticReport.Section link;
-        DiagnosticReport.Section commands;
         DiagnosticReport.Section raw;
         DiagnosticReport.Section capture;
         if (service == null) {
             link = new DiagnosticReport.Section("连接状态", "连接服务尚未就绪，请返回首页等待连接后重试。");
-            commands = new DiagnosticReport.Section("盒子指令日志", "（无）");
             raw = new DiagnosticReport.Section("导航原始 JSON", "（无）");
             capture = new DiagnosticReport.Section("导航对照日志", "（无）");
         } else {
             link = new DiagnosticReport.Section("连接状态", service.usbDiagnostics());
-            commands = new DiagnosticReport.Section("盒子指令日志", service.boxCommandLogText());
             raw = new DiagnosticReport.Section("导航原始 JSON", service.navigationLogText());
             capture = new DiagnosticReport.Section("导航对照日志", service.navCaptureLogText());
         }
         return DiagnosticReport.build(exportHeader("诊断日志"),
-                link, commands, raw, capture);
+                link, raw, capture);
     }
 
     void exportNavigationLog() {
@@ -2415,15 +2332,6 @@ public abstract class CarPlayActivity extends Activity {
                         .show());
     }
 
-    void onNavigationBarChanged() {
-        boolean hidden = getPreferences(MODE_PRIVATE).getBoolean("hide_navigation", false)
-                || isProjectionVisible() && isFullscreenApp();
-        View decor = getWindow().getDecorView();
-        int mask = View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
-        int flags = decor.getSystemUiVisibility();
-        decor.setSystemUiVisibility(hidden ? flags | mask : flags & ~mask);
-    }
-
     void onBootAutoStartChanged(boolean enabled) {
         if (!enabled) {
             cancelBootNotification();
@@ -2523,6 +2431,10 @@ public abstract class CarPlayActivity extends Activity {
         refreshConnectionSettings();
     }
 
+    void onMicrophoneEffectsChanged() {
+        if (connectionService != null) connectionService.refreshMicrophoneEffects();
+    }
+
     void onMicGainChanged(int decibels) {
         refreshConnectionSettings();
     }
@@ -2535,21 +2447,9 @@ public abstract class CarPlayActivity extends Activity {
         refreshConnectionSettings();
     }
 
-    void onKeepScreenOnChanged(boolean enabled) {
-        applyKeepScreenOn(enabled);
-    }
-
-    void onFullscreenChanged() {
-        if (isProjectionVisible()) {
-            applyImmersive(isFullscreenApp());
-            updateRootPadding();
-        }
-    }
-
     void restoreDefaults() {
         getPreferences(MODE_PRIVATE).edit().clear().apply();
         cancelBootNotification();
-        applyKeepScreenOn(true);
         if (connectionService != null) {
             connectionService.refreshSettings();
             connectionService.updateBackgroundPolicy();
@@ -2559,18 +2459,17 @@ public abstract class CarPlayActivity extends Activity {
         videoRenderer.setFrameRate(VideoPreferences.frameRate(getPreferences(MODE_PRIVATE)));
         int[] size = getRequestedVideoSize();
         if (connectionService != null) connectionService.updateVideoSettings(size[0], size[1]);
-        onNavigationBarChanged();
         refreshUiLayout();
     }
 
     SettingsScreens.CheckResult checkMicrophone() {
         if (!AndroidCompat.hasMicrophone(this)) {
-            return new SettingsScreens.CheckResult(false, "未授予麦克风权限");
+            return new SettingsScreens.CheckResult(false, "待授权", "请授予麦克风权限");
         }
         int minBuffer = android.media.AudioRecord.getMinBufferSize(16000,
                 android.media.AudioFormat.CHANNEL_IN_MONO, android.media.AudioFormat.ENCODING_PCM_16BIT);
         return minBuffer > 0
-                ? new SettingsScreens.CheckResult(true, "麦克风可用")
+                ? new SettingsScreens.CheckResult(true, "已获录音权限 · 16 kHz 单声道")
                 : new SettingsScreens.CheckResult(false, "无法使用麦克风");
     }
 
@@ -2581,10 +2480,10 @@ public abstract class CarPlayActivity extends Activity {
             if (isTarget(device)) {
                 return UsbConnection.hasPermission(usbManager, device)
                         ? new SettingsScreens.CheckResult(true, "已识别车机盒")
-                        : new SettingsScreens.CheckResult(false, "需要 USB 授权");
+                        : new SettingsScreens.CheckResult(false, "待授权", "请授予 USB 访问权限");
             }
         }
-        return new SettingsScreens.CheckResult(false, "请插入USB设备");
+        return new SettingsScreens.CheckResult(false, "未连接", "请连接 USB 设备");
     }
 
     /**
@@ -2611,14 +2510,15 @@ public abstract class CarPlayActivity extends Activity {
                 VehicleComponents.presence(this, VehicleComponents.MCU_SERVICE_PACKAGE);
         ConnectionService service = connectionService;
         if (classPresent && !HeadlightNightMode.isEnabled(getPreferences(MODE_PRIVATE))) {
-            return new SettingsScreens.CheckResult(false, "未开启大灯联动，当前跟随手机");
+            return new SettingsScreens.CheckResult(false, "未开启", "夜间模式当前跟随手机");
         }
         SettingsScreens.CheckResult result = VehicleComponents.mcu(classPresent,
                 servicePackage, service != null && service.mcuReadingValid(),
                 service == null ? "连接服务尚未就绪" : service.mcuError(),
                 service == null ? "未读取" : service.mcuRawStatus());
         android.util.Log.i("AutoPlayHeadlights", "环境检测 MCU：" + result.text);
-        return result;
+        return classPresent ? result
+                : new SettingsScreens.CheckResult(false, "不支持", "未检测到原车灯光接口");
     }
 
     private int[] getRequestedVideoSize() {
@@ -2631,24 +2531,14 @@ public abstract class CarPlayActivity extends Activity {
         connectionService.updateVideoSettingsForDisplay(size[0], size[1]);
     }
 
-    private void applyKeepScreenOn(boolean enabled) {
-        if (enabled) {
-            getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        } else {
-            getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        }
-    }
-
-    private void applyImmersive(boolean enabled) {
-        int mask = View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+    private void applySystemBars(boolean projecting) {
+        // 全程隐藏导航栏，只有投屏时才隐藏状态栏并占用整个屏幕。
+        int navigation = View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
+        int fullscreen = View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
                 | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN;
         View decor = getWindow().getDecorView();
-        int flags = decor.getSystemUiVisibility();
-        decor.setSystemUiVisibility(enabled ? flags | mask : flags & ~mask);
-        if (!enabled) {
-            onNavigationBarChanged();
-        }
+        int flags = decor.getSystemUiVisibility() | navigation;
+        decor.setSystemUiVisibility(projecting ? flags | fullscreen : flags & ~fullscreen);
     }
 
     private void setProjectionMode(boolean enabled) {
@@ -2688,7 +2578,7 @@ public abstract class CarPlayActivity extends Activity {
             rootPage.addView(videoRenderer, new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
         }
-        applyImmersive(projecting && isFullscreenApp());
+        applySystemBars(projecting);
         updateRootPadding();
     }
 

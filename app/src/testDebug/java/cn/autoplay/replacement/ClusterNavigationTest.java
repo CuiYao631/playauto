@@ -30,10 +30,12 @@ import static org.robolectric.util.ReflectionHelpers.ClassParameter.from;
 public class ClusterNavigationTest {
     private ServiceController<ConnectionService> controller;
     private ConnectionService service;
+    private ClusterNaviBridge bridge;
 
     @Before public void createService() {
         controller = Robolectric.buildService(ConnectionService.class).create();
         service = controller.get();
+        bridge = ReflectionHelpers.getField(service, "clusterNaviBridge");
         service.boxVersion = "2025.04.17.1054CAP";
     }
 
@@ -99,7 +101,7 @@ public class ClusterNavigationTest {
         service.boxVersion = "2025.10.15.1127";
         packet(0, "{\"NaviDistanceToDestination\":381}");
         advance(150);
-        assertTrue(service.clusterNavi().isActive());
+        assertTrue(bridge.isActive());
         assertTrue(turns().isEmpty());
         distance(0, 25);
         packet(40, "{\"NaviOrderTypeNew\":2}");
@@ -178,7 +180,7 @@ public class ClusterNavigationTest {
             distance(50, meters);
         }
         // 从第一条距离开始计 200 ms 发送 ①，原车要求再隔 40 ms 才发 ②。
-        assertTrue(service.clusterNavi().isActive());
+        assertTrue(bridge.isActive());
         advance(40);
         assertEquals(Arrays.asList("27@47,m"), turns());
         advance(1200);
@@ -203,7 +205,7 @@ public class ClusterNavigationTest {
         distance(61, 18);
         packet(200, "{\"NaviStatus\":0}");
         advance(4000);
-        assertFalse(service.clusterNavi().isActive());
+        assertFalse(bridge.isActive());
         distance(0, 101);
         advance(200);
         assertEquals(Arrays.asList("27@25,m"), turns());
@@ -213,11 +215,11 @@ public class ClusterNavigationTest {
         turn(0, 1);
         distance(0, 25);
         advance(110); // ① 已发，②③ 正在等待原车广播间隔
-        assertTrue(service.clusterNavi().isActive());
+        assertTrue(bridge.isActive());
         distance(0, 24);
         ReflectionHelpers.callInstanceMethod(service, "closeConnection");
         advance(2000);
-        assertFalse(service.clusterNavi().isActive());
+        assertFalse(bridge.isActive());
         assertTrue(turns().isEmpty());
     }
 
@@ -230,23 +232,22 @@ public class ClusterNavigationTest {
                 Runnable::run, (distance, steer2, steer1, progress, meters, seconds, road, status) -> {
                     mcu.add(distance + "/" + steer2 + "/" + steer1 + "/" + meters + "/" + seconds + "/" + status);
                     return mcuResult;
-                }, (text, manual, diagnostic) -> reports.add(text));
+                }, (text, diagnostic) -> reports.add(text));
         ReflectionHelpers.setField(service, "fullCluster", output);
         service.refreshSettings();
         return output;
     }
 
-    @Test public void fullNavigationOptInKeepsTotalsSeparateFromCcpwTurn() throws Exception {
-        FullClusterNavigation output = installMcu();
-        assertFalse(output.enabled());
-        packet(0, "{\"NaviDistanceToDestination\":3500,\"NaviTimeToDestination\":600}");
+    @Test public void fullNavigationByDefaultKeepsTotalsSeparateFromCcpwTurn() throws Exception {
+        installMcu();
+        packet(0, "{\"NaviDistanceToDestination\":3500}");
         turn(10, 1);
         distance(10, 43);
         advance(1200);
         assertTrue(mcu.isEmpty());
         assertEquals(Arrays.asList("27@43,m"), turns());
 
-        service.setFullClusterEnabled(true);
+        packet(0, "{\"NaviTimeToDestination\":600}");
         distance(0, 38);
         advance(200);
         assertEquals(Arrays.asList("27@43,m", "27@38,m"), turns());
@@ -309,7 +310,7 @@ public class ClusterNavigationTest {
     }
 
     @Test public void partialDataAndCcpaFlagDoNotFakeArrival() throws Exception {
-        installMcu().setEnabled(true);
+        installMcu();
         service.boxVersion = "2025.10.15.1127";
         packet(0, "{\"NaviDistanceToDestination\":301,\"NaviOrderTypeNew\":3,\"NaviRemainDistance\":42}");
         advance(1200);
@@ -333,7 +334,7 @@ public class ClusterNavigationTest {
     }
 
     @Test public void rejectedFullPacketLeavesBothTurnsAndStopsRetrying() throws Exception {
-        installMcu().setEnabled(true);
+        installMcu();
         mcuResult = -99;
         packet(0, "{\"NaviDistanceToDestination\":381,\"NaviTimeToDestination\":120}");
         turn(10, 1);
@@ -347,45 +348,44 @@ public class ClusterNavigationTest {
         assertTrue(reports.get(0).contains("-99"));
     }
 
-    @Test public void manualTestHandlesAlternateSteerAndPendingCancellation() {
+    @Test public void fullUpdateHandlesAlternateSteerAndPendingCancellation() {
         FullClusterNavigation output = installMcu();
-        output.setEnabled(true);
-        service.testFullCluster(332, 300, 3500, 600);
-        output.setEnabled(false);
+        output.update(332, 300, 3500, 600, false, 100);
+        output.cancelPending();
         advance(200);
         assertTrue(mcu.isEmpty());
-        output.setEnabled(true);
-        service.testFullCluster(332, 300, 3500, 600);
+        output.update(332, 300, 3500, 600, false, 100);
         advance(200);
         assertEquals(Arrays.asList("300/3/16/3500/600/1"), mcu);
-        service.testFullCluster(22, 80, 3400, 590);
-        service.endFullClusterTest();
+        output.update(22, 80, 3400, 590, false, 100);
+        output.end();
         advance(200);
         assertEquals(Arrays.asList("300/3/16/3500/600/1", "300/0/0/0/0/2"), mcu);
     }
 
-    @Test public void disablingMidRouteKeepsBroadcastAndEndsOnlyAtDisconnect() throws Exception {
-        FullClusterNavigation output = installMcu();
-        output.setEnabled(true);
+    @Test public void legacyDisabledPreferenceCannotBlockFullUpdatesAfterUpgrade() throws Exception {
+        service.getSharedPreferences("MainActivity", 0).edit()
+                .putBoolean("full_cluster_navigation", false).apply();
+        installMcu();
         packet(0, "{\"NaviTimeToDestination\":600,\"NaviDistanceToDestination\":3500}");
         turn(10, 1);
         distance(10, 43);
         advance(300);
-        output.setEnabled(false);
+        service.refreshSettings();
         turn(1100, 2);
         distance(10, 168);
         advance(300);
         assertEquals(Arrays.asList("27@43,m", "22@168,m"), turns());
-        assertEquals(Arrays.asList("43/0/19/3500/600/1"), mcu);
+        assertEquals(Arrays.asList("43/0/19/3500/600/1", "168/0/20/3500/600/1"), mcu);
         ReflectionHelpers.callInstanceMethod(service, "closeConnection");
-        assertEquals(Arrays.asList("43/0/19/3500/600/1", "43/0/0/0/0/2"), mcu);
+        assertEquals(Arrays.asList("43/0/19/3500/600/1", "168/0/20/3500/600/1", "168/0/0/0/0/2"), mcu);
     }
 
     @Test public void missingOemServiceOnKitKatKeepsBroadcast() throws Exception {
         FullClusterNavigation output = new FullClusterNavigation(new Handler(Looper.getMainLooper()),
-                Runnable::run, new FullClusterNavigation.Mcu(), (text, manual, diagnostic) -> reports.add(text));
+                Runnable::run, new FullClusterNavigation.Mcu(), (text, diagnostic) -> reports.add(text));
         ReflectionHelpers.setField(service, "fullCluster", output);
-        output.setEnabled(true);
+        service.refreshSettings();
         packet(0, "{\"NaviTimeToDestination\":600,\"NaviDistanceToDestination\":3500}");
         turn(10, 1);
         distance(10, 43);
@@ -400,9 +400,8 @@ public class ClusterNavigationTest {
                 tasks::add, (d, s2, s1, p, m, s, road, status) -> {
                     fail("Pending navigation must not outlive the trip");
                     return 0;
-                }, (text, manual, diagnostic) -> reports.add(text));
-        output.setEnabled(true);
-        output.update(27, 25, 381, 120, false, false, 120);
+                }, (text, diagnostic) -> reports.add(text));
+        output.update(27, 25, 381, 120, false, 120);
         advance(200);
         output.end();
         assertEquals(2, tasks.size());

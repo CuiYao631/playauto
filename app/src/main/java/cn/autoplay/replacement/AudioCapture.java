@@ -17,6 +17,7 @@ public final class AudioCapture implements AutoCloseable {
     }
 
     private final Listener listener;
+    final MicrophoneEffects effects = new MicrophoneEffects();
     private final Object recorderLock = new Object();
     private volatile AudioRecord recorder;
     private volatile float gain = 1.0f;
@@ -88,6 +89,7 @@ public final class AudioCapture implements AutoCloseable {
             throw new IOException("Microphone start failed", failure);
         }
 
+        effects.attach(newRecorder);
         recorder = newRecorder;
         captureThread = new Thread(() -> captureLoop(newRecorder, decodeType, frameBytes, sink),
                 "autoplay-microphone");
@@ -95,6 +97,7 @@ public final class AudioCapture implements AutoCloseable {
     }
 
     private void captureLoop(AudioRecord active, int decodeType, int frameBytes, FrameSink sink) {
+        String error = null;
         try {
             byte[] buffer = new byte[frameBytes];
             while (recorder == active) {
@@ -111,16 +114,19 @@ public final class AudioCapture implements AutoCloseable {
                 sink.onPcmFrame(decodeType, pcm);
             }
         } catch (IOException | RuntimeException failure) {
-            if (recorder == active && listener != null) {
-                listener.onCaptureError(failure.toString());
-            }
+            if (recorder == active) error = failure.toString();
         } finally {
             // Only the reader may release the native recorder, even if stop() timed out.
             synchronized (recorderLock) {
-                if (recorder == active) recorder = null;
+                if (recorder == active) {
+                    recorder = null;
+                    effects.detach();
+                }
                 release(active);
             }
         }
+        // 环境检测在错误回调后刷新，此时必须已经释放本次录音的音效。
+        if (error != null && listener != null) listener.onCaptureError(error);
     }
 
     private static void release(AudioRecord active) {
@@ -136,6 +142,7 @@ public final class AudioCapture implements AutoCloseable {
             AudioRecord activeRecorder = recorder;
             recorder = null;
             if (activeRecorder != null) {
+                effects.detach();
                 try {
                     if (activeRecorder.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) {
                         activeRecorder.stop();

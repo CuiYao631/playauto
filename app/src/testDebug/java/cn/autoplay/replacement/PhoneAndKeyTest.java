@@ -148,7 +148,7 @@ public class PhoneAndKeyTest {
         try {
             MainActivity main = activity.get();
             main.showSettings();
-            if (S111) find(main, "仪表投射").performClick();
+            if (S111) find(main, "导航设置").performClick();
             var row = (ViewGroup) find(main, "歌曲封面显示").getParent();
             var toggle = (android.widget.Switch) row.getChildAt(row.getChildCount() - 1);
             assertTrue(toggle.isChecked());
@@ -231,7 +231,7 @@ public class PhoneAndKeyTest {
             assertEquals(!S111, page instanceof UpgradeProgressPage);
             if (S111) {
                 assertTrue(find(main, "盒子配置").isSelected());
-                assertFalse(find(main, "仪表投射").isClickable());
+                assertFalse(find(main, "导航设置").isClickable());
                 for (String control : new String[]{"返回车机主页", "用户中心", "原车语音"}) {
                     assertFalse(find(main, control).isEnabled());
                 }
@@ -266,7 +266,7 @@ public class PhoneAndKeyTest {
             MainActivity main = activity.get();
             if (S111) {
                 main.showSettings();
-                find(main, "仪表投射").performClick();
+                find(main, "导航设置").performClick();
             }
             service.firmwareStatus = 7;
             service.firmwareProgress = -1;
@@ -276,7 +276,7 @@ public class PhoneAndKeyTest {
             assertTrue(find(main, "退出升级页").isShown());
             main.onBackPressed();
             assertFalse((boolean) getField(main, "firmwarePageVisible"));
-            if (S111) assertTrue(find(main, "仪表投射").isSelected());
+            if (S111) assertTrue(find(main, "导航设置").isSelected());
             assertTrue(writes.isEmpty());
         } finally {
             activity.pause().stop().destroy();
@@ -301,30 +301,45 @@ public class PhoneAndKeyTest {
         assertNull(writes.poll(150, TimeUnit.MILLISECONDS));
     }
 
-    @Test public void advancedNavigationSwitchEnablesManualTotalsWithoutUsbWrites() {
+    @Test public void advancedSettingsShowPermissionsAndVoiceWithoutRemovedControls() {
         var activity = startActivity();
         try {
             MainActivity main = activity.get();
             main.showSettings();
             for (int i = 0; i < 6; i++) main.onVersionTapped();
             assertTrue(main.advancedFeaturesUnlocked());
-            View help = find(main, "完整仪表导航说明");
-            assertTrue(help.performClick());
+            for (String label : new String[]{"Root 授权状态", "申请 Root 权限", "系统应用身份",
+                    "USB 权限状态", "USB 管理权限", "当前通道", "禁用语音按键唤醒", "禁用原车语音助理"}) {
+                assertTrue(label, find(main, label).isShown());
+            }
+            for (String label : new String[]{"仪表数据", "完整仪表导航", "盒子指令日志"}) {
+                ArrayList<View> matches = new ArrayList<>();
+                main.findViewById(android.R.id.content).findViewsWithText(matches, label,
+                        View.FIND_VIEWS_WITH_TEXT | View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
+                assertTrue(label, matches.isEmpty());
+            }
+            setField(service, "connection", usb);
+            main.screens.updateAdvancedUsb();
+            assertTrue(find(main, usb.name()).isShown());
+            setField(service, "connection", null);
+            main.screens.updateAdvancedUsb();
+            assertTrue(find(main, "未连接").isShown());
+            assertTrue(find(main, "连接详情").performClick());
             AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
-            assertTrue(shadowOf(dialog).getMessage().toString().contains("600 秒"));
+            assertTrue(dialog.isShowing());
+            assertTrue(shadowOf(dialog).getMessage().toString().contains("USB 设备："));
             dialog.dismiss();
-            setField(service, "session", session);
-            View row = (View) help.getParent().getParent();
-            assertTrue(row.performClick());
-            assertTrue(main.getPreferences(0).getBoolean(FullClusterNavigation.PREF_ENABLED, false));
-            FullClusterNavigation output = getField(service, "fullCluster");
-            assertTrue(output.enabled());
-            main.showNavigationTest();
-            assertEquals("剩余距离（米）", find(main, "3500").getContentDescription());
-            assertEquals("剩余时间（秒）", find(main, "600").getContentDescription());
-            assertTrue(find(main, "① 开始导航").performClick());
-            assertTrue(find(main, "②③ 发送转向和摘要，触发提交").performClick());
-            assertTrue(find(main, "④ 结束导航，清除图标").performClick());
+            String report = callInstanceMethod(main, "diagnosticReport");
+            assertFalse(report.contains("盒子指令日志"));
+            assertTrue(report.contains("连接状态"));
+            assertTrue(report.contains("导航原始 JSON"));
+            assertTrue(report.contains("导航对照日志"));
+            assertTrue(find(main, "申请 Root 权限").performClick());
+            AlertDialog request = ShadowAlertDialog.getLatestAlertDialog();
+            assertTrue(request.isShowing());
+            request.getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
+            main.onBackPressed();
+            assertNull(main.screens.advanced);
             assertTrue(writes.isEmpty());
         } finally {
             setStaticField(CarPlayActivity.class, "advancedUnlocked", false);
@@ -469,7 +484,7 @@ public class PhoneAndKeyTest {
             pressVendorKey("SRC");
             assertEquals(203, SteeringProtocol.vendorCommand(prefs, "SRC"));
             find(main, "学习返回").performClick();
-            if (S111) find(main, "仪表投射").performClick();
+            if (S111) find(main, "导航设置").performClick();
             else main.showSettings();
             if (S111) find(main, "方控学习").performClick();
             else main.showSteeringLearning();
@@ -523,7 +538,7 @@ public class PhoneAndKeyTest {
         }
     }
 
-    @Test public void callBannerOnlyAnswersOrRejectsTheCurrentRing() throws Exception {
+    @Test public void callBannerKeepsCallerAndHangsUpOnlyTheCurrentCall() throws Exception {
         shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(android.Manifest.permission.SYSTEM_ALERT_WINDOW);
         IncomingCallOverlay overlay = getField(service, "incomingCallOverlay");
         setField(session, "phonePlugged", true);
@@ -550,15 +565,39 @@ public class PhoneAndKeyTest {
         assertFalse(banner.reject.isEnabled());
         phoneAudioControl(4);
         shadowOf(Looper.getMainLooper()).idle();
-        assertNull(getField(overlay, "window"));
+        assertSame(banner, getField(overlay, "window"));
+        assertConnectedBanner(banner);
+        assertEquals("联系人", caller.getText().toString());
+        assertEquals("123456", number.getText().toString());
+        banner.answer.performClick();
+        banner.reject.performClick();
+        banner.reject.performClick();
+        awaitCommands();
+        assertWrite(8, new byte[]{45, 1, 0, 0});
+        assertTrue(writes.isEmpty());
+        assertSame(banner, getField(overlay, "window"));
         phoneAudioControl(5);
+        shadowOf(Looper.getMainLooper()).idle();
+        assertNull(getField(overlay, "window"));
         phoneAudioControl(14);
         shadowOf(Looper.getMainLooper()).idle();
         IncomingCallBanner next = getField(overlay, "window");
-        banner.answer.performClick();
+        banner.reject.performClick();
+        assertNotSame(banner, next);
+        assertEquals("拒接", next.reject.getText().toString());
         assertSame(next, getField(overlay, "window"));
         next.reject.performClick();
         assertWrite(8, new byte[]{45, 1, 0, 0});
+    }
+
+    private static void assertConnectedBanner(IncomingCallBanner banner) {
+        assertNotNull(banner);
+        android.widget.TextView status = getField(banner, "status");
+        assertEquals("通话中", status.getText().toString());
+        assertEquals(View.GONE, banner.answer.getVisibility());
+        assertFalse(banner.answer.isEnabled());
+        assertEquals("挂断", banner.reject.getText().toString());
+        assertTrue(banner.reject.isEnabled());
     }
 
     @Test public void ringingBannerFollowsPageAndForegroundWithoutLosingCaller() throws Exception {
@@ -617,13 +656,19 @@ public class PhoneAndKeyTest {
             assertNotNull(getField(overlay, "window"));
             assertTrue(main.stagePicture.performClick());
             assertNull(getField(overlay, "window"));
+            overlay.updateCaller("联系人", "123456");
             phoneAudioControl(4);
             shadowOf(Looper.getMainLooper()).idle();
+            assertNull(getField(overlay, "window"));
             main.showSettings();
+            IncomingCallBanner active = getField(overlay, "window");
+            assertConnectedBanner(active);
+            android.widget.TextView caller = getField(active, "caller");
+            assertEquals("联系人", caller.getText().toString());
+            main.showMain();
             assertNull(getField(overlay, "window"));
             phoneAudioControl(5);
             shadowOf(Looper.getMainLooper()).idle();
-            main.showMain();
             activity.pause().resume();
             assertNull(getField(overlay, "window"));
             assertTrue(writes.isEmpty());
@@ -683,13 +728,16 @@ public class PhoneAndKeyTest {
         assertNotNull(getField(overlay, "window"));
         phoneAudioControl(4);
         shadowOf(Looper.getMainLooper()).idle();
-        assertNull(getField(overlay, "window"));
+        IncomingCallBanner active = getField(overlay, "window");
+        assertConnectedBanner(active);
         pressVendorKey("PRE");
         assertWrite(8, new byte[]{45, 1, 0, 0});
-        assertNull(getField(overlay, "window"));
+        assertSame(active, getField(overlay, "window"));
         assertTrue(session.hasActiveCall());
         phoneAudioControl(5);
+        shadowOf(Looper.getMainLooper()).idle();
         assertFalse(session.hasActiveCall());
+        assertNull(getField(overlay, "window"));
     }
 
     @Test public void failedSteeringHangupLeavesBannerActionable() throws Exception {
@@ -729,15 +777,204 @@ public class PhoneAndKeyTest {
         assertNotSame(second, getField(overlay, "window"));
     }
 
-    @Test public void simulatedCallButtonsNeverSendCommands() {
-        shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(android.Manifest.permission.SYSTEM_ALERT_WINDOW);
-        for (boolean accept : new boolean[]{true, false}) {
-            service.previewIncomingCall();
-            IncomingCallOverlay overlay = getField(service, "incomingCallOverlay");
-            IncomingCallBanner preview = getField(overlay, "window");
-            (accept ? preview.answer : preview.reject).performClick();
+    @Test public void incomingCallAnsweredOnPhoneStaysUntilRemoteEndOrDisconnect() {
+        IncomingCallOverlay overlay = startSteeringCall();
+        IncomingCallBanner first = getField(overlay, "window");
+        phoneAudioControl(4);
+        shadowOf(Looper.getMainLooper()).idleFor(65, TimeUnit.SECONDS);
+        assertSame(first, getField(overlay, "window"));
+        assertConnectedBanner(first);
+        overlay.setProjectionVisible(true);
+        shadowOf(Looper.getMainLooper()).idleFor(45, TimeUnit.SECONDS);
+        assertNull(getField(overlay, "window"));
+        overlay.setProjectionVisible(false);
+        assertConnectedBanner(getField(overlay, "window"));
+        phoneAudioControl(5);
+        shadowOf(Looper.getMainLooper()).idle();
+        assertNull(getField(overlay, "window"));
+        phoneAudioControl(4); // No preceding ring for an outgoing call.
+        shadowOf(Looper.getMainLooper()).idle();
+        assertNull(getField(overlay, "window"));
+        phoneAudioControl(5);
+        phoneAudioControl(14);
+        phoneAudioControl(4);
+        shadowOf(Looper.getMainLooper()).idle();
+        assertConnectedBanner(getField(overlay, "window"));
+        callInstanceMethod(service, "closeConnection");
+        assertNull(getField(overlay, "window"));
+        assertTrue(writes.isEmpty());
+    }
+
+    @Test public void queuedBannerActionsCannotAffectAnAnsweredOrSubsequentCall() throws Exception {
+        IncomingCallOverlay overlay = startSteeringCall();
+        IncomingCallBanner first = getField(overlay, "window");
+        synchronized (session) {
+            first.reject.performClick();
+            phoneAudioControl(4);
+        }
+        awaitCommands();
+        assertTrue(writes.isEmpty());
+        assertConnectedBanner(first);
+        synchronized (session) {
+            first.reject.performClick();
+            phoneAudioControl(5);
+            phoneAudioControl(14);
+            phoneAudioControl(4);
+        }
+        awaitCommands();
+        assertTrue(writes.isEmpty());
+        IncomingCallBanner second = getField(overlay, "window");
+        assertNotSame(first, second);
+        assertConnectedBanner(second);
+    }
+
+    private static View environmentLabel(MainActivity main, String label) {
+        ArrayList<View> matches = new ArrayList<>();
+        main.findViewById(android.R.id.content).findViewsWithText(matches, label, View.FIND_VIEWS_WITH_TEXT);
+        View match = null;
+        for (View view : matches) {
+            if (view.isShown() && view instanceof android.widget.TextView
+                    && label.contentEquals(((android.widget.TextView) view).getText())) {
+                assertNull("Duplicate " + label, match);
+                match = view;
+            }
+        }
+        assertNotNull(label, match);
+        return match;
+    }
+
+    @Test public void environmentGroupsFitWideScreenAndRetryDoesNotDuplicateRows() {
+        var activity = startActivity();
+        try {
+            MainActivity main = activity.get();
+            main.showSettings();
+            assertTrue(environmentLabel(main, "环境检测").performClick());
+            shadowOf(Looper.getMainLooper()).idleFor(1, TimeUnit.SECONDS);
+            View basic = environmentLabel(main, "基础功能");
+            int[] mic = new int[2], usb = new int[2], video = new int[2];
+            environmentLabel(main, "麦克风").getLocationInWindow(mic);
+            environmentLabel(main, "USB 连接").getLocationInWindow(usb);
+            environmentLabel(main, "视频解码").getLocationInWindow(video);
+            assertTrue(mic[0] < usb[0] && usb[0] < video[0]);
+            assertEquals(mic[1], usb[1]);
+            assertEquals(mic[1], video[1]);
+
+            int[] optional = new int[2], car = new int[2], audio = new int[2];
+            environmentLabel(main, "可选功能").getLocationInWindow(optional);
+            environmentLabel(main, "原车组件").getLocationInWindow(car);
+            environmentLabel(main, "麦克风处理").getLocationInWindow(audio);
+            assertTrue(video[1] < optional[1] && optional[1] < car[1]);
+            assertTrue(car[0] < audio[0]);
+            assertEquals(car[1], audio[1]);
+            for (String label : new String[]{"视频解码", "车机 GPS", "自动增益"}) {
+                View last = environmentLabel(main, label);
+                android.graphics.Rect visible = new android.graphics.Rect();
+                assertTrue(label, last.getGlobalVisibleRect(visible));
+                assertEquals(label, last.getHeight(), visible.height());
+            }
+            View retry = environmentLabel(main, "重新检测");
+            assertTrue(retry.performClick());
+            assertFalse(retry.isEnabled());
+            shadowOf(Looper.getMainLooper()).idleFor(1, TimeUnit.SECONDS);
+            assertTrue(retry.isEnabled());
+            assertSame(basic, environmentLabel(main, "基础功能"));
+            assertTrue(retry.performClick());
+            main.showMain();
+            shadowOf(Looper.getMainLooper()).idleFor(1, TimeUnit.SECONDS);
+            assertNull(getField(main.screens, "refreshChecks"));
+        } finally {
+            activity.pause().stop().destroy();
+        }
+    }
+
+    @Test @Config(qualifiers = "w1024dp-h600dp-land-mdpi")
+    public void optionalFeaturesDoNotChangeBasicResultOnCompactScreen() {
+        var activity = startActivity();
+        try {
+            MainActivity main = activity.get();
+            main.showSettings();
+            assertTrue(environmentLabel(main, "环境检测").performClick());
+            shadowOf(Looper.getMainLooper()).idleFor(1, TimeUnit.SECONDS);
+            EnvironmentPanel panel = getField(main.screens, "environment");
+            var ok = new SharedSettings.CheckResult(true, "检测通过");
+            panel.showBasicResults(ok, ok, ok);
+            main.screens.refreshMcuCheck();
+            main.screens.refreshGpsCheck();
+            main.screens.refreshMicrophoneChecks();
+            shadowOf(Looper.getMainLooper()).idle();
+            assertTrue(environmentLabel(main, "全部通过").isShown());
+            assertTrue(environmentLabel(main, "3/3").isShown());
+            int previous = -1;
+            for (String label : new String[]{"麦克风", "USB 连接", "视频解码", "可选功能"}) {
+                View item = environmentLabel(main, label);
+                int[] location = new int[2];
+                item.getLocationInWindow(location);
+                assertTrue(label, location[1] > previous);
+                previous = location[1];
+            }
+        } finally {
+            activity.pause().stop().destroy();
+        }
+    }
+
+    @Test public void fixedDisplaySettingsIgnoreOlderPreferencesAcrossPages() {
+        service.getSharedPreferences("MainActivity", 0).edit()
+                .putInt("fullscreen", 1).putBoolean("keep_screen_on", false)
+                .putBoolean("hide_navigation", false).putInt("font_size", 2).commit();
+        service.phonePlugged = true;
+        setField(session, "phonePlugged", true);
+        setField(session, "phoneType", 3);
+        var activity = startActivity();
+        try {
+            MainActivity main = activity.get();
+            View decor = main.getWindow().getDecorView();
+            int navigation = View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
+            int immersive = navigation | View.SYSTEM_UI_FLAG_FULLSCREEN;
+            assertTrue((main.getWindow().getAttributes().flags
+                    & android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) != 0);
+            assertEquals(navigation, decor.getSystemUiVisibility() & immersive);
+            assertTrue(main.stagePicture.performClick());
+            assertEquals(immersive, decor.getSystemUiVisibility() & immersive);
+
+            main.showMore();
+            assertEquals(navigation, decor.getSystemUiVisibility() & immersive);
+            assertTrue(find(main, "开机自动启动").isShown());
+            for (String label : new String[]{"应用全屏", "保持屏幕常亮", "隐藏系统导航栏", "字体大小"}) {
+                ArrayList<View> matches = new ArrayList<>();
+                main.findViewById(android.R.id.content).findViewsWithText(matches, label,
+                        View.FIND_VIEWS_WITH_TEXT | View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
+                assertTrue(label, matches.isEmpty());
+            }
+            assertEquals(16 * main.getResources().getDisplayMetrics().scaledDensity,
+                    Ui.text(main, "", 16, 0, false).getTextSize(), 0.01f);
+            main.showMain();
+            assertEquals(immersive, decor.getSystemUiVisibility() & immersive);
+        } finally {
+            activity.pause().stop().destroy();
+        }
+    }
+
+    @Test public void audioSettingsHaveNoCallPreviewButStillShowIncomingCalls() {
+        var activity = startActivity();
+        try {
+            MainActivity main = activity.get();
+            main.showMore();
+            assertTrue(find(main, "麦克风增益").isShown());
+            assertTrue(find(main, "媒体播放增益").isShown());
+            ArrayList<View> matches = new ArrayList<>();
+            main.findViewById(android.R.id.content).findViewsWithText(matches, "测试来电弹窗",
+                    View.FIND_VIEWS_WITH_TEXT | View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
+            assertTrue(matches.isEmpty());
+            IncomingCallOverlay overlay = startSteeringCall();
+            phoneAudioControl(4);
+            shadowOf(Looper.getMainLooper()).idle();
+            assertConnectedBanner(getField(overlay, "window"));
+            phoneAudioControl(5);
+            shadowOf(Looper.getMainLooper()).idle();
             assertNull(getField(overlay, "window"));
             assertTrue(writes.isEmpty());
+        } finally {
+            activity.pause().stop().destroy();
         }
     }
 

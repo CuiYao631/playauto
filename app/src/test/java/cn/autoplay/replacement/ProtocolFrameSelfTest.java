@@ -67,7 +67,6 @@ public final class ProtocolFrameSelfTest {
         testFrameRateNormalization();
         testNightModeSelection();
         testUpdateComparison();
-        testBoxCommandNaming();
         testDashboardTextFormatting();
         testClusterNaviProtocol();
         testNavCaptureSummary();
@@ -653,21 +652,6 @@ public final class ProtocolFrameSelfTest {
         MediaText media = new MediaText();
         check(!media.hasContent(), "fresh media state has no content");
         check(media.lyricLine().isEmpty(), "fresh media has no lyric line");
-    }
-
-    private static void testBoxCommandNaming() {
-        check("CMD_PHASE".equals(BoxProtocolSession.describeCommand(3)), "cmd 3 named");
-        check("CMD_CARPLAY_CMD".equals(BoxProtocolSession.describeCommand(8)), "cmd 8 named");
-        check("CMD_DASHBOARD_FRAME".equals(BoxProtocolSession.describeCommand(44)),
-                "cmd 44 named");
-        check(BoxProtocolSession.describeCommand(0x7FFF) == null, "unknown cmd unnamed");
-
-        byte[] phase = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(8).array();
-        check(BoxProtocolSession.commandValue(3, phase) == 8, "phase value parsed");
-        check(BoxProtocolSession.commandValue(8, phase) == 8, "carplay subcommand parsed");
-        check(BoxProtocolSession.commandValue(6, phase) == -1, "video frame has no value");
-        check(BoxProtocolSession.commandValue(3, new byte[2]) == -1, "short payload yields -1");
-        check(BoxProtocolSession.commandValue(3, null) == -1, "null payload yields -1");
     }
 
     private static void testUpdateComparison() {

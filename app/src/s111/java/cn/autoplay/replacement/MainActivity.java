@@ -44,7 +44,6 @@ public final class MainActivity extends CarPlayActivity {
 
     @Override View createSettingsPage(int page) {
         if (page == PAGE_ADVANCED) return screens.advancedPage();
-        if (page == PAGE_NAVIGATION) return screens.navigationTestPage();
         return screens.settingsPage(page);
     }
 

@@ -8,9 +8,8 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.concurrent.Executor;
 
-/** S111 可选的完整导航包。普通仪表广播始终独立发送。 */
+/** 数据齐全时自动向兼容的 S111 仪表补发完整导航包。普通仪表广播始终独立发送。 */
 final class FullClusterNavigation {
-    static final String PREF_ENABLED = "full_cluster_navigation";
     static final int MAX_METERS = 0xfffffe;
     static final int MAX_SECONDS = 0x7ffe;
     // 原车 Config.NaviStatus，不能使用枚举的 ordinal 或仪表工作状态。
@@ -22,7 +21,7 @@ final class FullClusterNavigation {
     }
 
     interface Listener {
-        void onResult(String message, boolean manual, boolean diagnostic);
+        void onResult(String message, boolean diagnostic);
     }
 
     /** 只调用固件自带的同名 AIDL 方法，不在普通安卓设备加载厂商类。 */
@@ -56,7 +55,6 @@ final class FullClusterNavigation {
     private final Transport transport;
     private final Listener listener;
     private final Object pending = new Object();
-    private boolean enabled;
     private boolean started;
     private volatile int revision;
     // 以下状态只在串行工作线程访问，Binder 调用不占用 UI 和 USB 线程。
@@ -70,27 +68,13 @@ final class FullClusterNavigation {
         this.listener = listener;
     }
 
-    void setEnabled(boolean value) {
-        if (enabled == value) return;
-        enabled = value;
-        // 中途关闭不能给仍在导航的仪表发「结束」。已发过完整包时随真正的 ④ 收尾。
-        if (!enabled) cancelPending();
-        else if (started) serial.execute(() -> failed = false);
-    }
-
-    boolean enabled() {
-        return enabled;
-    }
-
     void cancelPending() {
         ++revision;
         main.removeCallbacksAndMessages(pending);
     }
 
-    /** 放在本组 ②③ 之后。新指引、结束或关闭开关都使尚未发出的旧包失效。 */
-    void update(int iconId, int distance, int meters, int seconds, boolean arrived,
-            boolean manual, long delayMs) {
-        if (!enabled) return;
+    /** 放在本组 ②③ 之后。新指引或导航结束会使尚未发出的旧包失效。 */
+    void update(int iconId, int distance, int meters, int seconds, boolean arrived, long delayMs) {
         cancelPending();
         int current = revision;
         ClusterNaviIcons.Icon icon = ClusterNaviIcons.find(iconId);
@@ -100,8 +84,8 @@ final class FullClusterNavigation {
         int remainSeconds = arrived ? 0 : Math.min(MAX_SECONDS, seconds);
         started = true;
         main.postAtTime(() -> serial.execute(() -> {
-            if (revision != current || (failed && !manual)) return;
-            transmit(distance, icon, remainMeters, remainSeconds, arrived ? ARRIVED : NAVIGATING, manual);
+            if (revision != current || failed) return;
+            transmit(distance, icon, remainMeters, remainSeconds, arrived ? ARRIVED : NAVIGATING);
         }), pending, SystemClock.uptimeMillis() + delayMs);
     }
 
@@ -112,7 +96,7 @@ final class FullClusterNavigation {
         serial.execute(() -> {
             if (lastAcceptedDistance > 0) {
                 transmit(lastAcceptedDistance, ClusterNaviIcons.find(ClusterNaviIcons.ID_CLEAR),
-                        0, 0, END, false);
+                        0, 0, END);
             }
             lastAcceptedDistance = 0;
             failed = false;
@@ -120,7 +104,7 @@ final class FullClusterNavigation {
     }
 
     private void transmit(int distance, ClusterNaviIcons.Icon icon, int meters, int seconds,
-            int status, boolean manual) {
+            int status) {
         try {
             // 此接口 steer2 在前。盒子没有全程进度及可靠的「下一道路名」，保留空值。
             int result = transport.send(distance, icon.steer2, icon.steer1, 0, meters, seconds, "", status);
@@ -131,14 +115,14 @@ final class FullClusterNavigation {
             String message = status == END ? "MCU 已接收结束请求"
                     : "MCU 已接收请求，路口 " + distance + " m，剩余 " + meters + " m / " + seconds + " s"
                     + "，图标 " + icon.id + "，状态 " + status;
-            main.post(() -> listener.onResult(message, manual, first));
+            main.post(() -> listener.onResult(message, first));
         } catch (Exception | LinkageError error) {
-            // 同一导航会话仅尝试一次失败的接口。手动测试、下一行程或重新开关可重试。
+            // 本次导航不重复调用失败的接口。下一行程可重试。
             failed = true;
             Throwable reason = error instanceof InvocationTargetException && error.getCause() != null
                     ? error.getCause() : error;
             String message = "完整包发送失败，保留原有广播（" + reason + "）";
-            main.post(() -> listener.onResult(message, manual, true));
+            main.post(() -> listener.onResult(message, true));
         }
     }
 }

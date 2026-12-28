@@ -58,7 +58,6 @@ public final class ConnectionService extends Service {
         default void recordVendorKey(String key, String phase, boolean ordered, boolean noAbort) {}
         default boolean handleVendorKey(String key, String phase, boolean press, long now) { return false; }
         default void onHostUiRequested() { }
-        default void onBoxCommandLogChanged() { }
         default void onHeadlightStatusChanged() { }
         default void onGpsStatusChanged() { }
         void onConnectionState();
@@ -83,7 +82,6 @@ public final class ConnectionService extends Service {
     private MediaControls mediaSession;
     private Client client;
     private NavigationDataOverlay navigationOverlay;
-    private BoxLogOverlay boxLogOverlay;
     private IncomingCallOverlay incomingCallOverlay;
     private volatile boolean clientVisible;
     private boolean foreground;
@@ -327,8 +325,6 @@ public final class ConnectionService extends Service {
         } else {
             promoteToForeground();
         }
-        // 日志窗口只与设置开关有关，未连接时也要按上次状态恢复
-        updateBoxLogOverlay();
         // USB permission and the phone session must be re-established after process death.
         return START_NOT_STICKY;
     }
@@ -586,12 +582,14 @@ public final class ConnectionService extends Service {
         }
     }
 
-    private boolean hasUsbManagementPermission() {
+    boolean hasUsbManagementPermission() {
         return checkPermission(MANAGE_USB, android.os.Process.myPid(), android.os.Process.myUid())
                 == PackageManager.PERMISSION_GRANTED;
     }
 
-
+    String usbChannelName() {
+        return connection == null ? "未连接" : connection.name();
+    }
 
     boolean isNativeUsbConnected() {
         return connection instanceof NativeUsbConnection;
@@ -645,9 +643,8 @@ public final class ConnectionService extends Service {
         if (found == 0) text.append("\n  系统未枚举到任何 USB 设备");
         else if (targets == 0) text.append("\n  未发现目标盒子（需要 VID 1314，PID 1520/1521）");
 
-        text.append("\n\n当前通道：").append(connection == null
-                ? "未连接" : connection.name()
-                        + (deviceName == null ? "" : "（" + deviceName + "）"));
+        text.append("\n\n当前通道：").append(usbChannelName());
+        if (connection != null && deviceName != null) text.append("（").append(deviceName).append("）");
         text.append("\n系统授权：").append(usbPermissionDiagnostic);
         text.append("\n旧系统授权：").append(legacyUsbPermissionDiagnostic);
         text.append("\n").append(rootUsbPermissionDiagnostic);
@@ -786,10 +783,6 @@ public final class ConnectionService extends Service {
     private void startProtocol() {
         Log.i(TAG, "初始化协议会话及盒子配置");
         generation++;
-        // 调试日志：分隔不同会话，并开始每秒汇总高频帧计数
-        handler.removeCallbacks(boxFrameFlush);
-        appendBoxCommandLine(boxLogTime.format(new java.util.Date()) + "  —— 新会话 ——");
-        handler.postDelayed(boxFrameFlush, 1000);
         session = new BoxProtocolSession(connection, width, height,
                 VideoPreferences.frameRate(prefs()), createProtocolListener());
         session.setPhoneDiscoveryVisible(clientVisible);
@@ -911,9 +904,6 @@ public final class ConnectionService extends Service {
             @Override public void onPairedDevices(
                     java.util.List<BoxProtocolSession.PairedDevice> devices) {
                 dispatch(epoch, ConnectionService.this::notifyClient);
-            }
-            @Override public void onBoxCommand(int command, int payloadLength, int value) {
-                recordBoxCommand(command, payloadLength, value);
             }
             @Override public void onFirmwareProgress(int percent) {
                 dispatch(epoch, () -> {
@@ -1091,14 +1081,6 @@ public final class ConnectionService extends Service {
         incomingCallOverlay.setProjectionVisible(clientVisible && client != null && client.isShowingProjection());
     }
 
-    void previewIncomingCall() {
-        if (session != null && session.hasActiveCall()) {
-            android.widget.Toast.makeText(this, "请在通话结束后测试", android.widget.Toast.LENGTH_SHORT).show();
-            return;
-        }
-        incomingCallOverlay.preview();
-    }
-
     void refreshNavigationOverlay() {
         if (destroyed || !prefs().getBoolean(NavigationDataOverlay.PREF_ENABLED, false)
                 || !AndroidCompat.canDrawOverlays(this)) {
@@ -1151,14 +1133,22 @@ public final class ConnectionService extends Service {
         capture.setGainDb(prefs.getInt("mic_gain_db", 0));
     }
 
+    void refreshMicrophoneEffects() {
+        capture.effects.configure(prefs());
+    }
+
+    MicrophoneEffects.Status microphoneEffectStatus(MicrophoneEffects.Feature feature) {
+        return capture.effects.status(feature);
+    }
+
     void refreshSettings() {
         SharedPreferences prefs = prefs();
         refreshGpsSharing();
         setAlbumCoverEnabled(prefs.getBoolean(S111AlbumCover.PREF_ENABLED, true));
-        fullCluster.setEnabled(prefs.getBoolean(FullClusterNavigation.PREF_ENABLED, false));
         if (HeadlightNightMode.isEnabled(prefs)) headlightNightMode.start(vehicleWorker);
         else headlightNightMode.stop();
         applyAudioGains(prefs);
+        capture.effects.configure(prefs);
         updateMediaSession();
         BoxProtocolSession current = session;
         if (current == null) return;
@@ -1169,8 +1159,6 @@ public final class ConnectionService extends Service {
         current.setAutoPlayMusic(prefs.getBoolean(PREF_AUTO_PLAY_MUSIC, true));
         current.setRebootAfterUpgrade(EditionPreferences.rebootAfterUpgrade(prefs));
         refreshNavigationOverlay();
-        // 调试日志窗口同样按开关恢复，不依赖连接状态
-        updateBoxLogOverlay();
         List<BoxSetting> settings = new ArrayList<>();
         settings.add(BoxSetting.dashboardInfo());
         settings.add(BoxSetting.integer("drivePosition", 0));
@@ -1351,171 +1339,6 @@ public final class ConnectionService extends Service {
         Log.i(TAG, "诊断：" + message);
     }
 
-    // ---- 盒子指令日志（调试窗口） ----
-
-    /** 日志保留条数，与导航日志一致量级，避免长时间运行吃内存。 */
-    private static final int MAX_BOX_COMMAND_LOG = 200;
-    /** 最新一条在最前。只在主线程读写。 */
-    private final java.util.ArrayDeque<String> boxCommandLog = new java.util.ArrayDeque<>();
-    /** 高频帧计数：视频 6 / 音频 7 / 副屏 44，每秒汇总一行。 */
-    private final java.util.concurrent.atomic.AtomicInteger videoFrameCount =
-            new java.util.concurrent.atomic.AtomicInteger();
-    private final java.util.concurrent.atomic.AtomicInteger audioFrameCount =
-            new java.util.concurrent.atomic.AtomicInteger();
-    private final java.util.concurrent.atomic.AtomicInteger dashboardFrameCount =
-            new java.util.concurrent.atomic.AtomicInteger();
-    private final java.text.SimpleDateFormat boxLogTime =
-            new java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.ROOT);
-    private final Runnable boxFrameFlush = this::flushBoxFrameCounts;
-    /**
-     * 记录一条盒子→主机命令。
-     *
-     * <p>在协议线程调用。视频/音频/副屏帧只累加计数，由
-     * {@link #flushBoxFrameCounts()} 每秒汇总成一行，避免日志刷屏。
-     */
-    private void recordBoxCommand(int command, int payloadLength, int value) {
-        switch (command) {
-            case 6:
-                videoFrameCount.incrementAndGet();
-                return;
-            case 7:
-                audioFrameCount.incrementAndGet();
-                return;
-            case 44:
-                dashboardFrameCount.incrementAndGet();
-                return;
-            default:
-                break;
-        }
-        // 时间格式化与环形缓冲都只在主线程做（SimpleDateFormat 非线程安全）
-        handler.post(() -> appendBoxCommandLine(formatBoxCommand(command, payloadLength, value)));
-    }
-
-    private String formatBoxCommand(int command, int payloadLength, int value) {
-        String name = BoxProtocolSession.describeCommand(command);
-        StringBuilder line = new StringBuilder().append(boxLogTime.format(new java.util.Date()))
-                .append("  ").append(command);
-        if (name == null) {
-            line.append("  未知命令");
-        } else {
-            line.append("  ").append(name);
-        }
-        line.append("  ").append(payloadLength).append(" B");
-        if (value >= 0) line.append("  值=").append(value);
-        return line.toString();
-    }
-
-    /** 每秒把三类高频帧的计数写成一行；无计数时跳过。 */
-    private void flushBoxFrameCounts() {
-        if (destroyed) return;
-        int video = videoFrameCount.getAndSet(0);
-        int audio = audioFrameCount.getAndSet(0);
-        int dashboard = dashboardFrameCount.getAndSet(0);
-        StringBuilder line = new StringBuilder();
-        if (video > 0) line.append("6 CMD_VIDEO_FRAME ×").append(video).append(" 帧");
-        if (audio > 0) {
-            if (line.length() > 0) line.append("；");
-            line.append("7 CMD_AUDIO_FRAME ×").append(audio).append(" 帧");
-        }
-        if (dashboard > 0) {
-            if (line.length() > 0) line.append("；");
-            line.append("44 CMD_DASHBOARD_FRAME ×").append(dashboard).append(" 帧");
-        }
-        if (line.length() > 0) {
-            String text = boxLogTime.format(new java.util.Date()) + "  " + line;
-            appendBoxCommandLine(text);
-        }
-        // 只在会话存活时继续排下一次汇总
-        if (!destroyed && session != null) handler.postDelayed(boxFrameFlush, 1000);
-    }
-
-    /** 追加一行并刷新日志窗口/界面。必须在主线程调用。 */
-    private void appendBoxCommandLine(String line) {
-        boxCommandLog.addFirst(line);
-        while (boxCommandLog.size() > MAX_BOX_COMMAND_LOG) boxCommandLog.removeLast();
-        BoxLogOverlay overlay = boxLogOverlay;
-        if (overlay != null && overlay.isShowing()) {
-            overlay.setText(boxCommandLogText());
-        }
-        if (client != null) client.onBoxCommandLogChanged();
-    }
-
-    /** 日志文本，最新在前；日志窗口和设置页共用。 */
-    String boxCommandLogText() {
-        if (boxCommandLog.isEmpty()) return "等待盒子上报指令…";
-        StringBuilder text = new StringBuilder();
-        for (String line : boxCommandLog) {
-            if (text.length() > 0) text.append('\n');
-            text.append(line);
-        }
-        return text.toString();
-    }
-
-    void clearBoxCommandLog() {
-        handler.post(() -> {
-            boxCommandLog.clear();
-            videoFrameCount.set(0);
-            audioFrameCount.set(0);
-            dashboardFrameCount.set(0);
-            BoxLogOverlay overlay = boxLogOverlay;
-            if (overlay != null && overlay.isShowing()) overlay.setText(boxCommandLogText());
-            if (client != null) client.onBoxCommandLogChanged();
-        });
-    }
-
-    // ---- 盒子指令日志悬浮窗 ----
-
-    private void updateBoxLogOverlay() {
-        if (destroyed) {
-            return;
-        }
-        if (!prefs().getBoolean(BoxLogOverlay.PREF_ENABLED, false)) {
-            hideBoxLogOverlay();
-            return;
-        }
-        if (!AndroidCompat.canDrawOverlays(this)) {
-            Log.w(TAG, "盒子指令日志已开启，但缺少「显示在其他应用上层」权限");
-            hideBoxLogOverlay();
-            return;
-        }
-        showBoxLogOverlay();
-    }
-
-    private void showBoxLogOverlay() {
-        if (destroyed) {
-            return;
-        }
-        if (boxLogOverlay == null) {
-            boxLogOverlay = new BoxLogOverlay(this, new BoxLogOverlay.WindowListener() {
-                @Override public void onCloseRequested() {
-                    prefs().edit().putBoolean(BoxLogOverlay.PREF_ENABLED, false).apply();
-                    hideBoxLogOverlay();
-                    notifyClient();
-                }
-
-                @Override public void onClearRequested() {
-                    clearBoxCommandLog();
-                }
-            });
-        }
-        if (!boxLogOverlay.isShowing()) {
-            boxLogOverlay.show();
-        }
-        boxLogOverlay.setText(boxCommandLogText());
-    }
-
-    private void hideBoxLogOverlay() {
-        BoxLogOverlay current = boxLogOverlay;
-        if (current != null && current.isShowing()) {
-            current.hide();
-        }
-    }
-
-    /** 设置页切换「盒子指令日志」开关后调用。 */
-    void refreshBoxLogOverlay() {
-        updateBoxLogOverlay();
-    }
-
     /** 最近一次 MCU 采集是否取得了有效灯光值。 */
     boolean mcuReadingValid() {
         return headlightNightMode.mcuAvailable();
@@ -1539,14 +1362,7 @@ public final class ConnectionService extends Service {
     private final java.util.ArrayDeque<String> navigationLog = new java.util.ArrayDeque<>();
     private final NavigationText navigationText = new NavigationText();
     private final MediaText mediaText = new MediaText();
-    /**
-     * 盒子导航数据 → 原车仪表广播的自动桥接。
-     *
-     * <p>与设置页手工调试共用同一份 {@link ClusterNavi} 状态机，所以在调试页
-     * 手动发过 ① 之后，自动逻辑会直接续着发 ②③ 而不会重复发 ①。
-     */
-    private final ClusterNavi clusterNavi = new ClusterNavi();
-    private final ClusterNaviBridge clusterNaviBridge = new ClusterNaviBridge(clusterNavi);
+    private final ClusterNaviBridge clusterNaviBridge = new ClusterNaviBridge(new ClusterNavi());
     private final ExecutorService vehicleWorker = Executors.newSingleThreadExecutor();
     private final FullClusterNavigation fullCluster = new FullClusterNavigation(handler, vehicleWorker,
             new FullClusterNavigation.Mcu(), this::onFullClusterResult);
@@ -1749,30 +1565,17 @@ public final class ConnectionService extends Service {
             return;
         }
         sendClusterMessages(messages, "自动同步");
-        if (fullCluster.enabled() && !messages.isEmpty()) {
+        if (!messages.isEmpty()) {
             // 等待 ①、②、③ 按原有间隔发出。即使 MCU 不可用也不改变普通广播。
             clusterNaviBridge.sendFullUpdate(fullCluster, navigationText, 3 * CLUSTER_BROADCAST_GAP_MS);
         }
         recordNavCapture(source, messages);
     }
 
-    void setFullClusterEnabled(boolean enabled) {
-        fullCluster.setEnabled(enabled);
-    }
-
-    void testFullCluster(int iconId, int distance, int meters, int seconds) {
-        fullCluster.update(iconId, distance, meters, seconds, false, true, CLUSTER_BROADCAST_GAP_MS);
-    }
-
-    void endFullClusterTest() {
-        fullCluster.end();
-    }
-
-    private void onFullClusterResult(String message, boolean manual, boolean diagnostic) {
+    private void onFullClusterResult(String message, boolean diagnostic) {
         if (destroyed) return;
         if (diagnostic) recordDiagnostic("完整仪表导航 · " + message);
-        if (!manual && navCaptureArmed) appendNavigationLog("完整仪表导航", message);
-        if (manual) android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_LONG).show();
+        if (navCaptureArmed) appendNavigationLog("完整仪表导航", message);
     }
 
     /**
@@ -1831,16 +1634,6 @@ public final class ConnectionService extends Service {
         } catch (RuntimeException exception) {
             Log.e(TAG, "仪表导航广播失败：" + action, exception);
         }
-    }
-
-    /**
-     * 共享的仪表导航状态机。
-     *
-     * <p>设置页的「仪表导航调试」用它发手工报文，自动桥接用同一实例，
-     * 避免手工点过 ① 之后自动逻辑又重复发一次 ①。
-     */
-    ClusterNavi clusterNavi() {
-        return clusterNavi;
     }
 
     private void updateMediaText(org.json.JSONObject data) {
@@ -1937,7 +1730,6 @@ public final class ConnectionService extends Service {
     private void closeConnection() {
         incomingCallOverlay.close();
         cancelPendingUsbCheck();
-        handler.removeCallbacks(boxFrameFlush);
         handler.removeCallbacks(dashboardTextRefresh);
         mediaText.clear();
         albumCover.clear();
@@ -1994,11 +1786,6 @@ public final class ConnectionService extends Service {
         hideNavigationOverlay();
         albumCover.close();
         vehicleWorker.shutdown();
-        BoxLogOverlay logOverlay = boxLogOverlay;
-        boxLogOverlay = null;
-        if (logOverlay != null) {
-            logOverlay.close();
-        }
         capture.close();
         mediaSession.release();
         stopForeground(true);

@@ -117,17 +117,12 @@ final class Ui {
     static TextView text(Context context, CharSequence value, float sp, int color, boolean bold) {
         TextView view = new TextView(context);
         view.setText(value);
-        view.setTextSize(sp * fontScale(context));
+        view.setTextSize(sp);
         view.setTextColor(color);
         if (bold) {
             view.setTypeface(Typeface.DEFAULT_BOLD);
         }
         return view;
-    }
-
-    private static float fontScale(Context context) {
-        int size = context.getSharedPreferences("MainActivity", Context.MODE_PRIVATE).getInt("font_size", 0);
-        return size == 1 ? 1.15f : size == 2 ? 1.3f : 1f;
     }
 
     static Button button(Context context, String label, boolean primary) {
@@ -139,7 +134,7 @@ final class Ui {
         Button button = new Button(context);
         button.setText(label);
         button.setAllCaps(false);
-        button.setTextSize(17 * fontScale(context));
+        button.setTextSize(17);
         button.setTypeface(Typeface.DEFAULT_BOLD);
         button.setTextColor(textColor);
         if (Build.VERSION.SDK_INT >= 21) button.setStateListAnimator(null);

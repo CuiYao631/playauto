@@ -1,7 +1,7 @@
 {
-  "version": "2026.12.28.1448",
-  "versionCode": 26122814,
-  "url": "https://github.com/CuiYao631/playauto/releases/download/v2026.12.28.1448/AppleCarplay-Release.apk",
-  "notes": "优化双版本环境检测与设置布局，完善麦克风处理和通话弹窗\n\n突出麦克风、USB 连接和视频解码三项基础检测，单独显示原车组件和麦克风音效状态。调整更多设置，固定显示默认值。\n\n统一仪表导航数据输出，移除仪表手动调试、盒子指令日志悬浮窗和来电预览。接听后保留通话弹窗，同步更新测试及文档。\n",
-  "urlS111": "https://github.com/CuiYao631/playauto/releases/download/v2026.12.28.1448/AppleCarplay-S111.apk"
+  "version": "2026.12.29.1352",
+  "versionCode": 26122913,
+  "url": "https://github.com/CuiYao631/playauto/releases/download/v2026.12.29.1352/AppleCarplay-Release.apk",
+  "notes": "优化 CarPlay 投屏恢复、原车音频通道与连接状态识别\n\n返回投屏时保留上一帧，等新画面输出后再切换，处理视频焦点与桌面电话、正在播放入口。\n\n适配 S111 音频通道和独立音量同步，加入车机校时，完善通话、Siri、导航辅助判断及无线连接诊断。补充双版本回归测试和使用说明。\n",
+  "urlS111": "https://github.com/CuiYao631/playauto/releases/download/v2026.12.29.1352/AppleCarplay-S111.apk"
 }

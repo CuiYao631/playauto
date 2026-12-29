@@ -410,13 +410,41 @@ public class PhoneAndKeyTest {
         }
     }
 
+    @Test public void failedSearchAndFailedConnectionWaitEightSecondsBeforeRetry() throws Exception {
+        setField(session, "boxSupportsAutoConnect", true);
+        setField(session, "firmwareReported", true);
+        // Simulate an already queued sender and drive it with the Robolectric clock.
+        java.util.concurrent.atomic.AtomicBoolean pending = getField(session, "autoConnectPending");
+        pending.set(true);
+        byte[] connect = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(1002).array();
+        callInstanceMethod(session, "dispatchPendingAutoConnect");
+        assertWrite(8, connect);
+        for (int result : new int[]{1005, 1006}) {
+            boxInt("handleCarPlayStatus", 1003);
+            boxInt("handleCarPlayStatus", result);
+            shadowOf(Looper.getMainLooper()).idleFor(7999, TimeUnit.MILLISECONDS);
+            callInstanceMethod(session, "tickAutoConnect");
+            callInstanceMethod(session, "dispatchPendingAutoConnect");
+            assertTrue(writes.isEmpty());
+            shadowOf(Looper.getMainLooper()).idleFor(1, TimeUnit.MILLISECONDS);
+            callInstanceMethod(session, "dispatchPendingAutoConnect");
+            assertWrite(8, connect);
+            callInstanceMethod(session, "dispatchPendingAutoConnect");
+            assertTrue(writes.isEmpty());
+        }
+    }
+
     @Test public void selectedPhonePreventsQueuedAutoConnectFromSendingAnotherCommand() throws Exception {
         setField(session, "boxSupportsAutoConnect", true);
         setField(session, "firmwareReported", true);
         assertTrue(callInstanceMethod(session, "canAutoConnect"));
+        java.util.concurrent.atomic.AtomicBoolean pending = getField(session, "autoConnectPending");
+        pending.set(true);
+        boxInt("handleCarPlayStatus", 1005);
         assertTrue(session.connectPairedPhone("aa:bb:cc:dd:ee:ff"));
         assertWrite(17, "AA:BB:CC:DD:EE:FF".getBytes(StandardCharsets.US_ASCII));
         // A delayed CMD 1002 task may already be queued when a phone is selected.
+        shadowOf(Looper.getMainLooper()).idleFor(8, TimeUnit.SECONDS);
         assertTrue(callInstanceMethod(session, "dispatchPendingAutoConnect"));
         assertTrue(writes.isEmpty());
     }
@@ -1491,6 +1519,38 @@ public class PhoneAndKeyTest {
         shadowOf(Looper.getMainLooper()).idle();
     }
 
+    @Test public void retriesWithoutPhoneStayQuietUntilPlug() {
+        var activity = startActivity();
+        try {
+            MainActivity main = activity.get();
+            setField(service, "session", session);
+            ConnectionService.Client client = getField(main, "connectionClient");
+            client.onConnectionState();
+            View mask = S111 ? getField(main, "connectionMask") : null;
+            android.widget.TextView prompt = getField(main, "stagePrompt");
+            View spinner = getField(main, "stageSpinner");
+            for (int status : new int[]{1003, 1005, 1003, 1006, 1003, 1011, 1007, 1009, 1008}) {
+                boxInt("handleCarPlayStatus", status);
+                assertEquals("等待手机连接", prompt.getText().toString());
+                assertEquals(View.GONE, spinner.getVisibility());
+                if (S111) assertEquals(View.GONE, mask.getVisibility());
+            }
+            boxInt("handlePhonePlug", 3);
+            assertEquals("正在连接手机", prompt.getText().toString());
+            assertEquals(View.VISIBLE, spinner.getVisibility());
+            if (!S111) return;
+            assertTrue(mask.isShown());
+            assertEquals("正在连接手机", mask.getContentDescription());
+            assertTrue(mask.performClick());
+            client.onConnectionState();
+            shadowOf(Looper.getMainLooper()).idleFor(300, TimeUnit.MILLISECONDS);
+            assertEquals(View.GONE, mask.getVisibility());
+            assertTrue(service.phonePlugged);
+        } finally {
+            activity.pause().stop().destroy();
+        }
+    }
+
     @Test public void bluetoothPairingIsTemporaryAndCannotConnectByItself() throws Exception {
         var activity = startActivity();
         try {
@@ -1502,8 +1562,8 @@ public class PhoneAndKeyTest {
             View spinner = getField(main, "stageSpinner");
             String waiting = prompt.getText().toString();
             boxInt("handleCarPlayStatus", 1011);
-            assertEquals("蓝牙配对中", prompt.getText().toString());
-            assertEquals(View.VISIBLE, spinner.getVisibility());
+            assertEquals("等待手机连接", prompt.getText().toString());
+            assertEquals(View.GONE, spinner.getVisibility());
             assertTrue(service.usbDiagnostics().contains("蓝牙配对：进行中"));
             assertFalse(service.bluetoothLinked || service.phonePlugged || session.isPhoneWorking());
             shadowOf(Looper.getMainLooper()).idleFor(29, TimeUnit.SECONDS);
@@ -1520,13 +1580,15 @@ public class PhoneAndKeyTest {
             assertTrue(writes.isEmpty());
             boxInt("handleCarPlayStatus", 1011);
             boxInt("handleCarPlayStatus", 1006);
-            assertEquals("手机连接失败", prompt.getText().toString());
+            assertTrue(service.phoneStatus.contains("手机连接失败"));
+            assertEquals(waiting, prompt.getText().toString());
             boxInt("handleCarPlayStatus", 1011);
-            assertEquals("蓝牙配对中", prompt.getText().toString());
+            assertTrue(session.isBluetoothPairing());
+            assertEquals(waiting, prompt.getText().toString());
             boxInt("handleCarPlayStatus", 1007);
             assertTrue(service.bluetoothLinked);
             assertFalse(session.isBluetoothPairing());
-            assertNotEquals("蓝牙配对中", prompt.getText().toString());
+            assertEquals(waiting, prompt.getText().toString());
         } finally {
             activity.pause().stop().destroy();
         }

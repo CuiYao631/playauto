@@ -13,6 +13,17 @@ import android.widget.Toast;
 
 /** Original inCall-style wallpaper, footer and sidebar. */
 public final class MainActivity extends CarPlayActivity {
+    private ConnectionMask connectionMask;
+
+    @Override void addConnectionMask(FrameLayout page) {
+        connectionMask = new ConnectionMask(this);
+        page.addView(connectionMask, new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    @Override void updateConnectionMask(String prompt, boolean openingVideo) {
+        connectionMask.update(prompt, openingVideo);
+    }
+
     @Override SettingsScreens createScreens() {
         return new SettingsScreens(this);
     }
@@ -22,6 +33,9 @@ public final class MainActivity extends CarPlayActivity {
     }
 
     @Override void configureWindow() {
+        // Keep the same window surface when switching from wallpaper to black and
+        // attaching the video SurfaceView. Old Android otherwise replaces it mid-fade.
+        getWindow().setFormat(android.graphics.PixelFormat.TRANSLUCENT);
         if (Build.VERSION.SDK_INT >= 21) {
             getWindow().setStatusBarColor(Ui.BG_TOP);
             getWindow().setNavigationBarColor(Ui.BG_BOTTOM);

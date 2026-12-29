@@ -19,7 +19,7 @@ final class DefaultHomeArtwork {
     private static final Typeface SUBTITLE_FONT = Typeface.create("sans-serif", Typeface.NORMAL);
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
-    private final Path apple = new Path();
+    private final Path apple = appleMark(0.046f, 220, 51);
     private final RectF tile = new RectF(0, 0, 184, 184);
 
     DefaultHomeArtwork() {
@@ -27,7 +27,10 @@ final class DefaultHomeArtwork {
         play.lineTo(132, 92);
         play.lineTo(82, 121);
         play.close();
+    }
 
+    static Path appleMark(float scale, float x, float y) {
+        Path apple = new Path();
         apple.moveTo(747.4f, 535.7f);
         apple.rCubicTo(-0.4f, -68.2f, 30.5f, -119.6f, 92.9f, -157.5f);
         apple.rCubicTo(-34.9f, -50f, -87.7f, -77.5f, -157.3f, -82.8f);
@@ -50,9 +53,10 @@ final class DefaultHomeArtwork {
 
         // Scale the outline before rasterization so older renderers retain antialiased edges.
         Matrix placement = new Matrix();
-        placement.setScale(0.046f, 0.046f);
-        placement.postTranslate(220, 51);
+        placement.setScale(scale, scale);
+        placement.postTranslate(x, y);
         apple.transform(placement);
+        return apple;
     }
 
     private float tileScale(int width, int height, int contentHeight) {

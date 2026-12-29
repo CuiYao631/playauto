@@ -100,7 +100,8 @@ public final class BoxProtocolSession implements AutoCloseable {
     private static final long HEARTBEAT_INTERVAL_MS = 2000L;
     /** 连续多少次心跳写失败才判定链路断开（单次超时通常只是 USB 忙）。 */
     private static final int MAX_HEARTBEAT_FAILURES = 3;
-    private static final long AUTO_CONNECT_RETRY_DELAY_MS = 2000L;
+    private static final long AUTO_CONNECT_RETRY_DELAY_MS = 8_000L;
+    private static final long AUTO_CONNECT_TIMEOUT_RETRY_DELAY_MS = 2_000L;
     private static final long BLUETOOTH_ONLINE_QUERY_INTERVAL_MS = 6_000L;
     /**
      * 手机阶段转变时补发 {@code naviScreenInfo} 的最小间隔。
@@ -276,7 +277,7 @@ public final class BoxProtocolSession implements AutoCloseable {
     private volatile long earlyBluetoothDropAt = -1;
     private volatile boolean autoConnectRequested;
     private final AtomicBoolean autoConnectPending = new AtomicBoolean();
-    private volatile boolean autoConnectRetried;
+    private volatile long autoConnectRetryAt;
     private volatile boolean protocolReady;
     private volatile boolean heartbeatStarted;
     private volatile boolean boxSupportsAutoConnect;
@@ -1140,7 +1141,7 @@ public final class BoxProtocolSession implements AutoCloseable {
                     publishPhoneStatus("手机已断开");
                     if (listener != null) listener.onPhoneDisconnected();
                     autoConnectRequested = false;
-                    autoConnectRetried = false;
+                    autoConnectRetryAt = 0;
                     phonePlugged = false;
                     if (gpsEnabled) stopGpsReport();
                     resetPhoneActivity();
@@ -2536,8 +2537,8 @@ public final class BoxProtocolSession implements AutoCloseable {
                 && (stalled || autoConnectTimedOut(awaitingBoxResponse, now - lastConnectProgressAt))) {
             if (stalled) publishDiagnostic("蓝牙断开后未收到 CMD 2，准备重试回连");
             earlyBluetoothDropAt = -1;
+            autoConnectRetryAt = now + AUTO_CONNECT_TIMEOUT_RETRY_DELAY_MS;
             autoConnectRequested = false;
-            autoConnectRetried = true;
         }
         maybeAutoConnect();
     }
@@ -2550,12 +2551,11 @@ public final class BoxProtocolSession implements AutoCloseable {
                 && !autoConnectSuppressed() && !closed;
     }
 
-    private void retryAutoConnect() {
-        if (autoConnectRequested && !phonePlugged
-                && !phoneWorking && !autoConnectSuppressed()) {
-            autoConnectRetried = true;
-            autoConnectRequested = false;
-        }
+    private synchronized void retryAutoConnect() {
+        if (phonePlugged || phoneWorking || autoConnectSuppressed()) return;
+        // 从盒子明确报告未找到或连接失败时计时，心跳和配对列表刷新共用同一截止时间。
+        autoConnectRetryAt = SystemClock.elapsedRealtime() + AUTO_CONNECT_RETRY_DELAY_MS;
+        autoConnectRequested = false;
         maybeAutoConnect();
     }
 
@@ -2566,13 +2566,15 @@ public final class BoxProtocolSession implements AutoCloseable {
 
     private void maybeAutoConnect() {
         if (!canAutoConnect() || !autoConnectPending.compareAndSet(false, true)) return;
-        boolean retry = autoConnectRetried;
         Thread autoConnectThread = new Thread(() -> {
             try {
-                if (retry) Thread.sleep(AUTO_CONNECT_RETRY_DELAY_MS);
                 // dispatchPendingAutoConnect 会在写入前再次检查手机和蓝牙状态。
                 for (int delay : new int[]{0, 500, 400, 300}) {
                     if (delay > 0) Thread.sleep(delay);
+                    long remaining;
+                    while (!closed && (remaining = autoConnectRetryAt - SystemClock.elapsedRealtime()) > 0) {
+                        Thread.sleep(remaining);
+                    }
                     if (dispatchPendingAutoConnect()) break;
                 }
             } catch (InterruptedException exception) {
@@ -2586,7 +2588,7 @@ public final class BoxProtocolSession implements AutoCloseable {
     }
 
     private synchronized boolean dispatchPendingAutoConnect() {
-        if (!canAutoConnect()) return true;
+        if (!canAutoConnect() || SystemClock.elapsedRealtime() < autoConnectRetryAt) return true;
         earlyBluetoothDropAt = -1;
         awaitingBoxResponse = true;
         lastConnectProgressAt = SystemClock.elapsedRealtime();

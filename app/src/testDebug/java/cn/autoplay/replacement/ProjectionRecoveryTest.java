@@ -4,6 +4,7 @@ import android.content.ComponentName;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.graphics.PixelFormat;
 import android.graphics.SurfaceTexture;
 import android.os.Looper;
 import android.view.Surface;
@@ -277,11 +278,63 @@ public class ProjectionRecoveryTest {
         assertTrue(waiting());
         assertNotNull(preview.getDrawable());
         assertEquals(View.VISIBLE, preview.getVisibility());
+        if ("s111".equals(BuildConfig.FLAVOR)) {
+            View mask = getField(activity.get(), "connectionMask");
+            assertEquals(View.GONE, mask.getVisibility());
+        }
         video.frameRendered(queue.generation());
         advance(100);
         assertFalse(waiting());
         assertEquals(View.GONE, preview.getVisibility());
         assertNull(preview.getDrawable());
+    }
+
+    @Test public void coldConnectionMaskWaitsForDecodedFrameAndResetsOnDisconnect() {
+        org.junit.Assume.assumeTrue("s111".equals(BuildConfig.FLAVOR));
+        MainActivity main = activity.get();
+        View mask = getField(main, "connectionMask");
+        service.get().phonePlugged = false;
+        client.onConnectionState();
+        video.surfaceDestroyed(holder);
+        advance(300);
+        assertEquals(View.GONE, mask.getVisibility());
+        service.get().bluetoothLinked = true;
+        client.onConnectionState();
+        advance(300);
+        assertEquals(View.GONE, mask.getVisibility());
+        setField(session, "phoneWorking", false);
+        service.get().phonePlugged = true;
+        client.onConnectionState();
+        advance(300);
+        assertTrue(mask.isShown());
+        assertEquals("正在连接手机", mask.getContentDescription());
+        assertEquals(1f, mask.getAlpha(), 0f);
+        // A format switch recreates the window surface on older Android, even
+        // if the mask view itself never changes its visibility.
+        assertEquals(PixelFormat.TRANSLUCENT, main.getWindow().getAttributes().format);
+        service.get().bluetoothLinked = false;
+        client.onConnectionState();
+        client.onVideoFrame(dependentFrame);
+        ready();
+        assertEquals(PixelFormat.TRANSLUCENT, main.getWindow().getAttributes().format);
+        assertTrue(mask.isShown());
+        assertEquals(1f, mask.getAlpha(), 0f);
+        advance(300);
+        assertTrue(waiting());
+        assertTrue(mask.isShown());
+        assertEquals("正在进入 CarPlay", mask.getContentDescription());
+        assertEquals(main.getWindow().getDecorView().getWidth(), mask.getWidth());
+        mask.performClick();
+        advance(300);
+        assertTrue(mask.isShown());
+        video.frameRendered(queue.generation());
+        advance(300);
+        assertFalse(waiting());
+        assertEquals(View.GONE, mask.getVisibility());
+        assertTrue(client.isShowingProjection());
+        client.onHostUiRequested();
+        assertTrue(main.stagePicture.isShown());
+        assertEquals(View.GONE, mask.getVisibility());
     }
 
     @Test public void previewNeverShowsThroughSettingsAndCannotCrossDisconnect() {

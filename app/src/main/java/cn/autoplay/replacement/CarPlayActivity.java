@@ -48,6 +48,8 @@ public abstract class CarPlayActivity extends Activity {
 
     int backStackPage(int page) { return page; }
     void onConnectionChanged(boolean ready, boolean bluetooth, boolean wifi) { }
+    void addConnectionMask(FrameLayout page) { }
+    void updateConnectionMask(String prompt, boolean openingVideo) { }
 
     private static final int REQUEST_RECORD_AUDIO = 701;
     private static final int REQUEST_ENV_MICROPHONE = 702;
@@ -670,6 +672,8 @@ public abstract class CarPlayActivity extends Activity {
         homeStage = stage;
         page.addView(stage, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        // The last rendered frame takes priority over any connection animation.
+        addConnectionMask(page);
         if (projectionPreview.getParent() instanceof ViewGroup) {
             ((ViewGroup) projectionPreview.getParent()).removeView(projectionPreview);
         }
@@ -808,10 +812,9 @@ public abstract class CarPlayActivity extends Activity {
         } else if (box == ConnectionStatus.STATE_ERROR) {
             prompt = Ui.BOX_ERROR;
             dotColor = Ui.BAR_ERROR;
-        } else if (current != null && current.isBluetoothPairing()) {
-            prompt = "蓝牙配对中";
-            dotColor = Ui.BAR_HIGHLIGHT;
-            connecting = true;
+        } else if (box == ConnectionStatus.STATE_OK && !phonePlugged) {
+            // 搜索、配对和重试过程只在连接详情中显示，主页等 CMD 2 确认手机接入。
+            prompt = "等待手机连接";
         } else if (phone == ConnectionStatus.STATE_ERROR) {
             prompt = "手机连接失败";
             dotColor = Ui.BAR_ERROR;
@@ -820,8 +823,6 @@ public abstract class CarPlayActivity extends Activity {
             prompt = connectingName.isEmpty() ? "正在连接手机" : "正在连接 " + connectingName;
             dotColor = Ui.BAR_HIGHLIGHT;
             connecting = true;
-        } else if (box == ConnectionStatus.STATE_OK) {
-            prompt = "等待手机连接";
         } else if (box == ConnectionStatus.STATE_WAIT) {
             prompt = Ui.BOX_WAIT;
             dotColor = Ui.BAR_WARNING;
@@ -830,6 +831,14 @@ public abstract class CarPlayActivity extends Activity {
             prompt = Ui.BOX_IDLE;
         }
         stagePicture.setStatusText(prompt);
+        if (!projectionMode) {
+            // Some firmware reports "working" before the first video packet arrives.
+            boolean starting = phone == ConnectionStatus.STATE_OK && !hostPageRequested
+                    && !videoStarted && videoError == null;
+            // 回连重试、蓝牙配对和 Wi-Fi 建链都会触发等待状态。收到 CMD 2 才遮住主页。
+            String progress = phonePlugged && phone == ConnectionStatus.STATE_WAIT ? prompt : null;
+            updateConnectionMask(starting ? "正在进入 CarPlay" : progress, false);
+        }
         stageSpinner.setVisibility(connecting ? View.VISIBLE : View.GONE);
         stagePrompt.setText(prompt);
         stagePromptDot.setVisibility(connecting ? View.INVISIBLE : View.VISIBLE);
@@ -1012,6 +1021,7 @@ public abstract class CarPlayActivity extends Activity {
         if (!canShowProjection() || waitingForProjectionFrame) return;
         waitingForProjectionFrame = true;
         videoStarted = false;
+        updateConnectionMask(projectionPreview.getDrawable() == null ? "正在进入 CarPlay" : null, true);
         keyFrameRequests = 0;
         frameWaitStartedMs = android.os.SystemClock.uptimeMillis();
         uiHandler.postDelayed(projectionFrameTimeout, PROJECTION_FRAME_TIMEOUT_MS);
@@ -1029,6 +1039,7 @@ public abstract class CarPlayActivity extends Activity {
     }
 
     private void cancelProjectionFrameWait() {
+        if (waitingForProjectionFrame) updateConnectionMask(null, false);
         waitingForProjectionFrame = false;
         uiHandler.removeCallbacks(projectionFrameRetry);
         uiHandler.removeCallbacks(projectionFrameTimeout);

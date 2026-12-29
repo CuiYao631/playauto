@@ -21,6 +21,7 @@ import org.robolectric.android.controller.ActivityController;
 import org.robolectric.android.controller.ServiceController;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowAlertDialog;
+import org.robolectric.shadows.ShadowDialog;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -312,7 +313,8 @@ public class PhoneAndKeyTest {
                     "USB 权限状态", "USB 管理权限", "当前通道", "禁用语音按键唤醒", "禁用原车语音助理"}) {
                 assertTrue(label, find(main, label).isShown());
             }
-            for (String label : new String[]{"仪表数据", "完整仪表导航", "盒子指令日志"}) {
+            for (String label : new String[]{"仪表数据", "完整仪表导航", "盒子指令日志",
+                    "盒子内部日志", "开启记录", "获取日志", "导出文件"}) {
                 ArrayList<View> matches = new ArrayList<>();
                 main.findViewById(android.R.id.content).findViewsWithText(matches, label,
                         View.FIND_VIEWS_WITH_TEXT | View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
@@ -325,11 +327,13 @@ public class PhoneAndKeyTest {
             main.screens.updateAdvancedUsb();
             assertTrue(find(main, "未连接").isShown());
             assertTrue(find(main, "连接详情").performClick());
-            AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
+            var dialog = ShadowDialog.getLatestDialog();
             assertTrue(dialog.isShowing());
-            assertTrue(shadowOf(dialog).getMessage().toString().contains("USB 设备："));
+            assertFalse(dialogText(dialog).contains("USB 设备"));
             dialog.dismiss();
             String report = callInstanceMethod(main, "diagnosticReport");
+            assertTrue(report.contains("USB 设备："));
+            assertTrue(report.contains("当前通道：未连接"));
             assertFalse(report.contains("盒子指令日志"));
             assertTrue(report.contains("连接状态"));
             assertTrue(report.contains("导航原始 JSON"));
@@ -360,15 +364,19 @@ public class PhoneAndKeyTest {
             } else {
                 assertTrue(find(main, "查看连接详情").performClick());
             }
-            AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
+            var dialog = ShadowDialog.getLatestDialog();
             assertTrue(dialog.isShowing());
-            String message = shadowOf(dialog).getMessage().toString();
-            assertTrue(message.contains("盒子："));
-            assertTrue(message.contains("手机："));
-            assertEquals(message.indexOf("盒子："), message.lastIndexOf("盒子："));
-            assertEquals(message.indexOf("手机："), message.lastIndexOf("手机："));
-            assertTrue(message.contains("USB 设备："));
-            assertTrue(message.contains("当前通道：未连接"));
+            var labels = dialogText(dialog);
+            for (String label : new String[]{"盒子", "手机", "Wi-Fi 传输", "通话", "Siri"}) {
+                assertEquals(label, 1, java.util.Collections.frequency(labels, label));
+            }
+            assertEquals(2, java.util.Collections.frequency(labels, "未连接"));
+            for (String label : new String[]{"USB 设备", "当前通道", "MANAGE_USB", "最近诊断记录", "手机工作阶段"}) {
+                assertFalse(label, labels.toString().contains(label));
+            }
+            String report = callInstanceMethod(main, "diagnosticReport");
+            assertTrue(report.contains("USB 设备："));
+            assertTrue(report.contains("当前通道：未连接"));
             dialog.dismiss();
             if (S111) assertTrue(find(main, "盒子配置").isSelected());
             assertTrue(writes.isEmpty());
@@ -954,6 +962,264 @@ public class PhoneAndKeyTest {
         }
     }
 
+    @Test public void volumeSyncWaitsForCarPlayAndWritesOnlyChangedFieldsOnce() throws Exception {
+        setField(service, "session", session);
+        setField(session, "phonePlugged", true);
+        setField(session, "phoneType", 3);
+        setField(session, "phoneWorking", true);
+        android.content.SharedPreferences prefs = callInstanceMethod(service, "prefs");
+        var levels = BoxVolume.read(prefs);
+        assertTrue(levels.isEmpty());
+        service.syncBoxVolumes();
+        awaitCommands();
+        assertTrue(writes.isEmpty());
+
+        levels.put(BoxVolume.MEDIA, 72);
+        levels.put(BoxVolume.CALL, 100);
+        levels.put(BoxVolume.RING, 0);
+        levels.put(BoxVolume.NAVIGATION, 5);
+        levels.put(BoxVolume.SIRI, 90);
+        BoxVolume.save(prefs, levels);
+        setField(session, "phoneWorking", false);
+        service.syncBoxVolumes();
+        setField(session, "phoneType", 5);
+        setField(session, "phoneWorking", true);
+        service.syncBoxVolumes();
+        awaitCommands();
+        assertTrue(writes.isEmpty());
+
+        setField(session, "phoneType", 3);
+        callInstanceMethod(session, "publishLinkState");
+        shadowOf(Looper.getMainLooper()).idle();
+        service.syncBoxVolumes();
+        awaitCommands();
+        assertWrite(25, ("{\"mediaVol\":0.72,\"callVol\":1.0,\"ringVol\":0.0,"
+                + "\"navVol\":0.05,\"speechVol\":0.9}").getBytes(StandardCharsets.UTF_8));
+
+        levels.put(BoxVolume.SIRI, 48);
+        levels.remove(BoxVolume.CALL);
+        BoxVolume.save(prefs, levels);
+        service.syncBoxVolumes();
+        awaitCommands();
+        assertWrite(25, "{\"speechVol\":0.48}".getBytes(StandardCharsets.UTF_8));
+        callInstanceMethod(session, "resetPhoneActivity");
+        service.syncBoxVolumes();
+        awaitCommands();
+        assertWrite(25, ("{\"mediaVol\":0.72,\"ringVol\":0.0,\"navVol\":0.05,"
+                + "\"speechVol\":0.48}").getBytes(StandardCharsets.UTF_8));
+        levels.clear();
+        BoxVolume.save(prefs, levels);
+        service.syncBoxVolumes();
+        awaitCommands();
+        assertTrue(writes.isEmpty());
+    }
+
+    public static class S111AudioApi {
+        public static final int STREAM_NAVI = 10, STREAM_TTS = 9, STREAM_PHONE_4G = 14;
+    }
+
+    @Test public void vehicleVolumeIdentificationAndPartialReadsAreConservative() {
+        assertFalse(S111Volumes.SUPPORTED);
+        assertTrue(S111Volumes.supports(S111AudioApi.class));
+        var levels = S111Volumes.read(stream -> {
+            if (stream == 6) throw new IllegalStateException("MCU offline");
+            if (stream == 10) return -1;
+            if (stream == 9) return 41;
+            return 0;
+        }, stream -> stream == 10 ? 10 : 40);
+        assertEquals(1, levels.size());
+        assertEquals(Float.valueOf(0), levels.get(BoxVolume.MEDIA));
+        assertTrue(S111Volumes.read(stream -> 0, stream -> 0).isEmpty());
+    }
+
+    private void attachVehicleVolumes(int[] levels) {
+        var volumes = new S111Volumes(service, new android.os.Handler(Looper.getMainLooper()),
+                Runnable::run, index -> levels[index], index -> index == 10 ? 10 : 40);
+        setField(service, "vehicleVolumes", volumes);
+        volumes.start();
+    }
+
+    @Test public void vehicleVolumeBroadcastReadsRealLevelsAndKeepsRingtoneSeparate() throws Exception {
+        int[] levels = new int[11];
+        levels[3] = 17;
+        levels[6] = 30;
+        levels[9] = 20;
+        levels[10] = 8;
+        attachVehicleVolumes(levels);
+        setField(service, "session", session);
+        setField(session, "phonePlugged", true);
+        setField(session, "phoneType", 3);
+        setField(session, "phoneWorking", true);
+        android.content.SharedPreferences prefs = callInstanceMethod(service, "prefs");
+        var manual = BoxVolume.read(prefs);
+        manual.put(BoxVolume.MEDIA, 99);
+        manual.put(BoxVolume.RING, 35);
+        BoxVolume.save(prefs, manual);
+        callInstanceMethod(session, "publishLinkState");
+        var loop = shadowOf(Looper.getMainLooper());
+        loop.idle();
+        awaitCommands();
+        assertWrite(25, ("{\"mediaVol\":0.425,\"callVol\":0.75,\"ringVol\":0.35,"
+                + "\"navVol\":0.8,\"speechVol\":0.5}").getBytes(StandardCharsets.UTF_8));
+        Intent change = new Intent(S111Volumes.ACTION)
+                .putExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", 6)
+                .putExtra("android.media.EXTRA_VOLUME_STREAM_VALUE", 40);
+        for (int value = 7; value >= 0; value--) {
+            levels[10] = value;
+            service.sendBroadcast(change);
+        }
+        loop.idleFor(150, TimeUnit.MILLISECONDS);
+        awaitCommands();
+        assertWrite(25, "{\"navVol\":0.0}".getBytes(StandardCharsets.UTF_8));
+        service.sendBroadcast(change);
+        loop.idleFor(150, TimeUnit.MILLISECONDS);
+        awaitCommands();
+        assertTrue(writes.isEmpty());
+        levels[3] = -1;
+        levels[9] = 25;
+        service.sendBroadcast(change);
+        loop.idleFor(150, TimeUnit.MILLISECONDS);
+        awaitCommands();
+        assertWrite(25, "{\"speechVol\":0.625}".getBytes(StandardCharsets.UTF_8));
+        levels[3] = 26;
+        loop.idleFor(1, TimeUnit.SECONDS);
+        awaitCommands();
+        assertWrite(25, "{\"mediaVol\":0.65}".getBytes(StandardCharsets.UTF_8));
+        // 持续拖动超过采样间隔，松手前也应同步。
+        for (int i = 1; i <= 4; i++) {
+            levels[10] = i;
+            service.sendBroadcast(change);
+            loop.idleFor(40, TimeUnit.MILLISECONDS);
+        }
+        awaitCommands();
+        assertWrite(25, "{\"navVol\":0.3}".getBytes(StandardCharsets.UTF_8));
+        loop.idleFor(150, TimeUnit.MILLISECONDS);
+        awaitCommands();
+        assertWrite(25, "{\"navVol\":0.4}".getBytes(StandardCharsets.UTF_8));
+        setField(session, "phonePlugged", false);
+        callInstanceMethod(session, "resetPhoneActivity");
+        levels[6] = 22;
+        service.sendBroadcast(change);
+        loop.idleFor(150, TimeUnit.MILLISECONDS);
+        awaitCommands();
+        assertTrue(writes.isEmpty());
+        setField(session, "phonePlugged", true);
+        callInstanceMethod(session, "publishLinkState");
+        loop.idle();
+        awaitCommands();
+        assertWrite(25, ("{\"mediaVol\":0.65,\"callVol\":0.55,\"ringVol\":0.35,"
+                + "\"navVol\":0.4,\"speechVol\":0.625}").getBytes(StandardCharsets.UTF_8));
+        assertEquals(manual, BoxVolume.read(prefs));
+    }
+
+    @Test public void vehicleDialogShowsFourSourcesAndOnlyRingtoneIsAdjustable() {
+        attachVehicleVolumes(new int[11]);
+        var activity = startActivity();
+        try {
+            MainActivity main = activity.get();
+            main.showMore();
+            assertTrue(find(main, "跟随原车").isShown());
+            assertTrue(((View) find(main, "独立音量").getParent()).performClick());
+            AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
+            View root = dialog.getWindow().getDecorView();
+            for (String label : new String[]{"多媒体音量", "导航音量", "语音提示音量", "电话音量"}) {
+                ArrayList<View> matches = new ArrayList<>();
+                root.findViewsWithText(matches, label, View.FIND_VIEWS_WITH_TEXT);
+                assertEquals(1, matches.size());
+            }
+            ArrayList<View> sliders = new ArrayList<>();
+            root.findViewsWithText(sliders, "音量", View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
+            int count = 0;
+            for (View view : sliders) {
+                if (view instanceof android.widget.SeekBar) {
+                    count++;
+                    assertEquals("铃声音量", view.getContentDescription());
+                }
+            }
+            assertEquals(1, count);
+            dialog.dismiss();
+        } finally {
+            activity.pause().stop().destroy();
+        }
+    }
+
+    @Test public void queuedPhoneVolumeAndClockCommandsNeverCrossPhoneSessions() throws Exception {
+        setField(session, "phonePlugged", true);
+        setField(session, "phoneType", 3);
+        setField(session, "phoneWorking", true);
+        var levels = new java.util.EnumMap<BoxVolume, Float>(BoxVolume.class);
+        levels.put(BoxVolume.CALL, 0.42f);
+        ExecutorService sender = getField(session, "controlExecutor");
+        CountDownLatch release = new CountDownLatch(1);
+        sender.submit(() -> release.await(2, TimeUnit.SECONDS));
+        try {
+            session.requestPhonePage();
+            session.syncBoxVolumes(levels);
+            Object phone = getField(session, "phoneControls");
+            setField(phone, "receivedVideo", true);
+            session.syncClock();
+            callInstanceMethod(session, "resetPhoneActivity");
+        } finally {
+            release.countDown();
+        }
+        awaitCommands();
+        assertTrue(writes.isEmpty());
+        session.requestPhonePage();
+        awaitCommands();
+        assertWrite(8, ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(401).array());
+    }
+
+    @Test public void volumeDialogStagesOnlyUserEditsAndSupportsClearing() {
+        var activity = startActivity();
+        try {
+            MainActivity main = activity.get();
+            main.showMore();
+            var prefs = main.getPreferences(MainActivity.MODE_PRIVATE);
+            View row = (View) find(main, "独立音量").getParent();
+            assertTrue(row.performClick());
+            AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
+            View root = dialog.getWindow().getDecorView();
+            ArrayList<View> sliders = new ArrayList<>();
+            root.findViewsWithText(sliders, "音量", View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
+            int count = 0;
+            for (View view : sliders) {
+                if (!(view instanceof android.widget.SeekBar)) continue;
+                count++;
+                android.widget.SeekBar.OnSeekBarChangeListener listener = getField(view, "mOnSeekBarChangeListener");
+                listener.onProgressChanged((android.widget.SeekBar) view, 25, true);
+            }
+            assertEquals(5, count);
+            dialog.getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
+            shadowOf(Looper.getMainLooper()).idle();
+            assertTrue(BoxVolume.read(prefs).isEmpty());
+            assertTrue(row.performClick());
+            dialog = ShadowAlertDialog.getLatestAlertDialog();
+            sliders.clear();
+            dialog.getWindow().getDecorView().findViewsWithText(sliders, "导航音量",
+                    View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
+            for (View view : sliders) {
+                if (!(view instanceof android.widget.SeekBar)) continue;
+                android.widget.SeekBar.OnSeekBarChangeListener listener = getField(view, "mOnSeekBarChangeListener");
+                listener.onProgressChanged((android.widget.SeekBar) view, 60, true);
+            }
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            shadowOf(Looper.getMainLooper()).idle();
+            assertEquals(1, BoxVolume.read(prefs).size());
+            assertEquals(Integer.valueOf(60), BoxVolume.read(prefs).get(BoxVolume.NAVIGATION));
+            assertTrue(row.performClick());
+            dialog = ShadowAlertDialog.getLatestAlertDialog();
+            sliders.clear();
+            dialog.getWindow().getDecorView().findViewsWithText(sliders, "清除导航音量",
+                    View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
+            assertTrue(sliders.get(0).performClick());
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            shadowOf(Looper.getMainLooper()).idle();
+            assertTrue(BoxVolume.read(prefs).isEmpty());
+        } finally {
+            activity.pause().stop().destroy();
+        }
+    }
+
     @Test public void audioSettingsHaveNoCallPreviewButStillShowIncomingCalls() {
         var activity = startActivity();
         try {
@@ -1004,9 +1270,482 @@ public class PhoneAndKeyTest {
         assertNull(getField(session, "incomingCall"));
     }
 
+    private void callReport(String json) {
+        byte[] text = json.getBytes(StandardCharsets.UTF_8);
+        byte[] data = ByteBuffer.allocate(4 + text.length + 1).order(ByteOrder.LITTLE_ENDIAN)
+                .putInt(100).put(text).put((byte) 0).array();
+        callInstanceMethod(session, "handleDashboardData", ClassParameter.from(byte[].class, data));
+        shadowOf(Looper.getMainLooper()).idle();
+    }
+
+    @Test public void remoteCancelWithoutAudioStopClearsBannerAndSteering() throws Exception {
+        IncomingCallOverlay overlay = startSteeringCall();
+        IncomingCallBanner banner = getField(overlay, "window");
+        callReport("{\"CallStatus\":2,\"CallID\":\"private-id\",\"CallName\":\"测试联系人\"}");
+        callReport("{\"CallNumber\":\"55512345678\"}");
+        assertSame(banner, getField(overlay, "window"));
+        assertEquals("来电响铃", session.carPlayActivityLabel());
+        callReport("{\"CallStatus\":0}");
+        assertNull(getField(overlay, "window"));
+        assertFalse(session.hasActiveCall());
+        assertEquals("", session.carPlayActivityLabel());
+        banner.reject.performClick();
+        awaitCommands();
+        assertTrue(writes.isEmpty());
+        String log = service.usbDiagnostics();
+        assertTrue(log.contains("CMD 42/100 CallStatus=0"));
+        assertFalse(log.contains("private-id"));
+        assertFalse(log.contains("测试联系人"));
+        assertFalse(log.contains("55512345678"));
+        assertTrue(session.sendMediaCommand(10001));
+        awaitCommands();
+        assertWrite(8, new byte[]{(byte) 205, 0, 0, 0});
+    }
+
+    @Test public void answeredCallRemainsUntilMatchingRemoteEndAndOldReportsCannotCloseNextCall() {
+        IncomingCallOverlay overlay = startSteeringCall();
+        IncomingCallBanner first = getField(overlay, "window");
+        callReport("{\"CallStatus\":2,\"CallID\":\"A\"}");
+        callReport("{\"CallStatus\":3,\"CallID\":\"A\"}");
+        assertFalse(first.isConnected());
+        callReport("{\"CallStatus\":4,\"CallID\":\"A\"}");
+        assertSame(first, getField(overlay, "window"));
+        assertConnectedBanner(first);
+        shadowOf(Looper.getMainLooper()).idleFor(150, TimeUnit.SECONDS);
+        callInstanceMethod(session, "expireStaleRing");
+        callReport("{\"CallStatus\":null}");
+        callReport("{\"CallStatus\":\"invalid\"}");
+        callReport("{\"CallStatus\":0,\"CallID\":\"other\"}");
+        assertSame(first, getField(overlay, "window"));
+        callReport("{\"CallStatus\":\"0\",\"CallID\":\"A\"}");
+        assertNull(getField(overlay, "window"));
+        phoneAudioControl(14);
+        callReport("{\"CallStatus\":0,\"CallID\":\"A\"}");
+        callReport("{\"CallStatus\":2,\"CallID\":\"B\"}");
+        assertEquals("来电响铃", session.carPlayActivityLabel());
+        phoneAudioControl(4);
+        overlay.setProjectionVisible(true);
+        callReport("{\"CallStatus\":0,\"CallID\":\"B\"}");
+        overlay.setProjectionVisible(false);
+        assertNull(getField(overlay, "window"));
+        assertFalse(session.hasActiveCall());
+        assertTrue(writes.isEmpty());
+    }
+
+    @Test public void silentRingExpiresLocallyOnlyAfterLastRingingReport() {
+        IncomingCallOverlay overlay = startSteeringCall();
+        shadowOf(Looper.getMainLooper()).idleFor(70, TimeUnit.SECONDS);
+        callReport("{\"CallStatus\":2}");
+        shadowOf(Looper.getMainLooper()).idleFor(30, TimeUnit.SECONDS);
+        callInstanceMethod(session, "expireStaleRing");
+        assertNotNull(getField(overlay, "window"));
+        shadowOf(Looper.getMainLooper()).idleFor(61, TimeUnit.SECONDS);
+        callInstanceMethod(session, "expireStaleRing");
+        shadowOf(Looper.getMainLooper()).idle();
+        assertNull(getField(overlay, "window"));
+        assertFalse(session.hasActiveCall());
+        assertTrue(writes.isEmpty());
+    }
+
+    private void carPlayMode(int phone, int speech) {
+        byte[] frame = ByteBuffer.allocate(28).order(ByteOrder.LITTLE_ENDIAN)
+                .putInt(0).putInt(1).putInt(1).putInt(2).putInt(phone).putInt(speech).putInt(1).array();
+        callInstanceMethod(session, "handleCarPlayMode", ClassParameter.from(byte[].class, frame));
+        shadowOf(Looper.getMainLooper()).idle();
+    }
+
+    @Test public void phoneModeSupplementsMissingEndWithoutAnsweringOrHangingUp() {
+        IncomingCallOverlay overlay = startSteeringCall();
+        IncomingCallBanner banner = getField(overlay, "window");
+        BoxProtocolSession.IncomingCall call = getField(session, "incomingCall");
+        carPlayMode(-1, -1); // Initial idle report must not dismiss a new ring.
+        carPlayMode(1, -1);
+        carPlayMode(1, -1);
+        assertTrue(call.ringing());
+        assertFalse(banner.isConnected());
+        assertEquals("来电响铃", session.carPlayActivityLabel());
+        phoneAudioControl(4);
+        carPlayMode(0, 2);
+        carPlayMode(99, 0);
+        assertSame(banner, getField(overlay, "window"));
+        assertConnectedBanner(banner);
+        assertEquals("通话中", session.carPlayActivityLabel());
+        assertTrue(service.usbDiagnostics().contains("Siri：正在聆听"));
+        carPlayMode(-1, 1); // No CMD 7/5.
+        assertFalse(session.hasActiveCall());
+        assertFalse(call.hangUp());
+        assertNull(getField(overlay, "window"));
+        assertEquals("Siri 正在播报", session.carPlayActivityLabel());
+        assertTrue(writes.isEmpty());
+    }
+
+    @Test public void explicitEndWinsOverRepeatedPhoneModeAndNextRingIsIndependent() {
+        IncomingCallOverlay overlay = startSteeringCall();
+        carPlayMode(1, -1);
+        phoneAudioControl(4);
+        phoneAudioControl(5);
+        carPlayMode(1, 2);
+        assertFalse(session.hasActiveCall());
+        assertNull(getField(overlay, "window"));
+        assertEquals("Siri 正在聆听", session.carPlayActivityLabel());
+        phoneAudioControl(14);
+        carPlayMode(-1, -1);
+        assertNotNull(getField(overlay, "window"));
+        assertEquals("来电响铃", session.carPlayActivityLabel());
+        assertTrue(writes.isEmpty());
+    }
+
+    @Test public void modeOnlyCallHasNoIncomingActionsOrSteeringRemap() throws Exception {
+        setField(session, "phonePlugged", true);
+        setField(session, "phoneType", 3);
+        carPlayMode(1, 0);
+        assertTrue(session.hasActiveCall());
+        assertEquals("电话使用中", session.carPlayActivityLabel());
+        assertNull(getField(session, "incomingCall"));
+        assertTrue(writes.isEmpty());
+        assertTrue(session.sendMediaCommand(10001));
+        awaitCommands();
+        assertWrite(8, new byte[]{(byte) 205, 0, 0, 0});
+        carPlayMode(-1, -1);
+        assertFalse(session.hasActiveCall());
+        assertTrue(writes.isEmpty());
+    }
+
+    private static java.util.List<String> dialogText(android.app.Dialog dialog) {
+        var labels = new ArrayList<String>();
+        collectLabels(dialog.findViewById(android.R.id.content), labels);
+        return labels;
+    }
+
+    private static void collectLabels(View view, ArrayList<String> labels) {
+        if (view.getVisibility() != View.VISIBLE) return;
+        if (view instanceof android.widget.TextView) {
+            labels.add(((android.widget.TextView) view).getText().toString());
+        } else if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); ++i) collectLabels(group.getChildAt(i), labels);
+        }
+    }
+
+    @Test public void connectionDetailsFollowSessionAcrossBluetoothHandoverAndDisconnect() {
+        var activity = startActivity();
+        try {
+            MainActivity main = activity.get();
+            setField(service, "session", session);
+            service.boxVersion = "2026.07.31.1733OAY";
+            setField(session, "lastNaviScreenInfoSentAt", android.os.SystemClock.elapsedRealtime());
+            setField(session, "autoPlayMusic", false);
+            ConnectionService.Client client = getField(main, "connectionClient");
+            client.onConnectionState();
+            main.showConnectionDetails();
+            var dialog = ShadowDialog.getLatestDialog();
+            boxInt("handleCarPlayStatus", 1011);
+            assertTrue(dialogText(dialog).contains("蓝牙配对中"));
+            boxInt("handleCarPlayStatus", 1007);
+            assertTrue(dialogText(dialog).contains("连接中"));
+            boxInt("handlePhonePlug", 3);
+            setField(session, "phoneName", "CuiPhone");
+            boxInt("handleCarPlayStatus", 1009);
+            boxInt("handlePhonePhase", 8);
+            boxInt("handleCarPlayStatus", 1008);
+            var labels = dialogText(dialog);
+            assertEquals(2, java.util.Collections.frequency(labels, "已连接"));
+            assertTrue(labels.contains("CPC200-CCPA"));
+            assertTrue(labels.contains("固件版本  2026.07.31.1733OAY"));
+            assertTrue(labels.contains("CuiPhone"));
+            assertTrue(labels.contains("Wi-Fi 已连接"));
+            assertTrue(labels.contains("蓝牙未连接"));
+            assertFalse(labels.contains("未连接"));
+            String report = callInstanceMethod(main, "diagnosticReport");
+            assertTrue(report.contains("盒子：已连接；手机：已连接"));
+            assertTrue(report.contains("手机工作阶段：8"));
+            boxInt("handlePhonePhase", 1003);
+            assertTrue(dialogText(dialog).contains("异常"));
+            boxInt("handlePhonePhase", 1004);
+            assertTrue(dialogText(dialog).contains("正常"));
+            carPlayMode(-1, 2);
+            assertTrue(dialogText(dialog).contains("正在聆听"));
+            phoneAudioControl(4);
+            shadowOf(Looper.getMainLooper()).idle();
+            assertTrue(dialogText(dialog).contains("通话中"));
+            phoneAudioControl(5);
+            carPlayMode(-1, -1);
+            assertEquals(2, java.util.Collections.frequency(dialogText(dialog), "空闲"));
+            service.phonePlugged = service.wifiLinked = false;
+            service.phoneStatus = "手机：手机已断开";
+            setField(session, "phonePlugged", false);
+            client.onConnectionState();
+            assertTrue(dialogText(dialog).contains("未连接"));
+            assertFalse(dialogText(dialog).contains("CuiPhone"));
+            assertFalse(dialogText(dialog).contains("正常"));
+            dialog.dismiss();
+            assertTrue(writes.isEmpty());
+        } finally {
+            activity.pause().stop().destroy();
+        }
+    }
+
+    private void boxInt(String method, int value) {
+        byte[] bytes = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(value).array();
+        callInstanceMethod(session, method, ClassParameter.from(byte[].class, bytes));
+        shadowOf(Looper.getMainLooper()).idle();
+    }
+
+    @Test public void bluetoothPairingIsTemporaryAndCannotConnectByItself() throws Exception {
+        var activity = startActivity();
+        try {
+            MainActivity main = activity.get();
+            setField(service, "session", session);
+            ConnectionService.Client client = getField(main, "connectionClient");
+            client.onConnectionState();
+            android.widget.TextView prompt = getField(main, "stagePrompt");
+            View spinner = getField(main, "stageSpinner");
+            String waiting = prompt.getText().toString();
+            boxInt("handleCarPlayStatus", 1011);
+            assertEquals("蓝牙配对中", prompt.getText().toString());
+            assertEquals(View.VISIBLE, spinner.getVisibility());
+            assertTrue(service.usbDiagnostics().contains("蓝牙配对：进行中"));
+            assertFalse(service.bluetoothLinked || service.phonePlugged || session.isPhoneWorking());
+            shadowOf(Looper.getMainLooper()).idleFor(29, TimeUnit.SECONDS);
+            boxInt("handleCarPlayStatus", 1011);
+            callInstanceMethod(session, "expireBluetoothPairing");
+            assertTrue(session.isBluetoothPairing());
+            shadowOf(Looper.getMainLooper()).idleFor(2, TimeUnit.SECONDS);
+            callInstanceMethod(session, "expireBluetoothPairing");
+            shadowOf(Looper.getMainLooper()).idle();
+            assertEquals(waiting, prompt.getText().toString());
+            assertFalse(session.isBluetoothPairing());
+            assertFalse((boolean) getField(session, "autoConnectRequested"));
+            awaitCommands();
+            assertTrue(writes.isEmpty());
+            boxInt("handleCarPlayStatus", 1011);
+            boxInt("handleCarPlayStatus", 1006);
+            assertEquals("手机连接失败", prompt.getText().toString());
+            boxInt("handleCarPlayStatus", 1011);
+            assertEquals("蓝牙配对中", prompt.getText().toString());
+            boxInt("handleCarPlayStatus", 1007);
+            assertTrue(service.bluetoothLinked);
+            assertFalse(session.isBluetoothPairing());
+            assertNotEquals("蓝牙配对中", prompt.getText().toString());
+        } finally {
+            activity.pause().stop().destroy();
+        }
+    }
+
+    @Test public void phaseTenRequiresPhoneAndWifiDoesNotOverwritePhoneOrSiri() throws Exception {
+        var activity = startActivity();
+        try {
+            MainActivity main = activity.get();
+            setField(service, "session", session);
+            setField(session, "phoneName", "CuiPhone");
+            setField(session, "lastNaviScreenInfoSentAt", android.os.SystemClock.elapsedRealtime());
+            setField(session, "autoPlayMusic", false);
+            ConnectionService.Client client = getField(main, "connectionClient");
+            client.onConnectionState();
+            android.widget.TextView prompt = getField(main, "stagePrompt");
+            boxInt("handlePhonePhase", 10);
+            assertFalse(session.isPhoneWorking());
+            assertEquals(-1, (int) getField(session, "phonePhase"));
+            boxInt("handleCarPlayStatus", 1011);
+            boxInt("handlePhonePlug", 3);
+            assertFalse(session.isBluetoothPairing());
+            assertTrue(session.carPlayConnected());
+            boxInt("handlePhonePhase", 1004);
+            assertTrue(session.carPlayConnected());
+            assertEquals(-1, (int) getField(session, "phonePhase"));
+            boxInt("handlePhonePhase", 10);
+            assertTrue(session.isPhoneWorking());
+            assertTrue(service.phoneStatus.contains("已连接并工作"));
+            assertEquals("手机已连接 · CuiPhone", prompt.getText().toString());
+            String connected = service.phoneStatus;
+            boxInt("handleCarPlayStatus", 1011);
+            boxInt("handlePhonePhase", 1003);
+            assertEquals("Wi-Fi 传输异常 · CuiPhone", prompt.getText().toString());
+            assertTrue(session.isPhoneWorking());
+            assertTrue(service.usbDiagnostics().contains("手机工作阶段：10"));
+            assertEquals(connected, service.phoneStatus);
+            carPlayMode(-1, 2);
+            assertEquals("Siri 正在聆听 · CuiPhone", prompt.getText().toString());
+            shadowOf(Looper.getMainLooper()).idleFor(1500, TimeUnit.MILLISECONDS);
+            boxInt("handlePhonePhase", 10);
+            boxInt("handlePhonePhase", 1003);
+            carPlayMode(-1, -1);
+            assertEquals("Wi-Fi 传输异常 · CuiPhone", prompt.getText().toString());
+            boxInt("handlePhonePhase", 1004);
+            assertEquals("手机已连接 · CuiPhone", prompt.getText().toString());
+            assertEquals(connected, service.phoneStatus);
+            assertTrue(service.usbDiagnostics().contains("Wi-Fi 传输：正常，异常 1 次，最近一次持续 1500 ms"));
+            assertFalse((boolean) getField(main, "projectionMode"));
+            awaitCommands();
+            assertTrue(writes.isEmpty());
+        } finally {
+            activity.pause().stop().destroy();
+        }
+    }
+
+    @Test public void siriStatusUpdatesHomeAndRestoresPhoneName() {
+        var activity = startActivity();
+        try {
+            MainActivity main = activity.get();
+            setField(service, "session", session);
+            service.phonePlugged = true;
+            setField(session, "phonePlugged", true);
+            setField(session, "phoneType", 3);
+            setField(session, "phoneWorking", true);
+            setField(session, "phoneName", "CuiPhone");
+            ConnectionService.Client client = getField(main, "connectionClient");
+            client.onConnectionState();
+            android.widget.TextView prompt = getField(main, "stagePrompt");
+            assertEquals("手机已连接 · CuiPhone", prompt.getText().toString());
+            carPlayMode(-1, 2);
+            assertEquals("Siri 正在聆听 · CuiPhone", prompt.getText().toString());
+            carPlayMode(0, 0);
+            carPlayMode(0, 88);
+            assertEquals("Siri 正在聆听 · CuiPhone", prompt.getText().toString());
+            carPlayMode(-1, 1);
+            assertEquals("Siri 正在播报 · CuiPhone", prompt.getText().toString());
+            phoneAudioControl(4);
+            shadowOf(Looper.getMainLooper()).idle();
+            assertEquals("通话中 · CuiPhone", prompt.getText().toString());
+            phoneAudioControl(5);
+            carPlayMode(-1, -1);
+            assertEquals("手机已连接 · CuiPhone", prompt.getText().toString());
+            assertTrue(service.usbDiagnostics().contains("Siri：空闲"));
+            assertTrue(writes.isEmpty());
+        } finally {
+            activity.pause().stop().destroy();
+        }
+    }
+
+    @Test public void modesAreBoundToCurrentCarPlayPhoneOnly() {
+        carPlayMode(1, 2); // no phone
+        setField(session, "phonePlugged", true);
+        setField(session, "phoneType", 5);
+        carPlayMode(1, 2);
+        setField(session, "phoneType", 3);
+        assertFalse(session.hasActiveCall());
+        assertEquals("", session.carPlayActivityLabel());
+        carPlayMode(1, 2);
+        assertTrue(session.hasActiveCall());
+        callInstanceMethod(session, "handleCarPlayMode", ClassParameter.from(byte[].class, new byte[44]));
+        assertTrue(session.hasActiveCall());
+        callInstanceMethod(session, "handlePhonePlug", ClassParameter.from(byte[].class, new byte[]{3, 0, 0, 0}));
+        assertFalse(session.hasActiveCall());
+        assertEquals("", session.carPlayActivityLabel());
+        assertTrue(session.carPlayActivityDiagnostics().contains("Siri：未上报"));
+        carPlayMode(1, 2);
+        assertTrue(session.hasActiveCall());
+        session.close();
+        assertFalse(session.hasActiveCall());
+        assertEquals("", session.carPlayActivityDiagnostics());
+        assertTrue(writes.isEmpty());
+    }
+
+    @Test public void siriUsesAudioEventsWhenBoxOmitsModeReports() {
+        var activity = startActivity();
+        try {
+            MainActivity main = activity.get();
+            setField(service, "session", session);
+            service.phonePlugged = true;
+            setField(session, "phonePlugged", true);
+            setField(session, "phoneType", 3);
+            setField(session, "phoneWorking", true);
+            setField(session, "phoneName", "CuiPhone");
+            ConnectionService.Client client = getField(main, "connectionClient");
+            client.onConnectionState();
+            client.onHostUiRequested();
+            android.widget.TextView prompt = getField(main, "stagePrompt");
+            // 实机顺序：Siri 先激活，音乐再停，随后语音流全程输出（包括静音）。
+            phoneAudioControl(8);
+            audioControl(4, 1, 11);
+            audioControl(4, 1, 2);
+            phoneAudioControl(3);
+            phoneAudioControl(1);
+            voiceFrames(5, 1, 1200, 6); // 唤醒提示音
+            assertEquals("Siri 正在聆听 · CuiPhone", prompt.getText().toString());
+            shadowOf(Looper.getMainLooper()).idleFor(1, TimeUnit.SECONDS);
+            voiceFrames(5, 1, 0, 12);
+            voiceFrames(5, 1, 1, 8); // 接近零的量化噪声
+            voiceFrames(4, 1, 3000, 20);
+            voiceFrames(5, 2, 3000, 10);
+            voiceFrames(5, 1, 500, 1);
+            assertEquals("Siri 正在聆听 · CuiPhone", prompt.getText().toString());
+            voiceFrames(5, 1, 0, 2);
+            voiceFrames(5, 1, 8, 2); // 两帧 30 ms 低音量语音
+            assertEquals("Siri 正在播报 · CuiPhone", prompt.getText().toString());
+            phoneAudioControl(8);
+            voiceFrames(5, 1, 0, 6);
+            assertEquals("Siri 正在播报 · CuiPhone", prompt.getText().toString());
+            phoneAudioControl(9);
+            phoneAudioControl(2);
+            shadowOf(Looper.getMainLooper()).idle();
+            assertEquals("手机已连接 · CuiPhone", prompt.getText().toString());
+            assertTrue(service.usbDiagnostics().contains("语音播放推断"));
+            assertTrue(writes.isEmpty());
+        } finally {
+            activity.pause().stop().destroy();
+        }
+    }
+
+    @Test public void voiceStreamAloneCannotTriggerSiriAndStopsAreScoped() {
+        setField(session, "phonePlugged", true);
+        setField(session, "phoneType", 3);
+        phoneAudioControl(3);
+        audioControl(5, 2, 8);
+        voiceFrames(5, 1, 1000, 10);
+        assertEquals("", session.carPlayActivityLabel());
+        phoneAudioControl(8);
+        audioControl(5, 2, 2);
+        assertEquals("Siri 正在聆听", session.carPlayActivityLabel());
+        phoneAudioControl(2);
+        assertEquals("", session.carPlayActivityLabel());
+        phoneAudioControl(8);
+        phoneAudioControl(14);
+        phoneAudioControl(8);
+        assertEquals("来电响铃", session.carPlayActivityLabel());
+        phoneAudioControl(5);
+        assertEquals("", session.carPlayActivityLabel());
+        phoneAudioControl(8);
+        shadowOf(Looper.getMainLooper()).idleFor(9, TimeUnit.SECONDS);
+        callInstanceMethod(session, "expireSiriAudio");
+        assertEquals("", session.carPlayActivityLabel());
+        assertTrue(writes.isEmpty());
+    }
+
+    @Test public void reportedSpeechTakesPriorityOverInferredAudio() {
+        setField(session, "phonePlugged", true);
+        setField(session, "phoneType", 3);
+        phoneAudioControl(8);
+        carPlayMode(-1, 2);
+        shadowOf(Looper.getMainLooper()).idleFor(1, TimeUnit.SECONDS);
+        voiceFrames(5, 1, 1000, 12);
+        assertEquals("Siri 正在聆听", session.carPlayActivityLabel());
+        carPlayMode(-1, 1);
+        phoneAudioControl(8);
+        phoneAudioControl(2);
+        assertEquals("Siri 正在播报", session.carPlayActivityLabel());
+        carPlayMode(-1, -1);
+        assertEquals("", session.carPlayActivityLabel());
+        assertTrue(writes.isEmpty());
+    }
+
+    private void voiceFrames(int decode, int type, int level, int count) {
+        ByteBuffer data = ByteBuffer.allocate(972).order(ByteOrder.LITTLE_ENDIAN)
+                .putInt(decode).putFloat(1f).putInt(type);
+        while (data.hasRemaining()) data.putShort((short) level).putShort((short) -level);
+        for (int i = 0; i < count; i++) {
+            callInstanceMethod(session, "handleAudioPacket", ClassParameter.from(byte[].class, data.array()));
+        }
+        shadowOf(Looper.getMainLooper()).idle();
+    }
+
     private void phoneAudioControl(int control) {
+        audioControl(5, 1, control);
+    }
+
+    private void audioControl(int decode, int type, int control) {
         byte[] frame = ByteBuffer.allocate(AudioFrame.HEADER_SIZE + 1).order(ByteOrder.LITTLE_ENDIAN)
-                .putInt(5).putFloat(1f).putInt(1).put((byte) control).array();
+                .putInt(decode).putFloat(1f).putInt(type).put((byte) control).array();
         callInstanceMethod(session, "handleAudioPacket", ClassParameter.from(byte[].class, frame));
     }
 

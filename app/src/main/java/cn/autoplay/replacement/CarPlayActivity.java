@@ -74,10 +74,11 @@ public abstract class CarPlayActivity extends Activity {
     private int versionTapCount;
     private long lastVersionTapMs;
     private UsbManager usbManager;
-    private LinearLayout rootPage;
+    private FrameLayout rootPage;
     private FrameLayout homeStage;
     private ConnectionStatus.StatusText connectionStatus;
     private ConnectionStatus.StatusText phoneStatus;
+    private ConnectionDetailsDialog connectionDetails;
     HomeArtwork stagePicture;
     private Widgets.Spinner stageSpinner;
     private TextView stagePrompt;
@@ -85,6 +86,8 @@ public abstract class CarPlayActivity extends Activity {
     SettingsScreens screens;
     int settingsPage;
     private boolean phonePlugged;
+    private enum LauncherTarget { PROJECTION, NOW_PLAYING, PHONE, VIDEO_FOCUS }
+    private LauncherTarget pendingLauncherTarget;
     private boolean bluetoothLinked;
     private boolean wifiLinked;
     private String boxVersion;
@@ -97,6 +100,7 @@ public abstract class CarPlayActivity extends Activity {
     BoxProtocolSession protocolSession;
     private BoxProtocolSession pendingReconnect;
     private H264SurfaceRenderer videoRenderer;
+    private ProjectionPreview projectionPreview;
     private boolean videoStarted;
     private boolean projectionMode;
     ConnectionService connectionService;
@@ -165,6 +169,7 @@ public abstract class CarPlayActivity extends Activity {
         cancelProjectionFrameWait();
         hostPageRequested = true;
         videoError = "恢复画面超时";
+        clearProjectionPreview();
         String reason = "恢复投屏超时，10 秒内没有输出画面，关键帧请求 " + keyFrameRequests + " 次";
         Log.w("AutoPlayVideo", reason);
         if (connectionService != null) connectionService.recordDiagnostic(reason);
@@ -192,6 +197,10 @@ public abstract class CarPlayActivity extends Activity {
             return isProjectionVisible() && !hostPageRequested;
         }
 
+        @Override public boolean isShowingConnectionDetails() {
+            return connectionDetails != null && connectionDetails.isShowing();
+        }
+
         @Override public void recordVendorKey(String key, String phase, boolean ordered, boolean noAbort) {
             if (steeringTabVisible()) screens.recordVendorKey(key, phase, ordered, noAbort);
         }
@@ -201,8 +210,26 @@ public abstract class CarPlayActivity extends Activity {
         }
 
         @Override public void onHostUiRequested() {
-            boolean carHome = getPreferences(MODE_PRIVATE).getInt(PREF_OEM_ICON_ACTION,
-                    OEM_ICON_ACTION_APP) == OEM_ICON_ACTION_HOME;
+            leaveProjection(getPreferences(MODE_PRIVATE).getInt(PREF_OEM_ICON_ACTION,
+                    OEM_ICON_ACTION_APP) == OEM_ICON_ACTION_HOME);
+        }
+
+        @Override public boolean acceptsVideoFocus() {
+            return phonePlugged && !settingsVisible && !firmwarePageVisible && !appUpdatePageVisible
+                    && !isShowingConnectionDetails() && !isFinishing() && !isDestroyed()
+                    && (!hostPageRequested || oemHomeReturn.isPending());
+        }
+
+        @Override public void onVideoFocusChanged(boolean requested) {
+            if (!activityVisible || !acceptsVideoFocus()) return;
+            if (requested) {
+                if (!canShowProjection()) resumeProjection();
+            } else if (canShowProjection()) {
+                leaveProjection(true);
+            }
+        }
+
+        private void leaveProjection(boolean carHome) {
             oemHomeReturn.requested(carHome);
             hostPageRequested = true;
             cancelProjectionFrameWait();
@@ -239,6 +266,11 @@ public abstract class CarPlayActivity extends Activity {
             if (settingsVisible && screens != null) screens.refreshGpsCheck();
         }
 
+        @Override public void onCarPlayActivityChanged() {
+            // 只刷新主页提示，避免触发投屏恢复、连接流程或媒体按键注册。
+            updateStageIndicators();
+        }
+
         @Override public void onConnectionState() {
             if (settingsVisible && screens != null) {
                 screens.syncNavigationOverlayToggle();
@@ -248,7 +280,12 @@ public abstract class CarPlayActivity extends Activity {
             screens.updateAdvancedUsb();
             ConnectionService service = connectionService;
             if (service == null) return;
-            protocolSession = service.getSession();
+            BoxProtocolSession nextSession = service.getSession();
+            if (protocolSession != nextSession || (phonePlugged && !service.phonePlugged)) {
+                clearProjectionPreview();
+                videoStarted = false;
+            }
+            protocolSession = nextSession;
             phonePlugged = service.phonePlugged;
             bluetoothLinked = service.bluetoothLinked;
             wifiLinked = service.wifiLinked;
@@ -306,6 +343,7 @@ public abstract class CarPlayActivity extends Activity {
 
         @Override public void onServiceDisconnected(ComponentName name) {
             connectionService = null;
+            clearProjectionPreview();
             if (settingsVisible) {
                 screens.updateAdvancedUsb();
                 screens.refreshGpsCheck();
@@ -352,6 +390,7 @@ public abstract class CarPlayActivity extends Activity {
             setProjectionMode(true);
         }
         setContentView(rootPage);
+        if (savedInstanceState == null) pendingLauncherTarget = launcherTarget(getIntent());
         try {
             serviceBound = bindService(new Intent(this, ConnectionService.class),
                     serviceConnection, Context.BIND_AUTO_CREATE);
@@ -396,9 +435,10 @@ public abstract class CarPlayActivity extends Activity {
     @Override
     protected void onPause() {
         activityVisible = false;
+        pendingLauncherTarget = null;
         cancelProjectionFrameWait();
         // 后台期间服务不分发视频，不能继续使用暂停前的参考帧和输出回调。
-        if (isProjectionVisible() && !hostPageRequested) videoRenderer.discardPendingFrames();
+        if (isProjectionVisible() && !hostPageRequested) pauseProjectionOutput();
         videoDisplayUpdate.cancel();
         uiHandler.removeCallbacks(steeringLongPressTask);
         steeringPress.reset();
@@ -409,6 +449,7 @@ public abstract class CarPlayActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (connectionDetails != null) connectionDetails.dismiss();
         if (screens != null) screens.releasePageViews();
         uiHandler.removeCallbacks(firmwareRebootTimeout);
         uiHandler.removeCallbacks(steeringLongPressTask);
@@ -425,6 +466,7 @@ public abstract class CarPlayActivity extends Activity {
             serviceBound = false;
         }
         if (videoRenderer != null) {
+            clearProjectionPreview();
             videoRenderer.close();
         }
         super.onDestroy();
@@ -442,14 +484,21 @@ public abstract class CarPlayActivity extends Activity {
         super.onNewIntent(intent);
         cancelBootNotification();
         setIntent(intent);
-        if (intent.getBooleanExtra("s111ReturnToProjection", false) && phonePlugged
-                && !firmwarePageVisible && !appUpdatePageVisible) {
-            // 用户从桌面卡片显式返回投屏。保留升级页面及普通图标的既有行为。
-            if (settingsVisible) showMain();
-            if (hostPageRequested || !projectionMode) resumeProjection();
+        pendingLauncherTarget = launcherTarget(intent);
+        if (pendingLauncherTarget != null) {
+            restoreVisibleProjection();
             return;
         }
         if (connectionService != null) connectionService.connectAttached();
+    }
+
+    private static LauncherTarget launcherTarget(Intent intent) {
+        if (intent == null || (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return null;
+        if (intent.getBooleanExtra("boxVideoFocus", false)) return LauncherTarget.VIDEO_FOCUS;
+        if (!intent.getBooleanExtra("s111ReturnToProjection", false)) return null;
+        if (intent.getBooleanExtra("s111OpenPhone", false)) return LauncherTarget.PHONE;
+        return intent.getBooleanExtra("s111NowPlaying", false)
+                ? LauncherTarget.NOW_PLAYING : LauncherTarget.PROJECTION;
     }
 
     @Override
@@ -525,12 +574,26 @@ public abstract class CarPlayActivity extends Activity {
         }
     }
 
+    private void pauseProjectionOutput() {
+        if (phonePlugged && videoStarted && videoError == null && !isFinishing()) {
+            videoRenderer.freezeLastFrame(projectionPreview);
+        }
+        videoRenderer.discardPendingFrames();
+    }
+
+    private void clearProjectionPreview() {
+        projectionPreview.clear();
+        videoRenderer.forgetPreview();
+    }
+
     private void createVideoRenderer() {
+        projectionPreview = new ProjectionPreview(this);
         videoRenderer = new H264SurfaceRenderer(this, new H264SurfaceRenderer.Listener() {
             @Override
             public void onDecoderError(String error) {
                 runOnUiThread(() -> {
                     videoError = error;
+                    clearProjectionPreview();
                     if (projectionMode && !hostPageRequested && phonePlugged) {
                         cancelProjectionFrameWait();
                         hostPageRequested = true;
@@ -545,6 +608,8 @@ public abstract class CarPlayActivity extends Activity {
 
             @Override
             public void onTouchData(byte[] touchData) {
+                // 极快切回时 GL 可先于预览图重绘静帧，此时同样不能转发触摸。
+                if (waitingForProjectionFrame || !canShowProjection()) return;
                 BoxProtocolSession currentSession = protocolSession;
                 if (currentSession != null) {
                     currentSession.sendTouchFrame(touchData);
@@ -571,6 +636,8 @@ public abstract class CarPlayActivity extends Activity {
                 if (!waitingForProjectionFrame || !canShowProjection()) return;
                 videoStarted = true;
                 cancelProjectionFrameWait();
+                videoRenderer.forgetPreview();
+                projectionPreview.revealLiveVideo();
                 if (keyFrameRequests > 1 && connectionService != null) {
                     long elapsed = android.os.SystemClock.uptimeMillis() - frameWaitStartedMs;
                     connectionService.recordDiagnostic("投屏首帧已输出，等待 " + elapsed
@@ -587,9 +654,8 @@ public abstract class CarPlayActivity extends Activity {
                 == Configuration.ORIENTATION_LANDSCAPE;
         Configuration configuration = getResources().getConfiguration();
         boolean wideHero = landscape && configuration.screenWidthDp >= 840;
-        LinearLayout page = new LinearLayout(this);
+        FrameLayout page = new FrameLayout(this);
         rootPage = page;
-        page.setOrientation(LinearLayout.VERTICAL);
         if (Build.VERSION.SDK_INT >= 21) page.setOnApplyWindowInsetsListener((view, insets) -> {
             insetTop = insets.getSystemWindowInsetTop();
             insetBottom = insets.getSystemWindowInsetBottom();
@@ -602,8 +668,13 @@ public abstract class CarPlayActivity extends Activity {
 
         FrameLayout stage = new FrameLayout(this);
         homeStage = stage;
-        page.addView(stage, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
+        page.addView(stage, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        if (projectionPreview.getParent() instanceof ViewGroup) {
+            ((ViewGroup) projectionPreview.getParent()).removeView(projectionPreview);
+        }
+        page.addView(projectionPreview, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
         if (stagePicture == null) {
             stagePicture = new HomeArtwork(this);
@@ -676,41 +747,80 @@ public abstract class CarPlayActivity extends Activity {
         }
     }
 
+    private boolean phoneReady() {
+        return phonePlugged && (hostPageRequested || videoStarted
+                || (protocolSession != null && protocolSession.isPhoneWorking()));
+    }
+
+    private int boxConnectionState() {
+        return protocolSession != null && protocolSession.isProtocolReady()
+                ? ConnectionStatus.STATE_OK : connectionStatus.getState();
+    }
+
+    // 无线投屏建立后蓝牙可能主动释放。首页、详情和日志头都以手机会话为准。
+    private int phoneConnectionState(int box) {
+        if (phoneReady()) return ConnectionStatus.STATE_OK;
+        if (box != ConnectionStatus.STATE_OK) return ConnectionStatus.STATE_IDLE;
+        if (protocolSession != null && protocolSession.isBluetoothPairing()) return ConnectionStatus.STATE_WAIT;
+        int last = phoneStatus.getState();
+        if (last == ConnectionStatus.STATE_ERROR) return ConnectionStatus.STATE_ERROR;
+        return phonePlugged || bluetoothLinked || wifiLinked || last == ConnectionStatus.STATE_WAIT
+                ? ConnectionStatus.STATE_WAIT : ConnectionStatus.STATE_IDLE;
+    }
+
     final void updateStage() {
         if (stagePicture == null || connectionStatus == null || phoneStatus == null) {
             return;
         }
-        int box = connectionStatus.getState();
-        int phone = phoneStatus.getState();
+        boolean boxConnected = protocolSession != null && protocolSession.isProtocolReady();
+        onConnectionChanged(boxConnected, bluetoothLinked, wifiLinked);
+        boolean actionable = phonePlugged || boxConnected;
+        stagePicture.setContentDescription(phonePlugged ? "返回 CarPlay 投屏"
+                : boxConnected ? "回连手机" : "CarPlay 主页");
+        stagePicture.setClickable(actionable);
+        stagePicture.setFocusable(actionable);
+        stagePicture.setLongClickable(boxConnected);
+        updateStageIndicators();
+        if (connectionService != null) connectionService.updateMediaSession();
+    }
+
+    private void updateStageIndicators() {
+        if (stagePicture == null || stagePrompt == null || connectionStatus == null || phoneStatus == null) return;
+        int box = boxConnectionState();
+        int phone = phoneConnectionState(box);
         BoxProtocolSession current = protocolSession;
-        boolean boxConnected = current != null && current.isProtocolReady();
-        boolean deviceReady = boxConnected || box == ConnectionStatus.STATE_OK;
-        String phoneName = current == null ? "" : current.connectedPhoneName();
-        boolean canResume = hostPageRequested && phonePlugged;
-        boolean phoneReady = phonePlugged && (canResume || videoStarted
-                || (current != null && current.isPhoneWorking()));
+        if (connectionDetails != null) {
+            connectionDetails.update(current, boxVersion, box, phone, wifiLinked, bluetoothLinked);
+        }
         String prompt;
         int dotColor = Ui.BAR_IDLE;
         boolean connecting = false;
         if (phonePlugged && videoError != null) {
             prompt = "投屏失败";
             dotColor = Ui.BAR_WARNING;
-        } else if (phoneReady) {
-            prompt = phoneName.isEmpty() ? "手机已连接" : "手机已连接 · " + phoneName;
-            dotColor = Ui.BAR_SUCCESS;
-        } else if (!deviceReady && box == ConnectionStatus.STATE_ERROR) {
+        } else if (phone == ConnectionStatus.STATE_OK) {
+            String name = current == null ? "" : current.connectedPhoneName();
+            String status = current == null ? "" : current.carPlayActivityLabel();
+            boolean warn = status.isEmpty() && current != null && current.wifiTransferDegraded();
+            if (status.isEmpty()) status = warn ? "Wi-Fi 传输异常" : "手机已连接";
+            prompt = name.isEmpty() ? status : status + " · " + name;
+            dotColor = warn ? Ui.BAR_WARNING : Ui.BAR_SUCCESS;
+        } else if (box == ConnectionStatus.STATE_ERROR) {
             prompt = Ui.BOX_ERROR;
             dotColor = Ui.BAR_ERROR;
-        } else if (deviceReady && phone == ConnectionStatus.STATE_ERROR) {
+        } else if (current != null && current.isBluetoothPairing()) {
+            prompt = "蓝牙配对中";
+            dotColor = Ui.BAR_HIGHLIGHT;
+            connecting = true;
+        } else if (phone == ConnectionStatus.STATE_ERROR) {
             prompt = "手机连接失败";
             dotColor = Ui.BAR_ERROR;
-        } else if (phonePlugged || bluetoothLinked || wifiLinked
-                || (deviceReady && phone == ConnectionStatus.STATE_WAIT)) {
+        } else if (phone == ConnectionStatus.STATE_WAIT) {
             String connectingName = current == null ? "" : current.connectingPhoneName();
             prompt = connectingName.isEmpty() ? "正在连接手机" : "正在连接 " + connectingName;
             dotColor = Ui.BAR_HIGHLIGHT;
             connecting = true;
-        } else if (deviceReady) {
+        } else if (box == ConnectionStatus.STATE_OK) {
             prompt = "等待手机连接";
         } else if (box == ConnectionStatus.STATE_WAIT) {
             prompt = Ui.BOX_WAIT;
@@ -719,15 +829,8 @@ public abstract class CarPlayActivity extends Activity {
         } else {
             prompt = Ui.BOX_IDLE;
         }
-        onConnectionChanged(boxConnected, bluetoothLinked, wifiLinked);
         stagePicture.setStatusText(prompt);
-        boolean actionable = phonePlugged || boxConnected;
-        stagePicture.setContentDescription(phonePlugged ? "返回 CarPlay 投屏"
-                : boxConnected ? "回连手机" : "CarPlay 主页");
-        stagePicture.setClickable(actionable);
-        stagePicture.setFocusable(actionable);
         stageSpinner.setVisibility(connecting ? View.VISIBLE : View.GONE);
-        stagePicture.setLongClickable(boxConnected);
         stagePrompt.setText(prompt);
         stagePromptDot.setVisibility(connecting ? View.INVISIBLE : View.VISIBLE);
         android.graphics.drawable.GradientDrawable lamp =
@@ -735,35 +838,23 @@ public abstract class CarPlayActivity extends Activity {
         lamp.setColor(dotColor);
         lamp.setStroke(dp(3), android.graphics.Color.rgb(android.graphics.Color.red(dotColor) / 3,
                 android.graphics.Color.green(dotColor) / 3, android.graphics.Color.blue(dotColor) / 3));
-        if (connectionService != null) connectionService.updateMediaSession();
     }
 
     void showConnectionDetails() {
-        String message = connectionDetail("盒子：", connectionStatus)
-                + "\n\n" + connectionDetail("手机：", phoneStatus)
-                + "\n\n" + connectionDiagnostics();
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle("连接详情")
-                .setMessage(message)
-                .setPositiveButton("知道了", null)
-                .show();
-        TextView details = (TextView) dialog.findViewById(android.R.id.message);
-        if (details != null) details.setTextIsSelectable(true);
+        if (isFinishing() || isDestroyed() || connectionDetails != null) return;
+        connectionDetails = new ConnectionDetailsDialog(this);
+        connectionDetails.setOnDismissListener(dialog -> {
+            connectionDetails = null;
+            if (connectionService != null) connectionService.refreshNavigationVisibility();
+        });
+        int box = boxConnectionState();
+        connectionDetails.update(protocolSession, boxVersion, box, phoneConnectionState(box),
+                wifiLinked, bluetoothLinked);
+        connectionDetails.show();
+        if (connectionService != null) connectionService.refreshNavigationVisibility();
     }
 
-    private static String connectionDetail(String prefix, ConnectionStatus.StatusText status) {
-        String state = connectionStateLabel(status.getState());
-        String detail = status.getText().toString().trim();
-        if (detail.startsWith(prefix)) detail = detail.substring(prefix.length()).trim();
-        return prefix + state + (detail.isEmpty() || detail.equals(state) ? "" : "\n" + detail);
-    }
-
-    String connectionDiagnostics() {
-        ConnectionService service = connectionService;
-        return service == null ? "连接服务未就绪，请返回首页稍候" : service.usbDiagnostics();
-    }
-
-    private static String connectionStateLabel(int state) {
+    static String connectionStateLabel(int state) {
         switch (state) {
             case ConnectionStatus.STATE_OK:
                 return "已连接";
@@ -884,6 +975,24 @@ public abstract class CarPlayActivity extends Activity {
 
     private void restoreVisibleProjection() {
         if (!activityVisible) return;
+        // 桌面点击可能先于服务绑定或 onResume。两者都就绪后只消费一次，不能留给下次连接。
+        if (connectionService != null && pendingLauncherTarget != null) {
+            LauncherTarget target = pendingLauncherTarget;
+            pendingLauncherTarget = null;
+            if (!phonePlugged || firmwarePageVisible || appUpdatePageVisible) return;
+            if (target == LauncherTarget.VIDEO_FOCUS && (!connectionClient.acceptsVideoFocus()
+                    || protocolSession == null || !protocolSession.hasVideoFocusRequest(true))) return;
+            if (target == LauncherTarget.PHONE && (protocolSession == null
+                    || !protocolSession.carPlayConnected())) return;
+            if (connectionDetails != null && connectionDetails.isShowing()) connectionDetails.dismiss();
+            if (settingsVisible) showMain();
+            if (hostPageRequested || !projectionMode) resumeProjection();
+            if (target == LauncherTarget.PHONE) {
+                protocolSession.requestPhonePage();
+            } else if (target == LauncherTarget.NOW_PLAYING && protocolSession != null) {
+                protocolSession.requestNowPlaying();
+            }
+        }
         if (connectionService != null && oemHomeReturn.consume() && hostPageRequested && phonePlugged) {
             resumeProjection();
         } else if (canShowProjection()) {
@@ -1121,8 +1230,9 @@ public abstract class CarPlayActivity extends Activity {
         if (service == null) {
             header.append("\n连接服务：尚未就绪");
         } else {
-            header.append("\n盒子：").append(connectionStateLabel(connectionStatus.getState()))
-                    .append("；手机：").append(connectionStateLabel(phoneStatus.getState()));
+            int box = boxConnectionState();
+            header.append("\n盒子：").append(connectionStateLabel(box))
+                    .append("；手机：").append(connectionStateLabel(phoneConnectionState(box)));
         }
         return header.toString();
     }
@@ -2562,9 +2672,10 @@ public abstract class CarPlayActivity extends Activity {
         // 旧车机的 SurfaceView 有独立窗口。先移除视频层，再恢复原车壁纸。
         if (videoRenderer.getParent() instanceof ViewGroup
                 && (!showVideo || videoRenderer.getParent() != rootPage)) {
+            pauseProjectionOutput();
             ((ViewGroup) videoRenderer.getParent()).removeView(videoRenderer);
-            videoRenderer.discardPendingFrames();
         }
+        projectionPreview.setProjecting(projecting);
         boolean wallpaperVisible = Ui.USE_WALLPAPER && !projecting;
         int background = wallpaperVisible ? android.graphics.Color.TRANSPARENT : android.graphics.Color.BLACK;
         // SurfaceView 首帧之前会在窗口上留透明区域，单设 View 黑底仍会露出壁纸。
@@ -2575,8 +2686,8 @@ public abstract class CarPlayActivity extends Activity {
         rootPage.setBackgroundColor(background);
         homeStage.setVisibility(projecting ? View.GONE : View.VISIBLE);
         if (showVideo && videoRenderer.getParent() == null) {
-            rootPage.addView(videoRenderer, new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
+            rootPage.addView(videoRenderer, 0, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         }
         applySystemBars(projecting);
         updateRootPadding();

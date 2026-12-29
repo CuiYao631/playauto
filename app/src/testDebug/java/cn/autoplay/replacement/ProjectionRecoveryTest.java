@@ -2,10 +2,15 @@ package cn.autoplay.replacement;
 
 import android.content.ComponentName;
 import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.Color;
 import android.graphics.SurfaceTexture;
 import android.os.Looper;
 import android.view.Surface;
 import android.view.SurfaceHolder;
+import android.view.TextureView;
+import android.view.View;
+import android.view.ViewGroup;
 
 import org.junit.After;
 import org.junit.Before;
@@ -33,6 +38,8 @@ import static org.robolectric.util.ReflectionHelpers.*;
 @Config(sdk = 19, qualifiers = "w1920dp-h720dp-land-mdpi")
 public class ProjectionRecoveryTest {
     private final AtomicInteger requests = new AtomicInteger();
+    private final AtomicInteger nowPlaying = new AtomicInteger();
+    private final AtomicInteger phonePage = new AtomicInteger();
     private ServiceController<ConnectionService> service;
     private ActivityController<MainActivity> activity;
     private BoxProtocolSession session;
@@ -57,12 +64,17 @@ public class ProjectionRecoveryTest {
                 if (off == ProtocolFrame.HEADER_SIZE && n == 4) {
                     ByteBuffer packet = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN);
                     if (packet.getInt(8) == 8 && packet.getInt(off) == 12) requests.incrementAndGet();
+                    if (packet.getInt(8) == 8 && packet.getInt(off) == 403) nowPlaying.incrementAndGet();
+                    if (packet.getInt(8) == 8 && packet.getInt(off) == 401) phonePage.incrementAndGet();
                 }
                 return n;
             }
             public void close() {}
-        }, 1920, 720, 30, null);
+        }, 1920, 720, 30, callInstanceMethod(service.get(), "createProtocolListener"));
         setField(session, "protocolReady", true);
+        setField(session, "phonePlugged", true);
+        setField(session, "phoneType", 3);
+        setField(session, "phoneWorking", true);
         setField(service.get(), "session", session);
         service.get().phonePlugged = true;
         client = getField(activity.get(), "connectionClient");
@@ -116,6 +128,219 @@ public class ProjectionRecoveryTest {
         return requests.get();
     }
 
+    private int countNowPlaying() throws Exception {
+        ExecutorService sender = getField(session, "controlExecutor");
+        sender.submit(() -> {}).get(2, TimeUnit.SECONDS);
+        return nowPlaying.get();
+    }
+
+    private static Intent musicCard() {
+        return new Intent(Intent.ACTION_MAIN).putExtra("s111ReturnToProjection", true)
+                .putExtra("s111NowPlaying", true);
+    }
+
+    private static Intent phoneCard() {
+        return new Intent(Intent.ACTION_MAIN).putExtra("s111ReturnToProjection", true)
+                .putExtra("s111OpenPhone", true);
+    }
+
+    @Test public void phoneCardLeavesSettingsWithoutDialingOrReplayingOnResume() throws Exception {
+        activity.get().showSettings();
+        activity.pause().newIntent(phoneCard()).resume();
+        assertFalse(activity.get().settingsVisible);
+        assertTrue(client.isShowingProjection());
+        assertEquals(0, countNowPlaying());
+        assertEquals(1, phonePage.get());
+        activity.pause().resume();
+        activity.recreate();
+        advance(100);
+        activity.pause().newIntent(phoneCard().addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)).resume();
+        setField(session, "phoneType", 5);
+        activity.pause().newIntent(phoneCard()).resume();
+        setField(session, "phoneType", 3);
+        setField(session, "phonePlugged", false);
+        activity.pause().newIntent(phoneCard()).resume();
+        setField(session, "phonePlugged", true);
+        activity.pause().resume();
+        assertEquals(0, countNowPlaying());
+        assertEquals(1, phonePage.get());
+    }
+
+    private void focus(int code) {
+        byte[] data = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(code).array();
+        callInstanceMethod(session, "handleCarPlayStatus", ClassParameter.from(byte[].class, data));
+        advance(0);
+    }
+
+    @Test public void focusRestoresBackgroundOnceAndDoesNotInterruptSettingsOrHostPage() throws Exception {
+        activity.pause();
+        var app = shadowOf(RuntimeEnvironment.getApplication());
+        while (app.getNextStartedActivity() != null) { }
+        focus(500);
+        Intent intent = app.getNextStartedActivity();
+        assertNotNull(intent);
+        assertTrue(intent.getBooleanExtra("boxVideoFocus", false));
+        focus(500);
+        assertNull(app.getNextStartedActivity());
+        activity.newIntent(intent).resume();
+        assertTrue(client.isShowingProjection());
+        client.onHostUiRequested();
+        focus(501);
+        focus(500);
+        assertFalse(client.isShowingProjection());
+        activity.get().showSettings();
+        focus(501);
+        focus(500);
+        assertTrue(activity.get().settingsVisible);
+        assertSame(session, service.get().getSession());
+        assertEquals(0, countNowPlaying());
+        assertEquals(0, phonePage.get());
+    }
+
+    @Test public void releasingFocusLeavesOnlyVisibleProjectionAndKeepsSession() {
+        setField(session, "phoneType", 5);
+        focus(501);
+        assertTrue(client.isShowingProjection());
+        setField(session, "phoneType", 3);
+        focus(501);
+        assertFalse(client.isShowingProjection());
+        client.onVideoFrame(dependentFrame);
+        assertFalse(client.isShowingProjection());
+        assertTrue(session.carPlayConnected());
+        assertSame(session, service.get().getSession());
+    }
+
+    @Test public void musicCardLeavesSettingsAndOpensNowPlayingOnlyOnce() throws Exception {
+        activity.get().showSettings();
+        activity.pause().stop().restart().start().newIntent(musicCard()).resume().visible();
+        assertFalse(activity.get().settingsVisible);
+        assertTrue(waiting());
+        assertEquals(1, countNowPlaying());
+        activity.pause().resume();
+        activity.recreate();
+        advance(100);
+        assertEquals(1, countNowPlaying());
+    }
+
+    @Test public void musicCardWaitsForExistingServiceOnActivityCreation() throws Exception {
+        activity.pause().stop().destroy();
+        activity = Robolectric.buildActivity(MainActivity.class, musicCard()).setup();
+        advance(100);
+        assertSame(session, activity.get().protocolSession);
+        assertEquals(1, countNowPlaying());
+    }
+
+    @Test public void launchHistoryAndNonCarPlayConnectionsDoNotSendNowPlaying() throws Exception {
+        activity.pause().newIntent(musicCard().addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)).resume();
+        setField(session, "phoneType", 5);
+        activity.pause().newIntent(musicCard()).resume();
+        setField(session, "phoneType", 3);
+        setField(session, "phonePlugged", false);
+        service.get().phonePlugged = false;
+        client.onConnectionState();
+        activity.pause().newIntent(musicCard()).resume();
+        setField(session, "phonePlugged", true);
+        service.get().phonePlugged = true;
+        client.onConnectionState();
+        activity.pause().resume();
+        assertEquals(0, countNowPlaying());
+    }
+
+    private ProjectionPreview withTextureFrame() {
+        TextureView output = new TextureView(activity.get()) {
+            @Override public boolean isAvailable() { return true; }
+            @Override public Bitmap getBitmap(int w, int h) {
+                Bitmap frame = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+                frame.eraseColor(Color.BLUE);
+                return frame;
+            }
+        };
+        output.layout(0, 0, 1920, 720);
+        setField(video, "textureView", output);
+        return getField(activity.get(), "projectionPreview");
+    }
+
+    @Test public void previewCoversRecreatedVideoUntilCurrentOutputAndBlocksTouches() {
+        ProjectionPreview preview = withTextureFrame();
+        long old = queue.generation();
+        activity.pause().stop();
+        video.surfaceDestroyed(holder);
+        activity.restart().start().resume().visible();
+        ready();
+        ViewGroup root = (ViewGroup) video.getParent();
+        assertSame(root, preview.getParent());
+        assertTrue(root.indexOfChild(preview) > root.indexOfChild(video));
+        assertTrue(preview.isClickable());
+        client.onVideoFrame(dependentFrame);
+        video.frameRendered(old);
+        advance(100);
+        assertTrue(waiting());
+        assertNotNull(preview.getDrawable());
+        assertEquals(View.VISIBLE, preview.getVisibility());
+        video.frameRendered(queue.generation());
+        advance(100);
+        assertFalse(waiting());
+        assertEquals(View.GONE, preview.getVisibility());
+        assertNull(preview.getDrawable());
+    }
+
+    @Test public void previewNeverShowsThroughSettingsAndCannotCrossDisconnect() {
+        ProjectionPreview preview = withTextureFrame();
+        activity.get().showSettings();
+        assertEquals(View.GONE, preview.getVisibility());
+        assertNotNull(preview.getDrawable());
+        activity.get().showMain();
+        assertEquals(View.VISIBLE, preview.getVisibility());
+        service.get().phonePlugged = false;
+        client.onConnectionState();
+        assertNull(preview.getDrawable());
+        service.get().phonePlugged = true;
+        client.onConnectionState();
+        client.onVideoFrame(dependentFrame);
+        assertEquals(View.GONE, preview.getVisibility());
+    }
+
+    @Test public void repeatedPauseDuringRecoveryKeepsFrameButTimeoutDiscardsIt() {
+        ProjectionPreview preview = withTextureFrame();
+        activity.pause().resume();
+        Object still = preview.getDrawable();
+        assertNotNull(still);
+        activity.pause().resume();
+        advance(100);
+        assertSame(still, preview.getDrawable());
+        advance(10500);
+        assertNull(preview.getDrawable());
+        assertNull(video.getParent());
+    }
+
+    @Test public void anotherPauseBeforeNextVsyncSupersedesOldReveal() {
+        ProjectionPreview preview = withTextureFrame();
+        activity.pause().resume();
+        video.frameRendered(queue.generation());
+        advance(0);
+        assertFalse(waiting());
+        activity.pause().resume();
+        advance(100);
+        assertTrue(waiting());
+        assertEquals(View.VISIBLE, preview.getVisibility());
+        video.frameRendered(queue.generation());
+        advance(100);
+        assertEquals(View.GONE, preview.getVisibility());
+    }
+
+    @Test public void softwarePreviewUsesI420PlanesAndCorrectOrientation() {
+        // 上排左红右黑，下排左白右蓝。U 和 V 是两个独立的半分辨率平面。
+        byte[] pixels = {81,81,16,16, 81,81,16,16, (byte)235,(byte)235,41,41, (byte)235,(byte)235,41,41,
+                90,(byte)128,(byte)128,(byte)240, (byte)240,(byte)128,(byte)128,110};
+        Bitmap image = ProjectionPreview.fromI420(pixels, 4, 4);
+        assertTrue(Color.red(image.getPixel(0,0)) > 245);
+        assertTrue(Color.blue(image.getPixel(0,0)) < 10);
+        assertEquals(Color.BLACK, image.getPixel(3,0));
+        assertEquals(Color.WHITE, image.getPixel(0,3));
+        assertTrue(Color.blue(image.getPixel(3,3)) > 245);
+        assertTrue(Color.red(image.getPixel(3,3)) < 10);
+    }
+
     @Test public void ordinaryReturnWaitsForSurfaceAndRetriesEvenWhenStreamIsQuiet() throws Exception {
         activity.pause().stop();
         video.surfaceDestroyed(holder);
@@ -145,6 +370,7 @@ public class ProjectionRecoveryTest {
         activity.restart().start().newIntent(new Intent().putExtra("s111ReturnToProjection", true))
                 .resume().visible();
         assertTrue(waiting());
+        assertEquals(0, countNowPlaying());
         long previous = queue.generation();
         video.frameRendered(previous);
         video.surfaceDestroyed(holder);

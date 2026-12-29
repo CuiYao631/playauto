@@ -561,11 +561,11 @@ public final class ConnectionServiceInstrumentation extends Instrumentation {
             });
             waitForIdleSync();
             long deadline = SystemClock.elapsedRealtime() + 5000;
-            android.view.SurfaceView surface = (android.view.SurfaceView) renderer.getChildAt(0);
-            while (!surface.getHolder().getSurface().isValid() && SystemClock.elapsedRealtime() < deadline) {
+            View surface = renderer.getChildAt(0);
+            while (!renderer.hasValidSurface() && SystemClock.elapsedRealtime() < deadline) {
                 SystemClock.sleep(20);
             }
-            require(surface.getHolder().getSurface().isValid(), "Video test needs a live SurfaceView");
+            require(renderer.hasValidSurface(), "Video test needs a live output surface");
             require(firstOutput.getCount() == 1, "Creating the Surface alone cannot report a frame");
             // Exceed the queue's capacity deliberately, then verify actual decoded pixels.
             Field queueField = H264SurfaceRenderer.class.getDeclaredField("frameQueue");
@@ -589,11 +589,19 @@ public final class ConnectionServiceInstrumentation extends Instrumentation {
                 CountDownLatch copied = new CountDownLatch(1);
                 java.util.concurrent.atomic.AtomicInteger result = new java.util.concurrent.atomic.AtomicInteger(-1);
                 try {
-                    android.view.PixelCopy.request(surface, pixel, code -> {
-                        result.set(code);
-                        copied.countDown();
-                    }, new android.os.Handler(android.os.Looper.getMainLooper()));
-                    require(copied.await(2, TimeUnit.SECONDS), "Decoded SurfaceView copy must complete");
+                    if (surface instanceof android.view.TextureView) {
+                        runOnMainSync(() -> {
+                            if (((android.view.TextureView) surface).getBitmap(pixel) != null) {
+                                result.set(android.view.PixelCopy.SUCCESS);
+                            }
+                        });
+                    } else {
+                        android.view.PixelCopy.request((android.view.SurfaceView) surface, pixel, code -> {
+                            result.set(code);
+                            copied.countDown();
+                        }, new android.os.Handler(android.os.Looper.getMainLooper()));
+                        require(copied.await(2, TimeUnit.SECONDS), "Decoded SurfaceView copy must complete");
+                    }
                     lastCopyResult = result.get();
                     if (result.get() == android.view.PixelCopy.SUCCESS) {
                         int color = pixel.getPixel(8, 8);
@@ -608,7 +616,7 @@ public final class ConnectionServiceInstrumentation extends Instrumentation {
                 if (!rendered) SystemClock.sleep(60);
             }
             require(error.get() == null && rendered,
-                    "SurfaceView must render neutral pixels after compressed queue overflow: " + error.get()
+                    "Video output must render neutral pixels after compressed queue overflow: " + error.get()
                             + " copy=" + lastCopyResult + " pixel=" + Integer.toHexString(lastColor));
             require(firstOutput.await(1, TimeUnit.SECONDS), "Decoded pixels must trigger first output");
         } finally {

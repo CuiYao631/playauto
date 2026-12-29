@@ -31,6 +31,7 @@ import cn.manstep.phonemirrorBox.BoxInterface.BoxCore;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
@@ -55,11 +56,15 @@ public final class ConnectionService extends Service {
 
     interface Client {
         default boolean isShowingProjection() { return false; }
+        default boolean isShowingConnectionDetails() { return false; }
         default void recordVendorKey(String key, String phase, boolean ordered, boolean noAbort) {}
         default boolean handleVendorKey(String key, String phase, boolean press, long now) { return false; }
         default void onHostUiRequested() { }
+        default boolean acceptsVideoFocus() { return false; }
+        default void onVideoFocusChanged(boolean requested) { }
         default void onHeadlightStatusChanged() { }
         default void onGpsStatusChanged() { }
+        default void onCarPlayActivityChanged() { }
         void onConnectionState();
         void onVideoFrame(VideoFrame frame);
         void onMicrophonePermissionNeeded();
@@ -77,6 +82,7 @@ public final class ConnectionService extends Service {
     private UsbTransport connection;
     private volatile BoxProtocolSession session;
     private AudioPlayback playback;
+    private S111Volumes vehicleVolumes;
     private AudioCapture capture;
     private PowerManager.WakeLock wakeLock;
     private MediaControls mediaSession;
@@ -278,6 +284,14 @@ public final class ConnectionService extends Service {
         SteeringProtocol.migrate(prefs());
         usbManager = (UsbManager) getSystemService(USB_SERVICE);
         playback = createPlayback();
+        if (S111Volumes.SUPPORTED) {
+            android.media.AudioManager audio = (android.media.AudioManager) getSystemService(AUDIO_SERVICE);
+            if (audio != null) {
+                vehicleVolumes = new S111Volumes(this, handler, vehicleWorker,
+                        audio::getStreamVolume, audio::getStreamMaxVolume);
+                vehicleVolumes.start();
+            }
+        }
         capture = new AudioCapture(error -> {
             Thread reader = Thread.currentThread();
             handler.post(() -> {
@@ -304,6 +318,7 @@ public final class ConnectionService extends Service {
                 new IntentFilter(S111_MUSIC_REQUEST), true);
         AndroidCompat.registerReceiver(this, gpsProviderReceiver,
                 new IntentFilter(android.location.LocationManager.PROVIDERS_CHANGED_ACTION), false);
+        AndroidCompat.registerReceiver(this, clockReceiver, new IntentFilter(Intent.ACTION_TIME_CHANGED), false);
         Log.i(TAG, "Connection service created");
     }
 
@@ -356,6 +371,7 @@ public final class ConnectionService extends Service {
     void setClientVisible(boolean visible) {
         clientVisible = visible;
         refreshIncomingCallVisibility();
+        refreshNavigationVisibility();
         if (session != null) session.setPhoneDiscoveryVisible(visible);
         if (visible) {
             updateBackgroundPolicy();
@@ -374,6 +390,29 @@ public final class ConnectionService extends Service {
     }
 
     BoxProtocolSession getSession() { return session; }
+
+    private final BroadcastReceiver clockReceiver = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            if (!destroyed && session != null && Intent.ACTION_TIME_CHANGED.equals(intent.getAction())) {
+                session.syncClock();
+            }
+        }
+    };
+
+    void syncBoxVolumes() {
+        BoxProtocolSession current = session;
+        if (destroyed || current == null || !current.carPlayConnected()) return;
+        if (vehicleVolumes != null) vehicleVolumes.sync(current);
+        else applyBoxVolumes(current, null);
+    }
+
+    void applyBoxVolumes(BoxProtocolSession current, EnumMap<BoxVolume, Float> vehicle) {
+        current.syncBoxVolumes(BoxVolume.output(prefs(), vehicle));
+    }
+
+    boolean followsVehicleVolumes() {
+        return vehicleVolumes != null;
+    }
 
     void updateBackgroundPolicy() {
         if (connection == null || (!clientVisible && !started)) return;
@@ -649,6 +688,12 @@ public final class ConnectionService extends Service {
         text.append("\n旧系统授权：").append(legacyUsbPermissionDiagnostic);
         text.append("\n").append(rootUsbPermissionDiagnostic);
         text.append("\nUSB 协议加密：AES/CFB/NoPadding");
+        BoxProtocolSession current = session;
+        if (current != null) {
+            text.append(current.wirelessDiagnostics());
+            text.append(current.carPlayActivityDiagnostics());
+            text.append(playback.routeSummary());
+        }
         if (HeadlightNightMode.isEnabled(prefs())) {
             text.append("\n大灯联动：").append(mcuReadingValid()
                     ? "MCU " + mcuRawStatus() : "MCU 暂不可用，" + mcuError());
@@ -656,6 +701,10 @@ public final class ConnectionService extends Service {
         if (!diagnosticLog.isEmpty()) {
             text.append("\n\n最近诊断记录：");
             for (String line : diagnosticLog) text.append("\n  ").append(line);
+        }
+        if (!boxStatusHistory.isEmpty()) {
+            text.append("\n\n最近盒子状态上报（按会话编号区分）：");
+            for (String line : boxStatusHistory) text.append("\n  ").append(line);
         }
         return text.toString();
     }
@@ -833,7 +882,11 @@ public final class ConnectionService extends Service {
                 dispatch(epoch, ConnectionService.this::startNavCapture);
             }
             @Override public void onPhoneDisconnected() {
+                if (generation == epoch) sessionPlayback.stopAll();
                 dispatch(epoch, () -> stopNavCapture("手机已断开"));
+            }
+            @Override public void onFirstCarPlayFrame() {
+                dispatch(epoch, ConnectionService.this::syncBoxVolumes);
             }
             @Override public void onVideoFrame(VideoFrame frame) {
                 if (!clientVisible) return;
@@ -841,11 +894,14 @@ public final class ConnectionService extends Service {
                     if (client != null && clientVisible) client.onVideoFrame(frame);
                 });
             }
-            @Override public void onAudioFrame(AudioFrame frame) {
-                if (generation == epoch) sessionPlayback.submit(frame);
+            @Override public void onAudioFrame(AudioFrame frame, BoxVolume channel) {
+                if (generation == epoch) sessionPlayback.submit(frame, channel);
             }
             @Override public void onAudioStreamStopped(int decodeType, int audioType) {
                 if (generation == epoch) sessionPlayback.stopStream(decodeType, audioType);
+            }
+            @Override public void onNavigationPromptStopped() {
+                if (generation == epoch) sessionPlayback.stopNavigationPrompt();
             }
             @Override public void onMicrophoneStart(int decodeType) {
                 dispatch(epoch, () -> startMicrophone(decodeType));
@@ -876,6 +932,11 @@ public final class ConnectionService extends Service {
                     phonePlugged = plugged;
                     bluetoothLinked = bluetooth;
                     wifiLinked = wifi;
+                    if (plugged) {
+                        syncBoxVolumes();
+                        // 部分固件先出图再进入工作阶段，此时补一次校时检查。
+                        if (session != null) session.syncClock();
+                    }
                     // 主线程处理拔出通知时，USB 线程可能已经收到了下一部手机的接入包。
                     if (!plugged && phoneChanged && prefs().getBoolean(CarGps.PREF_ENABLED, false)) {
                         carGps.stop("等待 CarPlay 连接");
@@ -940,9 +1001,15 @@ public final class ConnectionService extends Service {
             @Override public void onNavigationUpdate(org.json.JSONObject data) {
                 dispatch(epoch, () -> updateNavigationText(data));
             }
+            @Override public void onNavigationMode(boolean active) {
+                dispatch(epoch, () -> {
+                    if (phonePlugged) navigationMode.changed(active);
+                });
+            }
             @Override public void onNavigationStarted() {
                 dispatch(epoch, () -> {
                     long now = SystemClock.uptimeMillis();
+                    navigationMode.started();
                     navigationText.markStarted(now);
                     startNavCapture();
                     recordNavCapture("（盒子通知导航开始：CMD 8 / 506）", java.util.Collections.emptyList());
@@ -960,18 +1027,38 @@ public final class ConnectionService extends Service {
                 });
             }
             @Override public void onIncomingCallChanged(BoxProtocolSession.IncomingCall call) {
-                dispatch(epoch, () -> incomingCallOverlay.onCallChanged(call));
+                dispatch(epoch, () -> {
+                    incomingCallOverlay.onCallChanged(call);
+                    if (client != null) client.onCarPlayActivityChanged();
+                });
+            }
+            @Override public void onCarPlayActivityChanged() {
+                dispatch(epoch, () -> {
+                    if (client != null) client.onCarPlayActivityChanged();
+                });
             }
             @Override public void onCallerInfo(String name, String number) {
                 dispatch(epoch, () -> incomingCallOverlay.updateCaller(name, number));
             }
             @Override public void onNavigationEnded() {
+                dispatch(epoch, () -> endNavigation("（盒子通知导航结束：CMD 8 / 507）"));
+            }
+            @Override public void onVideoFocusChanged(boolean requested) {
                 dispatch(epoch, () -> {
-                    long now = SystemClock.uptimeMillis();
-                    navigationText.markEnded(now);
-                    publishToCluster(now, "（盒子通知导航结束：CMD 8 / 507）");
-                    pushDashboardText();
-                    scheduleNavigationClear(now);
+                    if (session == null || !session.hasVideoFocusRequest(requested)) return;
+                    if (client != null && !client.acceptsVideoFocus()) return;
+                    if (clientVisible && client != null) {
+                        client.onVideoFocusChanged(requested);
+                    } else if (requested) {
+                        // 仅由明确的焦点请求唤起，不因后台收到普通视频帧抢占桌面。
+                        try {
+                            startActivity(new Intent(ConnectionService.this, MainActivity.class)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                                    .putExtra("boxVideoFocus", true));
+                        } catch (RuntimeException ignored) {
+                            recordDiagnostic("系统未允许从后台恢复 CarPlay 画面");
+                        }
+                    }
                 });
             }
             @Override public void onHostUiRequested() {
@@ -1000,6 +1087,14 @@ public final class ConnectionService extends Service {
             }
             @Override public void onDiagnostic(String message) {
                 dispatch(epoch, () -> recordDiagnostic(message));
+            }
+            @Override public void onBoxStatus(String message) {
+                dispatch(epoch, () -> {
+                    String time = new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US)
+                            .format(new java.util.Date());
+                    boxStatusHistory.addLast(time + "  #" + epoch + "  " + message);
+                    while (boxStatusHistory.size() > 32) boxStatusHistory.removeFirst();
+                });
             }
         };
     }
@@ -1330,6 +1425,7 @@ public final class ConnectionService extends Service {
     }
 
     private final java.util.ArrayDeque<String> diagnosticLog = new java.util.ArrayDeque<>();
+    private final java.util.ArrayDeque<String> boxStatusHistory = new java.util.ArrayDeque<>();
     /** 连接与原车状态留档，供连接详情和诊断日志使用。 */
     void recordDiagnostic(String message) {
         String line = new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US)
@@ -1361,6 +1457,8 @@ public final class ConnectionService extends Service {
 
     private final java.util.ArrayDeque<String> navigationLog = new java.util.ArrayDeque<>();
     private final NavigationText navigationText = new NavigationText();
+    private final NavigationModeMonitor navigationMode = new NavigationModeMonitor(handler,
+            this::recordNavigationMode, () -> endNavigation("（CMD 11 辅助确认导航结束）"));
     private final MediaText mediaText = new MediaText();
     private final ClusterNaviBridge clusterNaviBridge = new ClusterNaviBridge(new ClusterNavi());
     private final ExecutorService vehicleWorker = Executors.newSingleThreadExecutor();
@@ -1407,10 +1505,25 @@ public final class ConnectionService extends Service {
     }
 
     private void clearNavigationState(String message) {
+        navigationMode.reset();
         // 盒子断开或换了一轮手机会话：先把仪表上的导航收掉，避免永远停在最后一个图标
         finishClusterNavi();
         navigationText.clear(message);
         pushDashboardText();
+    }
+
+    private void recordNavigationMode(String message) {
+        recordDiagnostic(message);
+        if (navCaptureArmed) appendNavigationLog("导航模式", message);
+    }
+
+    private void endNavigation(String source) {
+        navigationMode.reset();
+        long now = SystemClock.uptimeMillis();
+        navigationText.markEnded(now);
+        publishToCluster(now, source);
+        pushDashboardText();
+        scheduleNavigationClear(now);
     }
 
     /**
@@ -1517,6 +1630,10 @@ public final class ConnectionService extends Service {
         long now = SystemClock.uptimeMillis();
         startNavCapture();
         navigationText.update(data, now);
+        if (!navigationText.endPending()) {
+            if (NavigationText.hasNavigationContent(data)) navigationMode.content();
+            else if (data.optInt("NaviStatus", -1) > 0) navigationMode.started();
+        }
         pushDashboardText();
         if (!navigationText.shouldShow(now) || navigationText.endPending()
                 || navigationText.destinationReached() || navigationText.isReplanning()) {
@@ -1542,6 +1659,8 @@ public final class ConnectionService extends Service {
         cancelClusterRefresh();
         // 先判「确认结束」：否则下面的 update 会先补一条 ①，紧接着又被 ④ 收掉，
         // 形成 ①→④ 抖动。
+        // 建链时有些盒子会连发 NaviStatus 0/2。短暂的 0 不应丢掉本轮 CMD 11 依据。
+        if (navigationText.endPending() && navigationText.endClearDelay(now) == 0) navigationMode.reset();
         navigationText.expireEnd(now);
         if (!navigationText.shouldShow(now)) {
             fullCluster.end();
@@ -1701,7 +1820,15 @@ public final class ConnectionService extends Service {
         scheduleHomeUpdate();
         if (navigationOverlay != null && navigationOverlay.isShowing()) {
             navigationOverlay.setNavigation(navigationText, SystemClock.uptimeMillis());
+            refreshNavigationVisibility();
         }
+    }
+
+    void refreshNavigationVisibility() {
+        if (navigationOverlay == null) return;
+        // 详情只遮住空闲提示。导航开始或切到后台时立即恢复，不改开关和拖动位置。
+        boolean details = clientVisible && client != null && client.isShowingConnectionDetails();
+        navigationOverlay.setContentVisible(!details || navigationText.shouldShow(SystemClock.uptimeMillis()));
     }
 
     String navigationLogText() {
@@ -1777,10 +1904,12 @@ public final class ConnectionService extends Service {
         destroyed = true;
         client = null;
         headlightNightMode.stop();
+        if (vehicleVolumes != null) vehicleVolumes.close();
         handler.removeCallbacksAndMessages(null);
         unregisterReceiver(vendorKeyReceiver);
         unregisterReceiver(s111MusicReceiver);
         unregisterReceiver(gpsProviderReceiver);
+        unregisterReceiver(clockReceiver);
         unregisterReceiver(usbReceiver);
         closeConnection();
         hideNavigationOverlay();

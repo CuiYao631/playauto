@@ -62,6 +62,26 @@ public class NavigationDataOverlayTest {
         assertTrue(matches.isEmpty());
     }
 
+    @Test public void connectionDetailsHideOnlyIdleOverlayAndPreservePreference() throws Exception {
+        MainActivity main = activity.get();
+        main.screens.navigationOverlayToggle.performClick();
+        NavigationDataOverlay window = getField(service.get(), "navigationOverlay");
+        View root = getField(window, "root");
+        main.showConnectionDetails();
+        assertEquals(View.INVISIBLE, root.getVisibility());
+        var dialog = org.robolectric.shadows.ShadowDialog.getLatestDialog();
+        dialog.dismiss();
+        shadowOf(android.os.Looper.getMainLooper()).idle();
+        assertEquals(View.VISIBLE, root.getVisibility());
+        main.showConnectionDetails();
+        assertEquals(View.INVISIBLE, root.getVisibility());
+        send("updateNavigationText", new JSONObject().put("NaviStatus", 2)
+                .put("NaviRoadName", "人民大道").put("NaviRemainDistance", 300));
+        assertEquals(View.VISIBLE, root.getVisibility());
+        assertSame(window, getField(service.get(), "navigationOverlay"));
+        assertTrue(main.screens.navigationOverlayToggle.isChecked());
+    }
+
     @Test public void navigationWindowIgnoresMusicAndClearsOnDisconnect() throws Exception {
         var toggle = activity.get().screens.navigationOverlayToggle;
         var removed = new ArrayList<View>();

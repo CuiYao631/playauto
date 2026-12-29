@@ -99,6 +99,10 @@ final class NavigationDataOverlay implements AutoCloseable {
 
     boolean isShowing() { return showing; }
 
+    void setContentVisible(boolean visible) {
+        root.setVisibility(visible ? View.VISIBLE : View.INVISIBLE);
+    }
+
     void setNavigation(NavigationText nav, long now) {
         if (!nav.shouldShow(now)) {
             showStatus("等待导航数据");

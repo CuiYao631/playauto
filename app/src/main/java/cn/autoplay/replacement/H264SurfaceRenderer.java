@@ -1,6 +1,7 @@
 package cn.autoplay.replacement;
 
 import android.content.Context;
+import android.graphics.SurfaceTexture;
 import android.media.MediaCodec;
 import android.media.MediaFormat;
 import android.media.MediaCodecInfo;
@@ -9,6 +10,7 @@ import android.util.AttributeSet;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
+import android.view.TextureView;
 import android.view.MotionEvent;
 import android.widget.FrameLayout;
 
@@ -61,6 +63,8 @@ public final class H264SurfaceRenderer extends FrameLayout
     private cn.manstep.phonemirrorBox.OpenH264Decoder openH264;
     private byte[] decodedI420;
     private volatile OpenH264GlView softwareView;
+    private volatile TextureView textureView;
+    private volatile long pendingTextureGeneration = -1;
     private int decoderWidth;
     private int decoderHeight;
     private byte[] sps;
@@ -84,6 +88,15 @@ public final class H264SurfaceRenderer extends FrameLayout
         createOutputView();
     }
 
+    @Override protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        // 只有挂入窗口后才能判断硬件加速。老车机无加速时继续走 SurfaceView。
+        if (softwareView == null && textureView == null && isHardwareAccelerated()) {
+            removeAllViews();
+            createOutputView();
+        }
+    }
+
     private void createOutputView() {
         android.view.View view;
         if (decoderMode == 3) {
@@ -91,6 +104,38 @@ public final class H264SurfaceRenderer extends FrameLayout
             softwareView = software;
             software.getHolder().addCallback(this);
             view = software;
+        } else if (isHardwareAccelerated()) {
+            TextureView texture = new TextureView(getContext());
+            textureView = texture;
+            texture.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
+                private Surface surface;
+
+                @Override public void onSurfaceTextureAvailable(SurfaceTexture output, int w, int h) {
+                    if (textureView != texture || closed) return;
+                    surface = new Surface(output);
+                    updateSurface(surface);
+                }
+
+                @Override public void onSurfaceTextureSizeChanged(SurfaceTexture output, int w, int h) {
+                }
+
+                @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture output) {
+                    if (surface != null) {
+                        if (outputSurface == surface) dropSurface();
+                        surface.release();
+                        surface = null;
+                    }
+                    return true;
+                }
+
+                @Override public void onSurfaceTextureUpdated(SurfaceTexture output) {
+                    long generation = pendingTextureGeneration;
+                    if (generation >= 0 && textureView == texture && outputSurface == surface) {
+                        frameRendered(generation);
+                    }
+                }
+            });
+            view = texture;
         } else {
             SurfaceView surface = new SurfaceView(getContext());
             surface.getHolder().addCallback(this);
@@ -102,6 +147,22 @@ public final class H264SurfaceRenderer extends FrameLayout
 
     void discardPendingFrames() {
         frameQueue.clear();
+        pendingTextureGeneration = -1;
+    }
+
+    void freezeLastFrame(ProjectionPreview preview) {
+        long generation = renderedGeneration;
+        if (!isCurrentFrame(generation)) return;
+        try {
+            if (softwareView != null) softwareView.freeze(generation, preview);
+            else if (textureView != null) preview.capture(textureView);
+        } catch (RuntimeException | OutOfMemoryError error) {
+            android.util.Log.w("AutoPlayVideo", "无法保留投屏画面", error);
+        }
+    }
+
+    void forgetPreview() {
+        if (softwareView != null) softwareView.forgetPreview();
     }
 
     boolean hasValidSurface() {
@@ -148,7 +209,8 @@ public final class H264SurfaceRenderer extends FrameLayout
             outputSurface = null;
             surfaceReady = false;
             softwareView = null;
-            frameQueue.clear();
+            textureView = null;
+            discardPendingFrames();
             removeAllViews();
             createOutputView();
             scheduleDecode();
@@ -375,8 +437,11 @@ public final class H264SurfaceRenderer extends FrameLayout
                 // Surface 模式不读取输出字节，旧硬解的 size 不能作为是否送显的条件。
                 boolean render = (outputInfo.flags & (MediaCodec.BUFFER_FLAG_CODEC_CONFIG
                         | MediaCodec.BUFFER_FLAG_END_OF_STREAM)) == 0 && isCurrentFrame(decodingGeneration);
+                // 送进 Surface 并不代表 TextureView 已经显示了该帧。
+                boolean awaitTexture = render && textureView != null;
+                if (awaitTexture) pendingTextureGeneration = decodingGeneration;
                 decoder.releaseOutputBuffer(index, render);
-                if (render) frameRendered(decodingGeneration);
+                if (render && !awaitTexture) frameRendered(decodingGeneration);
                 waitUs = 0L;
             } else if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                 android.util.Log.i("AutoPlayVideo", "Output format: " + decoder.getOutputFormat());
@@ -491,12 +556,11 @@ public final class H264SurfaceRenderer extends FrameLayout
 
     @Override
     public void surfaceCreated(SurfaceHolder holder) {
-        updateSurface(holder);
+        updateSurface(holder.getSurface());
     }
 
-    private void updateSurface(SurfaceHolder holder) {
+    private void updateSurface(Surface surface) {
         if (closed) return;
-        Surface surface = holder.getSurface();
         if (surfaceReady && (outputSurface != surface || !hasValidSurface())) {
             discardPendingFrames();
             surfaceReady = false;
@@ -527,11 +591,15 @@ public final class H264SurfaceRenderer extends FrameLayout
 
     @Override
     public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
-        updateSurface(holder);
+        updateSurface(holder.getSurface());
     }
 
     @Override
     public void surfaceDestroyed(SurfaceHolder holder) {
+        dropSurface();
+    }
+
+    private void dropSurface() {
         outputSurface = null;
         surfaceReady = false;
         // SurfaceView 重建时可能复用同一个 Java Surface 对象，强制切换解码代次。

@@ -12,6 +12,7 @@ import java.nio.ByteOrder;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.EnumMap;
 import java.util.List;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
@@ -29,6 +30,7 @@ public final class BoxProtocolSession implements AutoCloseable {
     /** 仅识别并统计副屏包，导航和歌词使用 CMD 42。 */
     private static final int CMD_DASHBOARD_FRAME = 44;
     private static final int CMD_CARPLAY = 8;
+    private static final int CMD_CARPLAY_MODE = 11;
     private static final int CMD_GNSS_DATA = 41;
     // CMD 8 的子命令，和顶层 18/19 蓝牙列表无关。
     private static final int START_GNSS_REPORT = 18;
@@ -50,6 +52,8 @@ public final class BoxProtocolSession implements AutoCloseable {
     private static final int CMD_MANUAL_DISCONNECT = 15;
     private static final int CMD_UPLOAD_FILE = 153;
     private static final int CARPLAY_REQUEST_KEY_FRAME = 12;
+    private static final int CARPLAY_LAUNCH_PHONE = 401;
+    private static final int CARPLAY_LAUNCH_NOW_PLAYING = 403;
     // Same per-transfer limit as the original app; larger bulk writes fail on many hosts.
     private static final int USB_WRITE_CHUNK_SIZE = 16384;
     /** 单次指定回连，负载为 17 字节的蓝牙地址。自动回连仍由 8 / 1002 让盒子选择。 */
@@ -166,6 +170,7 @@ public final class BoxProtocolSession implements AutoCloseable {
         default void onNavigationData(String data) { }
         default void onNavigationUpdate(org.json.JSONObject data) { }
         default void onNavigationEnded() { }
+        default void onNavigationMode(boolean active) { }
 
         /** 盒子通知导航开始（{@code CMD_CARPLAY_CMD 8 / 506}）。 */
         default void onNavigationStarted() { }
@@ -179,8 +184,11 @@ public final class BoxProtocolSession implements AutoCloseable {
         /** 只读的 CMD 42 原包，前 4 字节为子类型，空封面传 null。 */
         default void onAlbumCover(byte[] packet) { }
         default void onIncomingCallChanged(IncomingCall call) { }
+        default void onCarPlayActivityChanged() { }
         default void onCallerInfo(String name, String number) { }
         default void onHostUiRequested() { }
+        default void onVideoFocusChanged(boolean requested) { }
+        default void onFirstCarPlayFrame() { }
         void onStatus(String status);
 
         void onPhoneStatus(String status);
@@ -190,9 +198,10 @@ public final class BoxProtocolSession implements AutoCloseable {
         default void onPhoneDisconnected() { }
         void onVideoFrame(VideoFrame frame);
 
-        void onAudioFrame(AudioFrame frame);
+        void onAudioFrame(AudioFrame frame, BoxVolume channel);
 
         void onAudioStreamStopped(int decodeType, int audioType);
+        default void onNavigationPromptStopped() { }
         void onMicrophoneStart(int decodeType);
         void onMicrophoneStop();
 
@@ -237,8 +246,11 @@ public final class BoxProtocolSession implements AutoCloseable {
          */
         default void onDiagnostic(String message) {
         }
+
+        default void onBoxStatus(String message) { }
     }
 
+    private final BoxStatusMonitor boxStatusMonitor = new BoxStatusMonitor();
     private final UsbTransport connection;
     private int width;
     private int height;
@@ -276,6 +288,16 @@ public final class BoxProtocolSession implements AutoCloseable {
     private volatile long nextBluetoothOnlineQueryAt;
     private int lastOnlineBluetoothCount = -1;
     private volatile int phoneType = -2;
+    // 每次手机接入都是独立会话。USB 接收线程设置焦点，控制队列独占音量写入记录。
+    private static final class PhoneControls {
+        volatile int videoFocus;
+        volatile int navigation;
+        volatile boolean receivedVideo;
+        boolean navigationPrompt;
+        long clockOffsetMillis = Long.MIN_VALUE;
+        final EnumMap<BoxVolume, Float> sentVolumes = new EnumMap<>(BoxVolume.class);
+    }
+    private volatile PhoneControls phoneControls = new PhoneControls();
     private volatile boolean gpsEnabled;
     private volatile Object gpsEpoch = new Object();
     private final AtomicBoolean gpsQueued = new AtomicBoolean();
@@ -435,6 +457,78 @@ public final class BoxProtocolSession implements AutoCloseable {
                 && (phoneWorking || phonePhase == -1);
     }
 
+    /** 只请求打开 CarPlay 正在播放页，保留当前播放器和播放/暂停状态。 */
+    void requestNowPlaying() {
+        requestCarPlayPage(CARPLAY_LAUNCH_NOW_PLAYING);
+    }
+
+    /** 只打开电话 App，不拨号、不接听。 */
+    void requestPhonePage() {
+        requestCarPlayPage(CARPLAY_LAUNCH_PHONE);
+    }
+
+    private void requestCarPlayPage(int command) {
+        PhoneControls current = phoneControls;
+        if (!carPlayConnected()) return;
+        runOnControlExecutor(() -> {
+            if (current != phoneControls || !carPlayConnected()) return;
+            writeCarPlayCommand(command);
+            Log.i(TAG, "桌面卡片已请求 CarPlay 页面（CMD 8 / " + command + "）");
+        });
+    }
+
+    boolean hasVideoFocusRequest(boolean requested) {
+        return isProtocolReady() && phonePlugged && phoneType == 3
+                && phoneControls.videoFocus == (requested ? 500 : 501);
+    }
+
+    // 老固件可能省略 CMD 3 的工作阶段。此时等第一帧到达，不能仅凭接入包发送。
+    private boolean canSyncVolume(PhoneControls current) {
+        return current == phoneControls && carPlayConnected() && (isPhoneWorking() || current.receivedVideo);
+    }
+
+    // 只在 CarPlay 出图后单独校时。开机时车机可能还没有可信的时间，系统校时后再同步。
+    void syncClock() {
+        PhoneControls current = phoneControls;
+        if (!current.receivedVideo || !carPlayConnected()) return;
+        runOnControlExecutor(() -> {
+            if (current != phoneControls || !carPlayConnected()) return;
+            long now = System.currentTimeMillis();
+            long offset = now - SystemClock.elapsedRealtime();
+            if (current.clockOffsetMillis != Long.MIN_VALUE
+                    && Math.abs(offset - current.clockOffsetMillis) < 2000L) return;
+            long seconds = TimeUnit.MILLISECONDS.toSeconds(now);
+            if (seconds < 1577836800L || seconds > Integer.MAX_VALUE) {
+                publishDiagnostic("车机时间超出盒子支持的范围，暂不校时");
+                return;
+            }
+            // 原厂 syncTime 使用 Unix 秒，不叠加车机时区。
+            byte[] data = ("{\"syncTime\":" + seconds + "}").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            writeFrame(ProtocolFrame.encode(25, data, cryptEnabled, nonce));
+            current.clockOffsetMillis = offset;
+            publishDiagnostic("CMD 25 校时已写入 USB，syncTime=" + seconds);
+        });
+    }
+
+    // 这里的 CMD 25 不参与握手、仪表配置或其重试计时。
+    void syncBoxVolumes(EnumMap<BoxVolume, Float> levels) {
+        PhoneControls current = phoneControls;
+        if (!canSyncVolume(current)) return;
+        EnumMap<BoxVolume, Float> changes = new EnumMap<>(levels);
+        runOnControlExecutor(() -> {
+            if (!canSyncVolume(current)) return;
+            EnumMap<BoxVolume, Float> sent = current.sentVolumes;
+            sent.keySet().retainAll(changes.keySet());
+            for (BoxVolume channel : sent.keySet()) {
+                if (sent.get(channel).equals(changes.get(channel))) changes.remove(channel);
+            }
+            if (changes.isEmpty()) return;
+            writeFrame(ProtocolFrame.encode(25, BoxVolume.payload(changes), cryptEnabled, nonce));
+            sent.putAll(changes);
+            publishDiagnostic("CMD 25 独立音量已写入 USB（0～1）" + changes);
+        });
+    }
+
     void setGpsEnabled(boolean enabled) {
         if (gpsEnabled == enabled) return;
         gpsEnabled = enabled;
@@ -561,7 +655,7 @@ public final class BoxProtocolSession implements AutoCloseable {
         runOnControlExecutor(() -> {
             synchronized (this) {
                 // 等到 USB 写锁可用后再检查，避免排队期间已换成下一通来电。
-                if (closed || !protocolReady || !phonePlugged || !hasActiveCall() || target != incomingCall) return;
+                if (closed || !protocolReady || !phonePlugged || callState == 0 || target != incomingCall) return;
                 writeCarPlayCommand(301);
             }
             // 响铃时方控拒接成功即收起。接通后等盒子上报通话结束，避免提前隐藏挂断按钮。
@@ -588,11 +682,28 @@ public final class BoxProtocolSession implements AutoCloseable {
     private final Object callLock = new Object();
     private volatile int callState;
     private volatile IncomingCall incomingCall;
+    private static final long RING_STALE_MS = 90_000L;
+    private String lastEndedCallId = "";
+
+    // CMD 11 只表明电话是否占用，不能据此推断来电方向、接听或允许方控挂断。
+    private enum PhoneMode { UNKNOWN, IDLE, IN_USE, ENDED }
+    private PhoneMode phoneMode = PhoneMode.UNKNOWN;
+
+    enum SiriState {
+        UNKNOWN("未上报"), IDLE("空闲"), SPEAKING("正在播报"), RECOGNIZING("正在聆听");
+
+        final String label;
+        SiriState(String label) { this.label = label; }
+    }
+    private SiriState siriState = SiriState.UNKNOWN;
+    private volatile SiriAudioSession siriAudio;
 
     // Keep one identity from ringing through hang-up. Never apply a delayed action to another call.
     final class IncomingCall {
         private volatile boolean muted;
         private boolean steeringRejectWritten;
+        private String callId = "";
+        private long lastRingAt = SystemClock.elapsedRealtime();
 
         private boolean matches(int state) {
             synchronized (callLock) {
@@ -629,16 +740,233 @@ public final class BoxProtocolSession implements AutoCloseable {
 
     private void setCallState(int state) {
         synchronized (callLock) {
+            if (state == 2 && callState == 2 && incomingCall != null) {
+                incomingCall.lastRingAt = SystemClock.elapsedRealtime();
+            }
             if (callState == state && state != 0) return;
-            callState = state;
-            if (state == 0) incomingCall = null;
-            if (state == 2 && phoneType == 3 && phonePlugged) incomingCall = new IncomingCall();
-            if (listener != null) listener.onIncomingCallChanged(incomingCall);
+            // 明确结束后，其他字段变化带来的重复 phoneMode=1 不应恢复上一通电话。
+            if (state == 0 && phoneMode == PhoneMode.IN_USE) phoneMode = PhoneMode.ENDED;
+            if (state == 0 && phoneMode == PhoneMode.UNKNOWN) phoneMode = PhoneMode.IDLE;
+            if (state != 0 && phoneMode == PhoneMode.ENDED) phoneMode = PhoneMode.UNKNOWN;
+            updateCallLocked(state);
         }
     }
 
+    private void updateCallLocked(int state) {
+        if (state != 0 && siriAudio != null) {
+            siriAudio = null;
+            siriState = SiriState.IDLE;
+        }
+        callState = state;
+        if (state == 0) {
+            if (incomingCall != null && !incomingCall.callId.isEmpty()) {
+                lastEndedCallId = incomingCall.callId;
+            }
+            incomingCall = null;
+        }
+        if (state == 2 && phoneType == 3 && phonePlugged) incomingCall = new IncomingCall();
+        if (listener != null) listener.onIncomingCallChanged(incomingCall);
+    }
+
     boolean hasActiveCall() {
-        return callState != 0;
+        synchronized (callLock) {
+            return !closed && phonePlugged && (callState != 0 || phoneMode == PhoneMode.IN_USE);
+        }
+    }
+
+    private void resetPhoneActivity() {
+        phoneControls = new PhoneControls();
+        boxStatusMonitor.resetPhone();
+        synchronized (callLock) {
+            phoneMode = PhoneMode.UNKNOWN;
+            siriState = SiriState.UNKNOWN;
+            siriAudio = null;
+            updateCallLocked(0);
+            lastEndedCallId = "";
+        }
+    }
+
+    // 对方在响铃时取消来电，盒子可能只发 CMD 42/100 的 {"CallStatus":0}，
+    // 没有音频结束指令。姓名、号码和 CallID 均不写入日志。
+    private void handleCallInfo(org.json.JSONObject data) {
+        String status = data.optString("CallStatus", "").trim();
+        String id = data.isNull("CallID") ? "" : data.optString("CallID").trim();
+        synchronized (callLock) {
+            IncomingCall current = incomingCall;
+            if (!id.isEmpty() && (id.equals(lastEndedCallId)
+                    || (current != null && !current.callId.isEmpty() && !id.equals(current.callId)))) {
+                return;
+            }
+            // 不能用 optInt 的默认 0；盒子还可能只发联系人增量。
+            if ("0".equals(status)) {
+                if (callState != 0 || phoneMode == PhoneMode.IN_USE) {
+                    noteCallEvent("CMD 42/100 CallStatus=0，通话结束");
+                }
+                if (!id.isEmpty()) lastEndedCallId = id;
+                setCallState(0);
+                return;
+            }
+            if (current != null && !"2".equals(data.optString("CallDirection"))) {
+                if (!id.isEmpty()) current.callId = id;
+                if ("2".equals(status) || "3".equals(status)) {
+                    current.lastRingAt = SystemClock.elapsedRealtime();
+                } else if ("4".equals(status) && callState == 2) {
+                    // 已接听，沿用响铃时的弹窗和按键身份。
+                    setCallState(1);
+                    noteCallEvent("CMD 42/100 CallStatus=4，通话已接通");
+                }
+            }
+            String name = data.isNull("CallName") ? "" : data.optString("CallName").trim();
+            String number = data.isNull("CallNumber") ? "" : data.optString("CallNumber").trim();
+            if (listener != null && (!name.isEmpty() || !number.isEmpty())) listener.onCallerInfo(name, number);
+        }
+    }
+
+    private void expireStaleRing() {
+        synchronized (callLock) {
+            if (callState != 2 || incomingCall == null
+                    || SystemClock.elapsedRealtime() - incomingCall.lastRingAt < RING_STALE_MS) return;
+            // 仅清除长期无更新的响铃，绝不向手机发送拒接或挂断指令。
+            setCallState(0);
+            noteCallEvent("来电响铃超过 90 秒无更新，已清除本地响铃");
+        }
+    }
+
+    private void noteCallEvent(String event) {
+        Log.i("AutoPlayCall", event);
+        if (listener != null) listener.onBoxStatus(event);
+    }
+
+    private void handleCarPlayMode(byte[] payload) {
+        BoxStatusMonitor.Mode mode = BoxStatusMonitor.Mode.parse(payload);
+        String event = boxStatusMonitor.observeMode(mode, payload.length);
+        if (event != null && listener != null) listener.onBoxStatus(event);
+        if (mode == null || !isProtocolReady() || !phonePlugged || phoneType != 3) return;
+
+        // 导航和电话、Siri 可同时变化。0 和未定义值都不构成状态切换。
+        if ((mode.navigation == 1 || mode.navigation == -1)
+                && phoneControls.navigation != mode.navigation) {
+            phoneControls.navigation = mode.navigation;
+            if (listener != null) listener.onNavigationMode(mode.navigation == 1);
+        }
+
+        synchronized (callLock) {
+            PhoneMode previousPhone = phoneMode;
+            SiriState previousSiri = siriState;
+            // 0 表示未提供，未知取值也保留上一次有效判断。两项可独立变化。
+            if (mode.speech == 2) siriState = SiriState.RECOGNIZING;
+            else if (mode.speech == 1) siriState = SiriState.SPEAKING;
+            else if (mode.speech == -1) siriState = SiriState.IDLE;
+            // 盒子明确给出语音阶段时，停止根据播放流推断。
+            if (mode.speech == 2 || mode.speech == 1 || mode.speech == -1) siriAudio = null;
+
+            if (mode.phone == 1 && phoneMode != PhoneMode.ENDED) {
+                phoneMode = PhoneMode.IN_USE;
+                if (siriAudio != null) {
+                    siriAudio = null;
+                    siriState = SiriState.IDLE;
+                }
+            } else if (mode.phone == -1) {
+                phoneMode = PhoneMode.IDLE;
+                // 只有本次电话已被模式报文确认，才在缺少 CMD 7/5 时补做本地结束。
+                if (previousPhone == PhoneMode.IN_USE && callState != 0) {
+                    updateCallLocked(0);
+                    if (listener != null) listener.onBoxStatus("CMD 11  电话由占用转为空闲，已清除本地通话状态");
+                    return;
+                }
+            }
+            if (listener != null && (previousPhone != phoneMode || previousSiri != siriState)) {
+                listener.onCarPlayActivityChanged();
+            }
+        }
+    }
+
+    // 有些固件完全不发 CMD 11。只有收到专用的 Siri 开始信号才跟踪播放流。
+    private void handleSiriControl(int control, int decodeType, int audioType) {
+        if (!isProtocolReady() || !phonePlugged || phoneType != 3) return;
+        synchronized (callLock) {
+            if (control == 8) {
+                if (!SiriAudioSession.isVoice(decodeType, audioType) || callState != 0
+                        || phoneMode == PhoneMode.IN_USE || siriState == SiriState.RECOGNIZING
+                        || siriState == SiriState.SPEAKING) return;
+                siriAudio = new SiriAudioSession(decodeType, SystemClock.elapsedRealtime());
+                setAudioSiriLocked(SiriState.RECOGNIZING, "CMD 7/8");
+            } else if (siriAudio != null && (control == 9
+                    || (control == 2 && siriAudio.matches(decodeType, audioType)))) {
+                // 音乐流也会在 Siri 启动后立刻停止，不能把它的 7/2 当成语音结束。
+                setAudioSiriLocked(SiriState.IDLE, "CMD 7/" + control);
+            }
+        }
+    }
+
+    private void observeSiriPlayback(AudioFrame frame) {
+        synchronized (callLock) {
+            if (siriAudio != null && siriAudio.beginsSpeaking(frame, SystemClock.elapsedRealtime())) {
+                setAudioSiriLocked(SiriState.SPEAKING, "CMD 7 语音播放推断");
+            }
+        }
+    }
+
+    private void expireSiriAudio() {
+        if (siriAudio == null) return;
+        synchronized (callLock) {
+            if (siriAudio != null && siriAudio.expired(SystemClock.elapsedRealtime())) {
+                setAudioSiriLocked(SiriState.IDLE, "语音流超时");
+            }
+        }
+    }
+
+    private void setAudioSiriLocked(SiriState state, String source) {
+        if (state == SiriState.IDLE && siriAudio != null) {
+            Log.i(TAG, siriAudio.detectionSummary());
+            siriAudio = null;
+        }
+        siriState = state;
+        String event = source + "  Siri " + state.label;
+        Log.i(TAG, event);
+        if (listener != null) {
+            listener.onBoxStatus(event);
+            listener.onCarPlayActivityChanged();
+        }
+    }
+
+    private String callLabel() {
+        if (callState == 2) return "来电响铃";
+        if (callState == 1) return "通话中";
+        return phoneMode == PhoneMode.IN_USE ? "电话使用中" : "";
+    }
+
+    String carPlayActivityLabel() {
+        synchronized (callLock) {
+            if (!isProtocolReady() || !phonePlugged || phoneType != 3) return "";
+            String call = callLabel();
+            if (!call.isEmpty()) return call;
+            return siriState == SiriState.RECOGNIZING || siriState == SiriState.SPEAKING
+                    ? "Siri " + siriState.label : "";
+        }
+    }
+
+    String callStatusLabel() {
+        synchronized (callLock) {
+            String call = callLabel();
+            if (!call.isEmpty()) return call;
+            return phoneMode == PhoneMode.UNKNOWN ? "未上报" : "空闲";
+        }
+    }
+
+    String siriStatusLabel() {
+        synchronized (callLock) {
+            return siriState.label;
+        }
+    }
+
+    String carPlayActivityDiagnostics() {
+        synchronized (callLock) {
+            if (!isProtocolReady() || !phonePlugged || phoneType != 3) return "";
+            int navigation = phoneControls.navigation;
+            return "\nCarPlay 通话：" + callStatusLabel() + "\nSiri：" + siriState.label
+                    + "\n导航模式（CMD 11）：" + (navigation == 1 ? "导航中" : navigation == -1 ? "空闲" : "未上报");
+        }
     }
 
     private void sendMicSource() {
@@ -801,7 +1129,8 @@ public final class BoxProtocolSession implements AutoCloseable {
                     }
                     publishDiagnostic("CMD_PLUG_OUT：盒子报告手机断开，原因码=" + reason
                             + "，负载长度=" + packet.payload.length + "，上一阶段=" + phonePhase
-                            + "，Wi-Fi=" + wifiConnected);
+                            + "，Wi-Fi=" + wifiConnected + "，断开前传输状态="
+                            + boxStatusMonitor.wifiSummary(SystemClock.elapsedRealtime()));
                     earlyBluetoothDropAt = -1;
                     phoneWorking = false;
                     phonePhase = -1;
@@ -814,7 +1143,7 @@ public final class BoxProtocolSession implements AutoCloseable {
                     autoConnectRetried = false;
                     phonePlugged = false;
                     if (gpsEnabled) stopGpsReport();
-                    setCallState(0);
+                    resetPhoneActivity();
                     wifiConnected = false;
                     // 新会话必须重新下发仪表配置，不能沿用上一轮的「已发送」标记
                     resetDashboardConfigState();
@@ -870,10 +1199,17 @@ public final class BoxProtocolSession implements AutoCloseable {
                             && boxSoftwareVersion.compareTo("2024.12.13.1130") >= 0;
                     VideoFrame frame = VideoFrame.parse(packet.payload, hasTimestamp);
                     if (listener != null) {
+                        if (!phoneControls.receivedVideo && phonePlugged && phoneType == 3) {
+                            phoneControls.receivedVideo = true;
+                            syncClock();
+                            if (phonePhase == -1 && !phoneWorking) listener.onFirstCarPlayFrame();
+                        }
                         listener.onVideoFrame(frame);
                     }
                 } else if (packet.command == 7 && protocolReady) {
                     handleAudioPacket(packet.payload);
+                } else if (packet.command == CMD_CARPLAY_MODE) {
+                    handleCarPlayMode(packet.payload);
                 }
             }
         } catch (IOException | RuntimeException exception) {
@@ -1096,6 +1432,24 @@ public final class BoxProtocolSession implements AutoCloseable {
         return phonePlugged && phoneWorking;
     }
 
+    boolean isBluetoothPairing() {
+        return isProtocolReady() && !phonePlugged && boxStatusMonitor.pairing();
+    }
+
+    boolean wifiTransferDegraded() {
+        return isProtocolReady() && phonePlugged && boxStatusMonitor.wifiDegraded();
+    }
+
+    String wifiTransferLabel() {
+        return boxStatusMonitor.transferLabel();
+    }
+
+    String wirelessDiagnostics() {
+        int phase = phonePhase;
+        return (phonePlugged && phase >= 0 ? "\n手机工作阶段：" + phase : "")
+                + boxStatusMonitor.wirelessDiagnostics(SystemClock.elapsedRealtime());
+    }
+
     boolean isProtocolReady() {
         return protocolReady && !closed;
     }
@@ -1279,6 +1633,9 @@ public final class BoxProtocolSession implements AutoCloseable {
                     tickAutoConnect();
                     tickDashboardConfig();
                     queryBluetoothOnlineListIfDue();
+                    expireSiriAudio();
+                    expireStaleRing();
+                    expireBluetoothPairing();
                 }
             }
         }, "autoplay-box-heartbeat");
@@ -1331,7 +1688,7 @@ public final class BoxProtocolSession implements AutoCloseable {
 
         phonePlugged = true;
         earlyBluetoothDropAt = -1;
-        setCallState(0);
+        resetPhoneActivity();
         wifiConnected = payload.length == 8 && data.getInt(4) == 1;
         // 手机类型决定链路（CarPlay / Android Auto / HiCar…），
         // 42/200 导航数据只对 CarPlay 生效，必须能在 adb 侧直接看到
@@ -1356,16 +1713,25 @@ public final class BoxProtocolSession implements AutoCloseable {
         }
         if (payload.length == AudioFrame.HEADER_SIZE + 1) {
             int control = payload[AudioFrame.HEADER_SIZE] & 0xFF;
+            if (control == 6 || control == 7) phoneControls.navigationPrompt = control == 6;
+            if (control == 2 && audioType == 2) phoneControls.navigationPrompt = false;
             if (control == 14) setCallState(2);
             else if (control == 4) setCallState(1);
             else if (control == 5) setCallState(0);
+            else if (control == 8 || control == 9 || control == 2) {
+                handleSiriControl(control, decodeType, audioType);
+            }
             if (control == 14 || control == 4 || control == 5) {
+                if (listener != null) listener.onBoxStatus("CMD 7/" + control
+                        + (control == 14 ? "  来电响铃" : control == 4 ? "  通话已接通" : "  通话结束"));
                 android.util.Log.i("AutoPlayKeys", "phone_audio_control=" + control
                         + " callState=" + callState);
                 Log.i("AutoPlayKeys", "电话音频控制=" + control + "，电话状态=" + callState
                         + "，音频类型=" + audioType + "，解码类型=" + decodeType);
             }
-            if (control == 2 && listener != null) {
+            if (control == 7 && listener != null) {
+                listener.onNavigationPromptStopped();
+            } else if (control == 2 && listener != null) {
                 Log.i(TAG, "CMD 7 音频流停止 decodeType=" + decodeType + " audioType=" + audioType);
                 listener.onAudioStreamStopped(decodeType, audioType);
             } else if (control == 3) {
@@ -1378,8 +1744,39 @@ public final class BoxProtocolSession implements AutoCloseable {
             return;
         }
         AudioFrame frame = AudioFrame.parse(payload);
+        if (siriAudio != null) observeSiriPlayback(frame);
         if (listener != null) {
-            listener.onAudioFrame(frame);
+            listener.onAudioFrame(frame, playbackChannel(frame));
+        }
+    }
+
+    // 在接收 PCM 的同一线程确定用途，音频队列消费时电话或 Siri 状态可能已经变了。
+    // 导航模式持续整段路线，只有副音频流或明确的播报控制才代表正在播音。
+    BoxVolume playbackChannel(AudioFrame frame) {
+        int type = frame.getAudioType();
+        if (type == 2) return BoxVolume.NAVIGATION;
+        if (!phonePlugged || phoneType != 3 || !SiriAudioSession.isVoice(frame.getDecodeType(), type)) {
+            return BoxVolume.MEDIA;
+        }
+        synchronized (callLock) {
+            if (callState == 2) return BoxVolume.RING;
+            if (callState == 1 || phoneMode == PhoneMode.IN_USE) return BoxVolume.CALL;
+            if (siriState == SiriState.SPEAKING || siriState == SiriState.RECOGNIZING) return BoxVolume.SIRI;
+        }
+        return phoneControls.navigationPrompt ? BoxVolume.NAVIGATION : BoxVolume.MEDIA;
+    }
+
+    private void reportWirelessChange(String event) {
+        Log.i(TAG, event);
+        if (listener != null) {
+            listener.onBoxStatus(event);
+            listener.onCarPlayActivityChanged();
+        }
+    }
+
+    private void expireBluetoothPairing() {
+        if (boxStatusMonitor.expirePairing(SystemClock.elapsedRealtime())) {
+            reportWirelessChange("蓝牙配对提示超时，未收到配对结果");
         }
     }
 
@@ -1388,10 +1785,37 @@ public final class BoxProtocolSession implements AutoCloseable {
             throw new IOException("Invalid CMD_PHASE payload length: " + payload.length);
         }
         int phase = ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN).getInt();
+        if ((phase == 10 || phase == 1003 || phase == 1004) && payload.length != 4) {
+            publishDiagnostic("忽略非标准 CMD 3/" + phase + "，负载长度=" + payload.length);
+            return;
+        }
+        // 传输质量通知不代表手机阶段切换，不能覆盖接入状态或触发链路操作。
+        if (phase == 1003 || phase == 1004) {
+            String event = boxStatusMonitor.observeWifi(phase, SystemClock.elapsedRealtime());
+            if (event != null) reportWirelessChange(event);
+            return;
+        }
+        // 部分固件以 10 上报工作状态。忽略拔出后迟到的通知，避免虚假连接。
+        if (phase == 10) {
+            if (phonePhase == 10 && isPhoneWorking()) return;
+            boolean attached = phonePlugged && isProtocolReady();
+            if (listener != null) listener.onBoxStatus("CMD 3/10  手机工作阶段 10"
+                    + (attached ? "（已连接并工作）" : "（尚未接入，已忽略）"));
+            if (!attached) return;
+            // 同一轮可能先后上报 8 和 10。已工作时只记下阶段，不重复执行接入操作。
+            if (phoneWorking) {
+                phonePhase = phase;
+                return;
+            }
+        }
+        boolean connecting = phase == 3 || phase == 4 || phase == 5 || phase == 6
+                || phase == 8 || phase == 10 || phase == 11;
+        if (connecting || phase == 13 || phase == 1001 || phase == 1002) {
+            boxStatusMonitor.finishPairing();
+        }
         phonePhase = phase;
         Log.i(TAG, "CMD 3 手机阶段=" + phase);
-        if (listener != null && (phase == 3 || phase == 4 || phase == 5
-                || phase == 6 || phase == 8 || phase == 11)) {
+        if (listener != null && connecting) {
             listener.onPhoneConnectionStarted();
         }
         switch (phase) {
@@ -1414,6 +1838,7 @@ public final class BoxProtocolSession implements AutoCloseable {
                 break;
             case 6:
             case 8:
+            case 10:
                 phoneWorking = true;
                 autoConnectSuppressedUntil = 0;
                 publishPhoneStatus(phoneTypeName(phoneType) + " 已连接并工作");
@@ -1616,13 +2041,11 @@ public final class BoxProtocolSession implements AutoCloseable {
         }
         // Caller details can arrive before or after the ring. Keep them out of diagnostic logs.
         if (subtype == 100) {
-            if (!phonePlugged || phoneType != 3 || listener == null || end - 4 > 16384) return;
+            if (!phonePlugged || phoneType != 3 || closed || end - 4 > 16384) return;
             try {
                 org.json.JSONObject call = new org.json.JSONObject(
                         new String(payload, 4, end - 4, java.nio.charset.StandardCharsets.UTF_8));
-                String name = call.isNull("CallName") ? "" : call.optString("CallName").trim();
-                String number = call.isNull("CallNumber") ? "" : call.optString("CallNumber").trim();
-                if (!name.isEmpty() || !number.isEmpty()) listener.onCallerInfo(name, number);
+                handleCallInfo(call);
             } catch (org.json.JSONException invalid) {
                 Log.w(TAG, "无法解析来电信息，继续使用默认来电提示");
             }
@@ -1670,6 +2093,24 @@ public final class BoxProtocolSession implements AutoCloseable {
             throw new IOException("Invalid CarPlay command payload length: " + payload.length);
         }
         int subcommand = ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN).getInt();
+        String status = boxStatusMonitor.observeControl(subcommand);
+        if (status != null && listener != null) listener.onBoxStatus(status);
+        if (subcommand == 500 || subcommand == 501) {
+            if (isProtocolReady() && phonePlugged && phoneType == 3
+                    && phoneControls.videoFocus != subcommand) {
+                phoneControls.videoFocus = subcommand;
+                if (listener != null) listener.onVideoFocusChanged(subcommand == 500);
+            }
+            return;
+        }
+        if (subcommand == 1011) {
+            if (!phonePlugged && isProtocolReady() && boxStatusMonitor.startPairing(SystemClock.elapsedRealtime())) {
+                reportWirelessChange("CMD 8/1011  开始蓝牙配对");
+            }
+            return;
+        }
+        // 未找到、连接失败、蓝牙或 Wi-Fi 链路变化都有各自的后续状态。
+        if (subcommand >= 1005 && subcommand <= 1010) boxStatusMonitor.finishPairing();
         if (subcommand == 1) {
             microphoneRequested = true;
             if (microphoneDecodeType > 0 && listener != null) {

@@ -83,6 +83,13 @@ abstract class SharedSettings {
                 host::onMicrophoneEffectsChanged);
         sliderRow("麦克风增益", 30, "mic_gain_db", 0, "dB", host::onMicGainChanged);
         sliderRow("媒体播放增益", 100, "audio_output_gain", 100, "%", host::onOutputGainChanged);
+        LinearLayout volumes = baseRow(true);
+        volumes.addView(title("独立音量"), grow());
+        TextView summary = Ui.text(host, BoxVolumeDialog.summary(host),
+                Ui.USE_WALLPAPER ? 19 : 15, Ui.ACCENT, false);
+        volumes.addView(summary);
+        volumes.setOnClickListener(view -> BoxVolumeDialog.show(host, summary));
+        addRow(volumes);
         choiceRow("媒体延迟", "media_delay_choice",
                 new String[]{"0 ms", "100 ms", "200 ms", "500 ms", "1000 ms"}, 0, () -> {
                     int[] delays = {0, 100, 200, 500, 1000};

@@ -21,6 +21,8 @@ final class OpenH264GlView extends GLSurfaceView implements GLSurfaceView.Render
     private int program;
     private boolean failed;
     private long frameGeneration = -1;
+    private long frozenGeneration = -1;
+    private long swapQueuedGeneration = -1;
 
     OpenH264GlView(Context context, H264SurfaceRenderer owner) {
         super(context);
@@ -31,6 +33,7 @@ final class OpenH264GlView extends GLSurfaceView implements GLSurfaceView.Render
     }
 
     synchronized void submit(byte[] i420, int size, int w, int h, long generation) {
+        if (!owner.isCurrentFrame(generation)) return;
         if (w <= 0 || h <= 0 || w > 4000 || h > 4000 || (w & 1) != 0 || (h & 1) != 0
                 || size != w * h * 3 / 2 || size > i420.length) {
             throw new IllegalArgumentException("Invalid OpenH264 I420 output: " + w + "x" + h + "/" + size);
@@ -50,6 +53,16 @@ final class OpenH264GlView extends GLSurfaceView implements GLSurfaceView.Render
         }
         frameGeneration = generation;
         requestRender();
+    }
+
+    synchronized void freeze(long generation, ProjectionPreview preview) {
+        if (failed || width == 0 || frameGeneration != generation) return;
+        frozenGeneration = generation;
+        preview.capture(planes, width, height);
+    }
+
+    synchronized void forgetPreview() {
+        frozenGeneration = -1;
     }
 
     @Override public synchronized void onSurfaceCreated(GL10 gl, EGLConfig config) {
@@ -91,9 +104,9 @@ final class OpenH264GlView extends GLSurfaceView implements GLSurfaceView.Render
     }
 
     @Override public synchronized void onDrawFrame(GL10 gl) {
-        GLES20.glClearColor(0, 0, 0, 1);
-        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
-        if (failed || width == 0 || !owner.isCurrentFrame(frameGeneration)) return;
+        if (failed || width == 0) return;
+        boolean live = owner.isCurrentFrame(frameGeneration);
+        if (!live && frameGeneration != frozenGeneration) return;
         try {
             GLES20.glUseProgram(program);
             int position = GLES20.glGetAttribLocation(program, "position");
@@ -118,7 +131,12 @@ final class OpenH264GlView extends GLSurfaceView implements GLSurfaceView.Render
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
             int error = GLES20.glGetError();
             if (error != GLES20.GL_NO_ERROR) throw new IllegalStateException("GLES2 error " + error);
-            owner.frameRendered(frameGeneration);
+            if (live && frameGeneration != swapQueuedGeneration) {
+                // GLSurfaceView 在 onDrawFrame 返回后才交换缓冲，旧静帧不能提前结束等待。
+                long generation = frameGeneration;
+                swapQueuedGeneration = generation;
+                queueEvent(() -> owner.frameRendered(generation));
+            }
         } catch (RuntimeException error) {
             report(error);
         }

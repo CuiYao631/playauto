@@ -24,16 +24,13 @@ import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
-import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.OutputStream;
-import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 
@@ -54,10 +51,11 @@ public abstract class CarPlayActivity extends Activity {
     private static final int REQUEST_RECORD_AUDIO = 701;
     private static final int REQUEST_ENV_MICROPHONE = 702;
     private static final int REQUEST_BOOT_NOTIFICATIONS = 703;
-    private static final int REQUEST_INSTALL_PACKAGE = 705;
     private static final int REQUEST_EXPORT_NAVIGATION_LOG = 706;
     private static final int REQUEST_LOG_STORAGE = 709;
     private static final int REQUEST_CAR_GPS = 710;
+    private static final int REQUEST_BOX_FIRMWARE_BASE = 711;
+    private static final int FIRMWARE_PICKER_COUNT = 3;
     static final String ROOT_EXPLORER_PACKAGE = "com.speedsoftware.rootexplorer";
     private static final String NAV_LOG_EXPORT_PREFIX = "Apple Carplay-nav-";
     private static final String DIAGNOSTIC_LOG_EXPORT_PREFIX = "Apple Carplay-diagnostic-";
@@ -92,7 +90,6 @@ public abstract class CarPlayActivity extends Activity {
     private LauncherTarget pendingLauncherTarget;
     private boolean bluetoothLinked;
     private boolean wifiLinked;
-    private String boxVersion;
     private boolean layoutRefreshPending;
     boolean settingsVisible;
     private int insetTop;
@@ -164,6 +161,10 @@ public abstract class CarPlayActivity extends Activity {
     private boolean firmwareSuppressed;
     private int firmwareShownProgress = -1;
     private FirmwarePage firmwarePage;
+    private LocalFirmware.Target firmwareTarget;
+    private int firmwarePickerRequest = -1;
+    private AlertDialog firmwareDialog;
+    private LocalFirmware selectedFirmware;
     private final android.os.Handler uiHandler =
             new android.os.Handler(android.os.Looper.getMainLooper());
     private final Runnable projectionFrameTimeout = () -> {
@@ -184,16 +185,6 @@ public abstract class CarPlayActivity extends Activity {
         }
     };
 
-    // ---- 软件更新页面状态 ----
-    private static final int APP_UPDATE_IDLE = 0;
-    private static final int APP_UPDATE_DOWNLOADING = 1;
-    private static final int APP_UPDATE_READY = 2;
-    private static final int APP_UPDATE_INSTALLING = 3;
-    private static final int APP_UPDATE_FAILED = 4;
-    private boolean appUpdatePageVisible;
-    private int appUpdatePhase = APP_UPDATE_IDLE;
-    private UpgradeProgressPage appUpdatePage;
-    private String appUpdateFailure = "";
     private final ConnectionService.Client connectionClient = new ConnectionService.Client() {
         @Override public boolean isShowingProjection() {
             return isProjectionVisible() && !hostPageRequested;
@@ -217,7 +208,7 @@ public abstract class CarPlayActivity extends Activity {
         }
 
         @Override public boolean acceptsVideoFocus() {
-            return phonePlugged && !settingsVisible && !firmwarePageVisible && !appUpdatePageVisible
+            return phonePlugged && !settingsVisible && !firmwarePageVisible
                     && !isShowingConnectionDetails() && !isFinishing() && !isDestroyed()
                     && (!hostPageRequested || oemHomeReturn.isPending());
         }
@@ -268,6 +259,14 @@ public abstract class CarPlayActivity extends Activity {
             if (settingsVisible && screens != null) screens.refreshGpsCheck();
         }
 
+        @Override public void onBoxDetailsChanged() {
+            if (settingsVisible && screens != null) screens.updateBoxFirmwareInfo();
+        }
+
+        @Override public void onFirmwareTransferProgress() {
+            if (firmwarePagePhase == FIRMWARE_UPGRADING) updateFirmwarePageUi();
+        }
+
         @Override public void onCarPlayActivityChanged() {
             // 只刷新主页提示，避免触发投屏恢复、连接流程或媒体按键注册。
             updateStageIndicators();
@@ -291,7 +290,6 @@ public abstract class CarPlayActivity extends Activity {
             phonePlugged = service.phonePlugged;
             bluetoothLinked = service.bluetoothLinked;
             wifiLinked = service.wifiLinked;
-            boxVersion = service.boxVersion;
             screens.updateBoxFirmwareInfo();
             connectionStatus.setText(service.boxStatus);
             phoneStatus.setText(service.phoneStatus);
@@ -352,7 +350,6 @@ public abstract class CarPlayActivity extends Activity {
                 screens.refreshMicrophoneChecks();
             }
             protocolSession = null;
-            boxVersion = null;
             if (settingsVisible) screens.refreshMcuCheck();
             screens.updateBoxFirmwareInfo();
             screens.updateBoxNames();
@@ -452,6 +449,10 @@ public abstract class CarPlayActivity extends Activity {
     @Override
     protected void onDestroy() {
         if (connectionDetails != null) connectionDetails.dismiss();
+        if (firmwareDialog != null) firmwareDialog.dismiss();
+        if (selectedFirmware != null) selectedFirmware.close();
+        selectedFirmware = null;
+        firmwareTarget = null;
         if (screens != null) screens.releasePageViews();
         uiHandler.removeCallbacks(firmwareRebootTimeout);
         uiHandler.removeCallbacks(steeringLongPressTask);
@@ -511,14 +512,6 @@ public abstract class CarPlayActivity extends Activity {
                 return;
             }
             exitFirmwarePage();
-            return;
-        }
-        if (appUpdatePageVisible) {
-            if (appUpdatePhase == APP_UPDATE_DOWNLOADING) {
-                Toast.makeText(this, "正在下载更新，请稍候", Toast.LENGTH_SHORT).show();
-                return;
-            }
-            exitAppUpdatePage();
             return;
         }
         if (settingsVisible) {
@@ -794,7 +787,7 @@ public abstract class CarPlayActivity extends Activity {
         int phone = phoneConnectionState(box);
         BoxProtocolSession current = protocolSession;
         if (connectionDetails != null) {
-            connectionDetails.update(current, boxVersion, box, phone, wifiLinked, bluetoothLinked);
+            connectionDetails.update(current, boxModel(), boxVersion(), box, phone, wifiLinked, bluetoothLinked);
         }
         String prompt;
         int dotColor = Ui.BAR_IDLE;
@@ -857,7 +850,7 @@ public abstract class CarPlayActivity extends Activity {
             if (connectionService != null) connectionService.refreshNavigationVisibility();
         });
         int box = boxConnectionState();
-        connectionDetails.update(protocolSession, boxVersion, box, phoneConnectionState(box),
+        connectionDetails.update(protocolSession, boxModel(), boxVersion(), box, phoneConnectionState(box),
                 wifiLinked, bluetoothLinked);
         connectionDetails.show();
         if (connectionService != null) connectionService.refreshNavigationVisibility();
@@ -988,7 +981,7 @@ public abstract class CarPlayActivity extends Activity {
         if (connectionService != null && pendingLauncherTarget != null) {
             LauncherTarget target = pendingLauncherTarget;
             pendingLauncherTarget = null;
-            if (!phonePlugged || firmwarePageVisible || appUpdatePageVisible) return;
+            if (!phonePlugged || firmwarePageVisible) return;
             if (target == LauncherTarget.VIDEO_FOCUS && (!connectionClient.acceptsVideoFocus()
                     || protocolSession == null || !protocolSession.hasVideoFocusRequest(true))) return;
             if (target == LauncherTarget.PHONE && (protocolSession == null
@@ -1007,7 +1000,7 @@ public abstract class CarPlayActivity extends Activity {
         } else if (canShowProjection()) {
             startProjectionFrameWait();
         } else if (!projectionMode && !hostPageRequested && phonePlugged && protocolSession != null
-                && !settingsVisible && !firmwarePageVisible && !appUpdatePageVisible) {
+                && !settingsVisible && !firmwarePageVisible) {
             // Activity 重建时还没有视频层，先请求一帧以进入投屏。
             protocolSession.requestKeyFrame();
         }
@@ -1189,8 +1182,7 @@ public abstract class CarPlayActivity extends Activity {
     }
 
     private boolean steeringTabVisible() {
-        return activityVisible && settingsVisible && !firmwarePageVisible
-                && !appUpdatePageVisible && isSteeringPage();
+        return activityVisible && settingsVisible && !firmwarePageVisible && isSteeringPage();
     }
 
     String boxNameText(boolean bluetooth) {
@@ -1404,9 +1396,8 @@ public abstract class CarPlayActivity extends Activity {
             Toast.makeText(this, "当前版本暂未接通日志上传", Toast.LENGTH_LONG).show();
             return;
         }
-        BoxModel model = BoxModel.fromFirmwareVersion(boxVersion);
         String filename = "Apple-Carplay-Log-" + logKind + "-"
-                + model.name() + "-" + exportStamp() + ".txt";
+                + boxModel().name() + "-" + exportStamp() + ".txt";
         logUploadInProgress = true;
         NavigationLogFile.IO.execute(() -> {
             File directory = new File(getCacheDir(), "upload-" + java.util.UUID.randomUUID());
@@ -1636,270 +1627,117 @@ public abstract class CarPlayActivity extends Activity {
         }
     }
 
-    // ---- 在线更新 ----
-
-    /** 首选通道：GitHub Releases API，弹窗正文直接展示 Release 的描述内容。 */
-    private static final String UPDATE_RELEASE_API_URL =
-            "https://api.github.com/repos/CuiYao631/playauto/releases/latest";
-
-    /** 备用通道：Release 接口限流或不可用时退回仓库内的版本清单。 */
-    private static final String UPDATE_CHECK_URL =
-            "https://raw.githubusercontent.com/CuiYao631/playauto/main/update.json";
-
-    void showUpdateCheck() {
-        UpdateChecker.Variant variant;
-        try {
-            variant = UpdateChecker.Variant.fromPackage(getPackageManager().getApplicationInfo(
-                    getPackageName(), PackageManager.GET_META_DATA));
-        } catch (PackageManager.NameNotFoundException exception) {
-            variant = null;
-        }
-        if (variant == null) {
-            Toast.makeText(this, "无法识别当前安装版本", Toast.LENGTH_LONG).show();
-            return;
-        }
-        checkAppUpdate(variant);
-    }
-
-    private void checkAppUpdate(UpdateChecker.Variant variant) {
-        Toast.makeText(this, "正在检查更新...", Toast.LENGTH_SHORT).show();
-        UpdateChecker.checkLatestRelease(UPDATE_RELEASE_API_URL, appVersion(), appVersionCode(), variant,
-                new UpdateChecker.Callback() {
-                    @Override
-                    public void onUpdateAvailable(UpdateChecker.UpdateInfo info) {
-                        showUpdateDialog(info);
-                    }
-
-                    @Override
-                    public void onNoUpdate() {
-                        Toast.makeText(CarPlayActivity.this, "已是最新版本", Toast.LENGTH_SHORT).show();
-                    }
-
-                    @Override
-                    public void onError(String message) {
-                        if (isFinishing() || isDestroyed()) return;
-                        Log.w("MainActivity", "Release 接口不可用，改用版本清单：" + message);
-                        checkUpdateManifest(variant);
-                    }
-                });
-    }
-
-    private void checkUpdateManifest(UpdateChecker.Variant variant) {
-        UpdateChecker.check(UPDATE_CHECK_URL, appVersion(), appVersionCode(), variant,
-                new UpdateChecker.Callback() {
-                    @Override
-                    public void onUpdateAvailable(UpdateChecker.UpdateInfo info) {
-                        showUpdateDialog(info);
-                    }
-
-                    @Override
-                    public void onNoUpdate() {
-                        Toast.makeText(CarPlayActivity.this, "已是最新版本", Toast.LENGTH_SHORT).show();
-                    }
-
-                    @Override
-                    public void onError(String message) {
-                        Toast.makeText(CarPlayActivity.this, message, Toast.LENGTH_LONG).show();
-                    }
-                });
-    }
-
-    private void showUpdateDialog(UpdateChecker.UpdateInfo info) {
-        if (isFinishing() || isDestroyed()) return;
-        String message = "发现新版本 " + info.version
-                + "\n\n更新内容：\n" + UpdateChecker.formatNotes(info.notes);
-        new AlertDialog.Builder(this)
-                .setTitle("软件更新")
-                .setMessage(message)
-                .setPositiveButton("立即更新", (dialog, which) -> downloadAndInstall(info.url, info.variant))
-                .setNegativeButton("稍后", null)
-                .show();
-    }
-
     // ---- 盒子固件更新 ----
 
-    /** 盒子固件服务端基址，与原版一致。 */
-    private static final String BOX_FIRMWARE_BASE_URL = BoxFirmwareChecker.DEFAULT_BASE_URL;
-
-    String boxFirmwareVersion() {
+    void chooseBoxFirmware() {
+        if (isFinishing() || isDestroyed() || firmwareTarget != null || firmwareDialog != null) return;
         ConnectionService service = connectionService;
-        return service == null ? null : service.boxVersion;
-    }
-
-    void showBoxFirmwareCheck() {
-        ConnectionService service = connectionService;
-        if (service == null) {
-            Toast.makeText(this, "请先连接盒子", Toast.LENGTH_SHORT).show();
+        if (service == null || service.getSession() == null || !service.getSession().isProtocolReady()) {
+            Toast.makeText(this, "请先连接盒子，等待初始化完成", Toast.LENGTH_LONG).show();
             return;
         }
-        String boxVersion = service.boxVersion;
-        if (boxVersion == null || boxVersion.isEmpty()) {
-            Toast.makeText(this, "尚未获取盒子固件版本，请稍候重试", Toast.LENGTH_LONG).show();
+        if (service.firmwareBusy() || firmwarePageVisible) return;
+        if (service.firmwareError != null || service.firmwareStatus == 2 || service.firmwareStatus == 6) {
+            Toast.makeText(this, "请先确认上次更新结果，等待盒子重启后再操作", Toast.LENGTH_LONG).show();
             return;
         }
-        if (service.boxUuid == null || service.boxUuid.isEmpty()) {
-            Toast.makeText(this, "尚未获取盒子信息（uuid/型号），请重新插拔盒子",
-                    Toast.LENGTH_LONG).show();
+        LocalFirmware.Target target = new LocalFirmware.Target(service);
+        if (!target.matches(service)) {
+            Toast.makeText(this, "尚未识别盒子型号或版本，请确认盒子信息后重试", Toast.LENGTH_LONG).show();
             return;
         }
-
-        Toast.makeText(this, "正在检查盒子固件…", Toast.LENGTH_SHORT).show();
-        BoxFirmwareChecker.check(
-                BOX_FIRMWARE_BASE_URL,
-                "",
-                appVersion(),
-                boxVersion,
-                service.boxUuid,
-                service.boxManufacturer,
-                service.boxProductType,
-                service.boxFirmwareName == null || service.boxFirmwareName.isEmpty()
-                        ? BoxFirmwareChecker.FIRMWARE_FILE_NAME : service.boxFirmwareName,
-                new BoxFirmwareChecker.Callback() {
-                    @Override
-                    public void onResult(BoxFirmwareChecker.Info info, String token) {
-                        if (info == null) {
-                            Toast.makeText(CarPlayActivity.this,
-                                    "盒子固件已是最新版本（" + boxVersion + "）",
-                                    Toast.LENGTH_LONG).show();
-                            return;
-                        }
-                        showBoxFirmwareDialog(info, token);
-                    }
-
-                    @Override
-                    public void onError(String message) {
-                        Toast.makeText(CarPlayActivity.this, message, Toast.LENGTH_LONG).show();
-                    }
-                });
-    }
-
-    private void showBoxFirmwareDialog(BoxFirmwareChecker.Info info, String token) {
-        if (isFinishing() || isDestroyed()) return;
-        StringBuilder message = new StringBuilder();
-        message.append("当前版本：").append(boxFirmwareVersion()).append('\n');
-        message.append("最新版本：").append(info.version).append('\n');
-        if (info.size > 0) {
-            message.append("包大小：")
-                    .append(String.format(java.util.Locale.ROOT, "%.1f MB",
-                            info.size / 1024.0 / 1024.0))
-                    .append('\n');
-        }
-        if (info.forced) {
-            message.append("\n⚠ 该版本为强制升级\n");
-        }
-        if (info.notes != null && !info.notes.isEmpty()) {
-            message.append("\n更新说明：\n").append(info.notes);
-        }
-        message.append("\n\n升级过程中请勿拔出盒子或断电。");
-
-        AlertDialog.Builder builder = new AlertDialog.Builder(this)
-                .setTitle("盒子固件更新")
-                .setMessage(message.toString())
-                .setPositiveButton("下载并升级", (dialog, which) -> downloadBoxFirmware(info, token));
-        if (!info.forced) {
-            builder.setNegativeButton("稍后", null);
-        }
-        builder.show();
-    }
-
-    private void downloadBoxFirmware(BoxFirmwareChecker.Info info, String token) {
-        BoxProtocolSession target = protocolSession;
-        if (target == null || !target.isProtocolReady()) {
-            Toast.makeText(this, "设备已断开，请重新检查固件", Toast.LENGTH_LONG).show();
-            return;
-        }
-        ProgressBar progressBar = new ProgressBar(this, null,
-                android.R.attr.progressBarStyleHorizontal);
-        progressBar.setMax(100);
-        progressBar.setProgress(0);
-
-        TextView statusText = Ui.text(this, "正在下载固件…", 14, Ui.TEXT, false);
-        LinearLayout layout = new LinearLayout(this);
-        layout.setOrientation(LinearLayout.VERTICAL);
-        layout.setPadding(Ui.dp(this, 32), Ui.dp(this, 24), Ui.dp(this, 32), Ui.dp(this, 24));
-        layout.addView(statusText);
-        layout.addView(progressBar);
-
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle("下载盒子固件")
-                .setView(layout)
-                .setCancelable(false)
-                .setNegativeButton("取消", null)
-                .create();
-        dialog.show();
-
-        BoxFirmwareChecker.download(BOX_FIRMWARE_BASE_URL, token, info,
-                getCacheDir(), new BoxFirmwareChecker.DownloadCallback() {
-                    @Override
-                    public void onProgress(long downloaded, long total) {
-                        if (isFinishing() || isDestroyed() || !dialog.isShowing()) return;
-                        if (total > 0) {
-                            progressBar.setProgress((int) (downloaded * 100 / total));
-                        }
-                        statusText.setText(String.format(java.util.Locale.ROOT,
-                                "已下载 %.1f / %.1f MB",
-                                downloaded / 1024.0 / 1024.0, total / 1024.0 / 1024.0));
-                    }
-
-                    @Override
-                    public void onSuccess(File file) {
-                        if (isFinishing() || isDestroyed() || !dialog.isShowing()) return;
-                        dialog.dismiss();
-                        if (target != protocolSession || !target.isProtocolReady()) {
-                            Toast.makeText(CarPlayActivity.this, "设备连接已变化，请重新检查固件",
-                                    Toast.LENGTH_LONG).show();
-                            return;
-                        }
-                        applyBoxFirmware(file);
-                    }
-
-                    @Override
-                    public void onError(String message) {
-                        if (isFinishing() || isDestroyed() || !dialog.isShowing()) return;
-                        dialog.dismiss();
-                        Toast.makeText(CarPlayActivity.this, message, Toast.LENGTH_LONG).show();
-                    }
-                });
-    }
-
-    private void applyBoxFirmware(File file) {
-        ConnectionService service = connectionService;
-        if (service == null) {
-            Toast.makeText(this, "盒子已断开，无法升级", Toast.LENGTH_LONG).show();
-            return;
-        }
-        byte[] image;
-        try {
-            image = readAllBytes(file);
-        } catch (IOException exception) {
-            Toast.makeText(this, "读取固件失败：" + exception.getMessage(),
-                    Toast.LENGTH_LONG).show();
-            return;
-        }
-        if (image.length > BoxProtocolSession.MAX_FIRMWARE_SIZE) {
-            Toast.makeText(this, "固件包超过 50MB 上限", Toast.LENGTH_LONG).show();
-            return;
-        }
-        boolean sent = service.sendFirmwareImage(image);
-        if (sent) {
-            firmwareSuppressed = false;
-            firmwareShownProgress = 0;
-            enterFirmwareUpgrading();
-        } else {
-            Toast.makeText(this, "固件下发失败，请查看连接状态", Toast.LENGTH_LONG).show();
-        }
-    }
-
-    private static byte[] readAllBytes(File file) throws IOException {
-        try (java.io.FileInputStream input = new java.io.FileInputStream(file);
-             java.io.ByteArrayOutputStream output = new java.io.ByteArrayOutputStream()) {
-            byte[] buffer = new byte[64 * 1024];
-            int read;
-            while ((read = input.read(buffer)) != -1) {
-                output.write(buffer, 0, read);
+        Intent intent = new Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("*/*").putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        for (int choice = 0; choice < FIRMWARE_PICKER_COUNT; choice++) {
+            intent.setPackage(choice == 0 ? ROOT_EXPLORER_PACKAGE : null);
+            intent.setAction(choice == 1 ? Intent.ACTION_OPEN_DOCUMENT : Intent.ACTION_GET_CONTENT);
+            try {
+                // 旧版 Android 可能在启动失败后异步返回取消，不能清掉后备选择器的目标。
+                firmwareTarget = target;
+                firmwarePickerRequest = REQUEST_BOX_FIRMWARE_BASE + choice;
+                startActivityForResult(intent, firmwarePickerRequest);
+                return;
+            } catch (ActivityNotFoundException | SecurityException unavailable) {
+                // RE 不可用时依次尝试系统文档选择器和其他本地文件管理器。
+                firmwarePickerRequest = -1;
+                firmwareTarget = null;
             }
-            return output.toByteArray();
         }
+        Toast.makeText(this, "未找到可用的文件管理器", Toast.LENGTH_LONG).show();
+    }
+
+    private void readBoxFirmware(Uri uri) {
+        LocalFirmware.Target target = firmwareTarget;
+        firmwareTarget = null;
+        if (uri == null || isFinishing() || isDestroyed()) return;
+        if (target == null || !target.matches(connectionService)) {
+            Toast.makeText(this, "盒子连接已变化，请重新选择固件", Toast.LENGTH_LONG).show();
+            return;
+        }
+        AlertDialog loading = new AlertDialog.Builder(this).setTitle("固件更新")
+                .setMessage("正在读取本地固件…").setNegativeButton("取消", null).show();
+        firmwareDialog = loading;
+        loading.setOnDismissListener(dialog -> {
+            if (firmwareDialog == loading) firmwareDialog = null;
+        });
+        Context context = getApplicationContext();
+        AsyncTask.execute(() -> {
+            try {
+                LocalFirmware image = LocalFirmware.open(context, uri, target);
+                uiHandler.post(() -> {
+                    if (!loading.isShowing() || isFinishing() || isDestroyed()) {
+                        image.close();
+                        return;
+                    }
+                    loading.dismiss();
+                    confirmBoxFirmware(image);
+                });
+            } catch (IOException | RuntimeException failure) {
+                String error = failure instanceof IOException && failure.getMessage() != null
+                        ? failure.getMessage() : "请检查文件权限或使用其他文件管理器";
+                uiHandler.post(() -> {
+                    if (!loading.isShowing() || isFinishing() || isDestroyed()) return;
+                    loading.dismiss();
+                    Toast.makeText(this, "无法读取固件：" + error, Toast.LENGTH_LONG).show();
+                });
+            }
+        });
+    }
+
+    private void confirmBoxFirmware(LocalFirmware image) {
+        if (isFinishing() || isDestroyed() || firmwarePageVisible || !image.target.matches(connectionService)) {
+            image.close();
+            if (!isFinishing() && !isDestroyed()) {
+                Toast.makeText(this, "盒子连接已变化，请重新选择固件", Toast.LENGTH_LONG).show();
+            }
+            return;
+        }
+        String message = image.target.model.label + "  ·  当前版本 " + image.target.version
+                + "\n\n" + image.name + String.format(java.util.Locale.ROOT, "  (%.2f MB)", image.size / 1048576.0)
+                + "\n" + (image.version == null ? "文件名未标注版本" : "文件标注版本 " + image.version)
+                + "\n\n请确认固件来源可靠、适配当前盒子。仅凭文件名无法验证兼容性。"
+                + "更新过程中请勿拔出盒子或断电。";
+        selectedFirmware = image;
+        firmwareDialog = new AlertDialog.Builder(this)
+                .setTitle("确认更新盒子固件").setMessage(message)
+                .setNegativeButton("取消", null)
+                .setPositiveButton("开始更新", (dialog, which) -> {
+                    if (selectedFirmware != image || isFinishing() || isDestroyed()) return;
+                    if (connectionService == null || !connectionService.startFirmwareUpdate(image)) {
+                        Toast.makeText(this, "盒子已变化或正在升级，请重新确认", Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    selectedFirmware = null; // 所有权已交给服务。
+                }).create();
+        firmwareDialog.setOnDismissListener(dialog -> {
+            if (selectedFirmware == image) {
+                selectedFirmware = null;
+                image.close();
+            }
+            if (firmwareDialog == dialog) firmwareDialog = null;
+        });
+        firmwareDialog.show();
     }
 
     // ---- 盒子固件升级页面 ----
@@ -1914,8 +1752,6 @@ public abstract class CarPlayActivity extends Activity {
 
     FirmwarePage createFirmwarePage(String title, String warning, Runnable exit) {
         UpgradeProgressPage page = new UpgradeProgressPage(this, title, warning);
-        page.setIndeterminate(false);
-        page.setExitText("退出升级页");
         page.setOnExit(exit);
         return page;
     }
@@ -1932,6 +1768,7 @@ public abstract class CarPlayActivity extends Activity {
             return;
         }
         firmwarePageVisible = true;
+        if (firmwareDialog != null) firmwareDialog.dismiss();
         if (firmwarePage == null) {
             firmwarePage = createFirmwarePage("盒子固件升级",
                     "升级过程中请勿拔出盒子或断开电源", this::exitFirmwarePage);
@@ -1945,22 +1782,31 @@ public abstract class CarPlayActivity extends Activity {
         if (!firmwarePageVisible || firmwarePage == null) {
             return;
         }
-        firmwarePage.setProgress(firmwareShownProgress < 0 ? 0 : firmwareShownProgress);
-
         switch (firmwarePagePhase) {
             case FIRMWARE_UPGRADING:
-                firmwarePage.setStatus("正在升级盒子固件，请保持连接", Ui.TEXT);
-                firmwarePage.setHint("升级完成后盒子会自动重启，请耐心等待");
+                int transfer = connectionService == null ? -1 : connectionService.firmwareTransfer;
+                if (transfer >= 0) {
+                    firmwarePage.setProgress(transfer);
+                    firmwarePage.setStatus(transfer == 100 ? "固件已发送，等待盒子确认" : "正在传输本地固件", Ui.TEXT);
+                    firmwarePage.setHint("传输完成后，页面将显示盒子实际升级进度");
+                } else {
+                    firmwarePage.setProgress(Math.max(0, firmwareShownProgress));
+                    firmwarePage.setStatus("正在升级盒子固件，请保持连接", Ui.TEXT);
+                    firmwarePage.setHint("请等待盒子报告升级结果");
+                }
                 firmwarePage.setExitVisible(false);
                 break;
             case FIRMWARE_WAIT_REBOOT:
                 firmwarePage.setProgress(100);
-                firmwarePage.setStatus("升级成功，正在重启盒子…", Ui.ACCENT);
-                firmwarePage.setHint("已向盒子下发重启指令，重新连接后会自动退出本页面");
+                boolean reboot = EditionPreferences.rebootAfterUpgrade(getPreferences(MODE_PRIVATE));
+                firmwarePage.setStatus(reboot ? "升级成功，正在重启盒子…" : "升级成功，请确认盒子已重启", Ui.ACCENT);
+                firmwarePage.setHint(reboot ? "重新连接后会自动退出本页面" : "自动重启已关闭，请在盒子重启后核对固件版本");
                 firmwarePage.setExitVisible(true);
                 break;
             case FIRMWARE_FAILED:
-                firmwarePage.setStatus("升级失败", Ui.ERROR);
+                boolean unconfirmed = connectionService != null && connectionService.firmwareError != null;
+                firmwarePage.setProgress(Math.max(0, firmwareShownProgress));
+                firmwarePage.setStatus(unconfirmed ? "升级结果待确认" : "升级失败", Ui.ERROR);
                 firmwarePage.setExitVisible(true);
                 break;
             default:
@@ -2040,35 +1886,39 @@ public abstract class CarPlayActivity extends Activity {
         boolean sessionAlive = service.getSession() != null;
 
         if (firmwareSuppressed) {
-            if (status == 0 && progress < 0) {
-                firmwareSuppressed = false;
-            } else if (status == 1 || status == 5) {
-                firmwareSuppressed = false;
-            } else {
-                return;
-            }
+            if (service.firmwareError != null || (status != 0 && !service.firmwareBusy())) return;
+            firmwareSuppressed = false;
         }
 
+        if (service.firmwareError != null) {
+            if (firmwarePagePhase != FIRMWARE_FAILED) enterFirmwareFailed(service.firmwareError);
+            return;
+        }
+        if (firmwarePagePhase == FIRMWARE_FAILED && (status == 1 || status == 5
+                || status == 2 || status == 6 || progress >= 0)) {
+            firmwarePagePhase = FIRMWARE_IDLE;
+        }
         if (firmwarePagePhase == FIRMWARE_IDLE) {
-            if (status == 1 || status == 5 || progress >= 0) {
-                enterFirmwareUpgrading();
-                if (progress >= 0) setFirmwareProgress(progress);
-            } else if (status == 2 || status == 6) {
+            if (status == 2 || status == 6) {
                 enterFirmwareWaitReboot();
             } else if (status == 3 || status == 7) {
                 enterFirmwareFailed("盒子报告升级失败，请稍后重试或使用 U 盘升级");
+            } else if (service.firmwareBusy()) {
+                enterFirmwareUpgrading();
+                if (progress >= 0) setFirmwareProgress(progress);
             }
             return;
         }
 
         if (firmwarePagePhase == FIRMWARE_UPGRADING) {
-            if (progress >= 0) setFirmwareProgress(progress);
+            if (service.firmwareTransfer >= 0) updateFirmwarePageUi();
+            else if (progress >= 0) setFirmwareProgress(progress);
             if (status == 2 || status == 6) {
                 enterFirmwareWaitReboot();
             } else if (status == 3 || status == 7) {
                 enterFirmwareFailed("盒子报告升级失败，请稍后重试或使用 U 盘升级");
             } else if (!sessionAlive) {
-                enterFirmwareFailed("升级过程中盒子连接中断，请重新插拔盒子后确认固件版本");
+                enterFirmwareFailed("升级过程中盒子连接中断，请保持供电，待盒子稳定后确认版本");
             }
             return;
         }
@@ -2084,230 +1934,31 @@ public abstract class CarPlayActivity extends Activity {
         }
     }
 
-    // ---- 软件更新页面 ----
-
-    /** 进入软件更新进度页。 */
-    private void showAppUpdatePage() {
-        if (appUpdatePageVisible) {
-            updateAppUpdatePageUi();
-            return;
-        }
-        appUpdatePageVisible = true;
-        if (appUpdatePage == null) {
-            appUpdatePage = new UpgradeProgressPage(this, "软件更新",
-                    "下载过程中请保持网络连接，请勿退出");
-            appUpdatePage.setExitText("退出更新页");
-            appUpdatePage.setOnExit(this::exitAppUpdatePage);
-        }
-        View page = appUpdatePage.root();
-        showOverlayPage(page);
-        updateAppUpdatePageUi();
-    }
-
-    private void updateAppUpdatePageUi() {
-        if (!appUpdatePageVisible || appUpdatePage == null) {
-            return;
-        }
-        switch (appUpdatePhase) {
-            case APP_UPDATE_DOWNLOADING:
-                appUpdatePage.setIndeterminate(false);
-                appUpdatePage.setStatus("正在下载新版本，请保持网络连接", Ui.TEXT);
-                appUpdatePage.setHint("下载完成后会自动打开系统安装程序");
-                appUpdatePage.setExitVisible(false);
-                break;
-            case APP_UPDATE_READY:
-                appUpdatePage.setIndeterminate(false);
-                appUpdatePage.setProgress(100);
-                appUpdatePage.setStatus("下载完成，准备安装", Ui.ACCENT);
-                appUpdatePage.setHint("即将打开系统安装程序，请按提示完成安装");
-                appUpdatePage.setExitVisible(true);
-                break;
-            case APP_UPDATE_INSTALLING:
-                appUpdatePage.setIndeterminate(true);
-                appUpdatePage.setPercentText("安装中");
-                appUpdatePage.setStatus("已打开系统安装程序", Ui.ACCENT);
-                appUpdatePage.setHint("请在弹出的系统界面中确认安装；取消安装会回到本页面");
-                appUpdatePage.setExitVisible(true);
-                break;
-            case APP_UPDATE_FAILED:
-                appUpdatePage.setIndeterminate(false);
-                appUpdatePage.setStatus("更新失败", Ui.ERROR);
-                appUpdatePage.setHint(appUpdateFailure);
-                appUpdatePage.setExitVisible(true);
-                break;
-            default:
-                appUpdatePage.setIndeterminate(false);
-                appUpdatePage.setProgress(0);
-                appUpdatePage.setStatus("正在准备下载…", Ui.TEXT);
-                appUpdatePage.setExitVisible(false);
-                break;
-        }
-    }
-
-    private void setAppUpdateProgress(int percent) {
-        if (appUpdatePage == null) return;
-        appUpdatePage.setIndeterminate(false);
-        appUpdatePage.setProgress(percent);
-    }
-
-    private void failAppUpdate(String message) {
-        appUpdateFailure = message;
-        appUpdatePhase = APP_UPDATE_FAILED;
-        showAppUpdatePage();
-        updateAppUpdatePageUi();
-    }
-
-    /** 关闭更新页面，回到进入前的界面。 */
-    private void finishAppUpdatePage(String toast) {
-        appUpdatePageVisible = false;
-        appUpdatePhase = APP_UPDATE_IDLE;
-        appUpdateFailure = "";
-        if (toast != null && !toast.isEmpty()) {
-            Toast.makeText(this, toast, Toast.LENGTH_LONG).show();
-        }
-        if (settingsVisible) {
-            showSettingsPageOf(settingsPage);
-        } else {
-            showMain();
-        }
-    }
-
-    private void exitAppUpdatePage() {
-        if (appUpdatePhase == APP_UPDATE_DOWNLOADING) {
-            Toast.makeText(this, "正在下载更新，请稍候", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        finishAppUpdatePage(null);
-    }
-
-    private void downloadAndInstall(String downloadUrl, UpdateChecker.Variant expectedVariant) {
-        appUpdatePhase = APP_UPDATE_DOWNLOADING;
-        showAppUpdatePage();
-        setAppUpdateProgress(0);
-        updateAppUpdatePageUi();
-
-        new AsyncTask<Void, Integer, Object>() {
-            private String failure;
-
-            @Override
-            protected Object doInBackground(Void... params) {
-                FileOutputStream fos = null;
-                InputStream in = null;
-                try {
-                    File filesDir = getFilesDir();
-                    File apkFile = new File(filesDir, "update.apk");
-                    if (apkFile.exists()) apkFile.delete();
-
-                    URL url = new URL(downloadUrl);
-                    HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-                    conn.setConnectTimeout(15000);
-                    conn.setReadTimeout(30000);
-                    conn.setRequestMethod("GET");
-
-                    int total = conn.getContentLength();
-                    in = conn.getInputStream();
-                    fos = new FileOutputStream(apkFile);
-
-                    byte[] buf = new byte[8192];
-                    int read;
-                    long downloaded = 0;
-                    while ((read = in.read(buf)) != -1) {
-                        fos.write(buf, 0, read);
-                        downloaded += read;
-                        if (total > 0) {
-                            publishProgress((int) (downloaded * 100 / total));
-                        }
-                    }
-                    fos.close();
-                    fos = null;
-                    in.close();
-                    in = null;
-                    conn.disconnect();
-
-                    if (downloaded <= 0) {
-                        failure = "下载内容为空，请稍后重试";
-                        return null;
-                    }
-                    android.content.pm.PackageInfo archive = getPackageManager().getPackageArchiveInfo(
-                            apkFile.getAbsolutePath(), PackageManager.GET_META_DATA);
-                    if (archive == null || !getPackageName().equals(archive.packageName)
-                            || UpdateChecker.Variant.fromPackage(archive.applicationInfo) != expectedVariant) {
-                        apkFile.delete();
-                        failure = "下载的安装包与当前版本类型不匹配";
-                        return null;
-                    }
-                    return apkFile;
-                } catch (Exception e) {
-                    android.util.Log.e("AutoPlay", "download error", e);
-                    failure = "下载失败：" + e.getMessage();
-                    return null;
-                } finally {
-                    try { if (fos != null) fos.close(); } catch (IOException ignored) {}
-                    try { if (in != null) in.close(); } catch (IOException ignored) {}
-                }
-            }
-
-            @Override
-            protected void onProgressUpdate(Integer... values) {
-                if (isFinishing() || isDestroyed()) return;
-                setAppUpdateProgress(values[0]);
-            }
-
-            @Override
-            protected void onPostExecute(Object result) {
-                if (isFinishing() || isDestroyed()) return;
-                if (result instanceof File) {
-                    appUpdatePhase = APP_UPDATE_READY;
-                    updateAppUpdatePageUi();
-                    installApk((File) result);
-                } else {
-                    failAppUpdate(failure == null ? "下载失败，请稍后重试" : failure);
-                }
-            }
-        }.executeOnExecutor(AsyncTask.THREAD_POOL_EXECUTOR);
-    }
-
-    private void installApk(File apkFile) {
-        Intent intent = new Intent(Intent.ACTION_VIEW);
-        intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-
-        if (Build.VERSION.SDK_INT >= 24) {
-            Uri uri = UpdateFileProvider.getUriForFile(this,
-                    "cn.autoplay.replacement.update", apkFile);
-            intent.setDataAndType(uri, "application/vnd.android.package-archive");
-            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        } else {
-            intent.setDataAndType(Uri.fromFile(apkFile),
-                    "application/vnd.android.package-archive");
-        }
-
-        try {
-            startActivityForResult(intent, REQUEST_INSTALL_PACKAGE);
-            appUpdatePhase = APP_UPDATE_INSTALLING;
-            updateAppUpdatePageUi();
-        } catch (Exception e) {
-            android.util.Log.e("AutoPlay", "install error", e);
-            failAppUpdate("无法打开安装程序：" + e.getMessage());
-        }
-    }
-
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode >= REQUEST_BOX_FIRMWARE_BASE
+                && requestCode < REQUEST_BOX_FIRMWARE_BASE + FIRMWARE_PICKER_COUNT) {
+            if (requestCode != firmwarePickerRequest) {
+                android.util.Log.d("AutoPlayFirmware", "忽略已失效的文件选择请求 " + requestCode);
+                return;
+            }
+            firmwarePickerRequest = -1;
+            readBoxFirmware(resultCode == RESULT_OK && data != null ? data.getData() : null);
+            return;
+        }
         if (requestCode == REQUEST_EXPORT_NAVIGATION_LOG && resultCode == RESULT_OK
                 && data != null && data.getData() != null) {
             copyNavigationLog(data.getData());
         }
-        if (requestCode == REQUEST_INSTALL_PACKAGE) {
-            // 安装成功时进程会被替换；能回到这里说明用户取消了安装。
-            if (appUpdatePageVisible) {
-                finishAppUpdatePage("已取消安装");
-            }
-        }
     }
 
     String boxVersion() {
-        return boxVersion;
+        return connectionService == null ? null : connectionService.boxVersion;
+    }
+
+    BoxModel boxModel() {
+        return connectionService == null ? BoxModel.UNKNOWN : connectionService.boxModel();
     }
 
     private void refreshConnectionSettings() {
@@ -2673,7 +2324,7 @@ public abstract class CarPlayActivity extends Activity {
     }
 
     private boolean isProjectionVisible() {
-        return projectionMode && !settingsVisible && !firmwarePageVisible && !appUpdatePageVisible;
+        return projectionMode && !settingsVisible && !firmwarePageVisible;
     }
 
     private void applyProjectionLayout() {

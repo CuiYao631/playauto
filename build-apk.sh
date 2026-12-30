@@ -23,7 +23,7 @@ if [ ! -f "$ANDROID_JAR" ]; then
 fi
 
 BUILD_VERSION=$(TZ=Asia/Shanghai date '+%Y.%m.%d.%H%M')
-# versionCode 必须单调递增，供系统升级与在线更新判断使用。
+# 同一包名覆盖安装时，versionCode 不能回退。
 # 8 位 YYMMDDHH，既小于 int 上限（2147483647），又保证到 2099 年都不回绕；
 # 小时级精度意味着同一小时内多次构建会得到相同 code，仅影响覆盖安装识别。
 BUILD_VERSION_CODE=$(TZ=Asia/Shanghai date '+%y%m%d%H')
@@ -38,8 +38,7 @@ if [ -d "$APP_DIR/jniLibs" ]; then
     cp -R "$APP_DIR/jniLibs" "$OUT_DIR/native/lib"
 fi
 
-# 签名密钥必须固定，否则每次构建的证书都不同，Android 会拒绝覆盖安装
-# （INSTALL_FAILED_UPDATE_INCOMPATIBLE，即应用内更新显示“签名不一致”）。
+# 签名密钥必须固定，否则 Android 会拒绝覆盖安装（INSTALL_FAILED_UPDATE_INCOMPATIBLE）。
 # 默认使用仓库内 keys/playauto.keystore；CI 可通过环境变量指向自己的密钥。
 KEYSTORE=${PLAYAUTO_KEYSTORE:-"$PROJECT_DIR/keys/playauto.keystore"}
 KEY_ALIAS=${PLAYAUTO_KEY_ALIAS:-androiddebugkey}
@@ -114,11 +113,11 @@ build_edition() (
         --out "$apk" "$variant_dir/aligned.apk"
     "$BUILD_TOOLS/apksigner" verify --verbose "$apk"
 
-    # The installed marker selects the release asset on every subsequent update.
+    # Older clients validate this edition marker before installing a new APK.
     "$BUILD_TOOLS/aapt" dump xmltree "$apk" AndroidManifest.xml > "$variant_dir/manifest-tree.txt"
     if ! grep -F -A 1 'cn.autoplay.replacement.update_variant' "$variant_dir/manifest-tree.txt" |
             grep -Fq "=\"$edition\""; then
-        echo "Unexpected update channel for $apk" >&2
+        echo "Unexpected edition marker for $apk" >&2
         exit 1
     fi
 )

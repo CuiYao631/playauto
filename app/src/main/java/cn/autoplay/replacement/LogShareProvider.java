@@ -14,10 +14,6 @@ import java.util.List;
 /**
  * 「导出诊断日志」用的只读文件提供者。
  *
- * <p>为什么不复用 {@link UpdateFileProvider}：那个是为安装 APK 服务的，
- * {@code getType} 写死成 {@code application/vnd.android.package-archive}，
- * 分享文本时接收方会当成 APK 处理；而且它只认 {@code filesDir} 根目录的一层文件。
- *
  * <p>这里刻意把可读范围限制在两个应用私有目录内：分享出去的 {@code content://}
  * 只能打开本应用自己写出的日志，不能借它读任意路径。
  */

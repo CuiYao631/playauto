@@ -376,7 +376,14 @@ CarPlay 画面，无需经过软件首页。
 | 16 | 硬件/渠道后缀单个字母（如 `W` = WiFi 版） |
 | 17 | 版本校验码（与 `OoO._oOoOOO` 白名单比对） |
 
-`App` 会把 `0..14` 存为 `BoxVersion`，第 17 字节用于型号合法性校验，同时用它拼出 `/a/upgrade/checkBox` 请求里的 `ver` 字段。
+当前应用优先读取 CMD 25 的 `productType` 识别型号，`A15W` 对应 CPC200-CCPA，`Auto_Box` 对应 CPC200-CCPW。
+仅在未收到有效的非空字段时，使用 CMD 204 前 15 位版本号匹配已知固件。其他非空型号显示为未知型号。
+标准版与 S111 版的设置、连接详情、日志上传文件名和仪表导航共用这套判断。
+
+「盒子信息」和诊断日志会合并本次会话中 CMD 25 已上报的硬件版本（`hwVersion`）、
+CPU 温度（`cpuTemp`，摄氏度）、Wi-Fi 信道（`WiFiChannel`）、手机型号（`MDModel`）、
+手机系统版本（`MDOSVersion`，可能是构建号）和 CarPlay 协议版本（`MDLinkVersion`）。
+温度为最近一次上报值。手机断开后清空后三项，USB 断开后清空全部，不额外发起查询。
 
 ---
 
@@ -448,8 +455,8 @@ sequenceDiagram
     participant H as 主机 App
     participant B as 盒子
     B->>H: cmd=204 CMD_BOX_SOFTWARE_VERSION
-    Note over H: 用 ver/mfd/model 请求 /a/upgrade/checkBox
-    H->>H: 下载 Auto_Box_Update.img
+    Note over H: 用户在「固件更新」中选择本地 .img
+    H->>H: 核对盒子型号、文件和连接，用户确认更新
     H->>B: cmd=153 写 /tmp/Auto_Box_Update.img
     B->>H: cmd=187 status=1 (开始)
     loop 升级中
@@ -666,7 +673,16 @@ adb logcat -s AutoPlayHeadlights
 
 报文格式依据 [CCPA USB 协议资料](https://github.com/lvalen91/CPC200-CCPA_resources/blob/main/documentation/02_Protocol_Reference/usb_protocol.md)和[控制命令说明](https://github.com/lvalen91/CPC200-CCPA_resources/blob/main/documentation/02_Protocol_Reference/command_details.md)。
 
-### 固件升级链路（已打通）
+### 本地固件更新
+
+标准版从「设置 → 关于盒子 → 固件更新」进入，S111 版从「设置 → 盒子配置 → 固件更新」进入。优先使用 RE 文件管理器，未安装时使用系统选择器。不联网检查或下载固件。
+
+| 盒子 | 可选择的文件名示例 |
+|---|---|
+| CCPA | `A15W_Update.img`、`A15W_Update_2025.02.25.1521.img` |
+| CCPW | `Auto_Box_Update.img`、`Auto_Box_Update_2025.04.17.1054.img` |
+
+请先解压并核对固件来源和对应硬件。文件名和大小检查无法验证厂商签名或硬件批次。应用将所选文件暂存为只读快照，取消或传输结束后释放。选择期间更换盒子必须重新选择。USB 传输达到 100% 仅表示发送完成，需等盒子回报结果。
 
 ```mermaid
 sequenceDiagram
@@ -674,16 +690,12 @@ sequenceDiagram
     participant S as ConnectionService
     participant P as BoxProtocolSession
     participant B as 盒子
-    participant C as api.paplink.cn
     B->>P: cmd=25 CMD_BOX_INFO (uuid/MFD/productType/fileName)
     B->>P: cmd=204 BOX_SOFTWARE_VERSION
     P->>S: onBoxInfo / onBoxVersion
-    Note over S: 设置页点「盒子版本」行触发检查
-    S->>C: POST /a/upgrade/checkBox
-    C-->>S: {err,ver,id,size,forced,notes,token}
-    S->>C: POST /a/upgrade/down (md5 校验)
-    C-->>S: Auto_Box_Update.img
-    S->>P: sendFirmwareImage(bytes)
+    UI->>UI: 选择文件并确认
+    UI->>S: startFirmwareUpdate(image)
+    S->>P: 核对 USB 会话并分块传输
     Note over UI: 自动切换到全屏升级页面
     P->>B: cmd=153 写 /tmp/Auto_Box_Update.img
     B->>P: cmd=187 status=1
@@ -707,59 +719,26 @@ sequenceDiagram
 - `206` 用明文 magic 是刻意的：即使 `libnx1` 未加载或加密状态失步也能送达
   （原版也是只在读帧出错时用它做恢复）
 
-### 固件升级页面（`MainActivity`）
+## 17. 盒子固件升级界面
 
-全屏独立页面，四态：
+标准版使用 `UpgradeProgressPage`，S111 版使用 `S111FirmwarePage`。两版都通过 `CarPlayActivity.FirmwarePage` 显示升级进度、状态和退出按钮。
+
+盒子通过 CMD 177 上报升级进度，通过 CMD 187 上报升级状态。设置中的「盒子版本」只显示当前固件版本。
 
 | 阶段 | 触发 | 显示 | 可否退出 |
 |---|---|---|---|
-| `FIRMWARE_UPGRADING` | 187=1/5 或 177 进度到达 | 进度条 + 百分比 + 「请勿断电」+ 等待重启提示 | ❌ 返回键被拦截 |
+| `FIRMWARE_UPGRADING` | 确认本地更新、187=1/5 或 177 进度到达 | 先显示文件传输进度，再显示盒子升级进度 | ❌ 返回键被拦截 |
 | `FIRMWARE_WAIT_REBOOT` | 187=2/6 | 100% + 「升级成功，正在重启盒子…」 | ✅ |
 | `FIRMWARE_FAILED` | 187=3/7 或升级中会话中断 | 「升级失败」+ 原因 | ✅ |
 | `IDLE` | 退出/自动完成 | 回到进入前的页面 | — |
 
 自动退出条件：进入 `WAIT_REBOOT` 后先检测到会话断开（USB 断开），再检测到重连且 `boxVersion` 重新上报，即判定盒子已重启完成；超过 120 秒未检测到则提示超时并允许退出。
 
-## 17. 升级页面组件复用
-
-`UpgradeProgressPage` 是盒子固件升级与软件更新共用的全屏进度页组件：
-
-```
-        标题
-   警告提示（WARNING 色）
-        45%
-   ▓▓▓▓▓▓░░░░░░░░░░░
-     状态文字（按阶段变色）
-        补充说明
-      [退出按钮]
-```
-
-提供 `setProgress` / `setStatus` / `setHint` / `setIndeterminate` / `setExitVisible` / `setOnExit`。
-
-### 软件更新流程（`MainActivity`）
-
-| 阶段 | 显示 | 退出 |
-|---|---|---|
-| `APP_UPDATE_DOWNLOADING` | 「正在下载新版本，请保持网络连接」+ 实时百分比 | ❌ |
-| `APP_UPDATE_READY` | 100% + 「下载完成，准备安装」，随即拉起系统安装器 | ✅ |
-| `APP_UPDATE_INSTALLING` | 进度条转不确定态，百分比显示「安装中」 | ✅ |
-| `APP_UPDATE_FAILED` | 「更新失败」+ 具体原因 | ✅ |
-
-安装成功时进程被替换，页面自然结束；用户取消安装会经 `onActivityResult` 回到本页并提示「已取消安装」。
-
-> 固件升级页与软件更新页共用同一组件，视觉与交互保持一致；两者的返回键拦截、退出文案、状态配色均对应实现。
-
-### 触发入口
-
-- 设置页 **「盒子版本」** 行（点击即可检查更新，不再单独显示「盒子固件更新」选项）
-- 盒子自行上报 187/177 时也会自动切到升级页
-
 ### 相关类
 
 | 类 | 职责 |
 |---|---|
-| `BoxFirmwareChecker` | 固件检查（`/a/upgrade/checkBox`）与下载（`/a/upgrade/down`），含 md5 校验与 50MB 上限 |
-| `BoxProtocolSession.sendFirmwareImage(byte[])` | 通过 cmd 153 写入盒子 `/tmp/Auto_Box_Update.img` |
+| `LocalFirmware` | 读取本地镜像、检查文件名和大小（上限 50 MiB）、保存只读快照 |
+| `BoxProtocolSession.sendFirmwareImage` | 将一帧 CMD 153 分块发送到盒子 `/tmp/Auto_Box_Update.img` |
 | `ConnectionService.firmwareProgress` / `firmwareStatus` | 升级状态缓存，供界面读取 |
-| `MainActivity.showFirmwarePage()` / `syncFirmwareState()` | 全屏进度页与状态机 |
-| `SettingsScreens` 的「盒子版本」行 | 点击触发固件检查 |
+| `CarPlayActivity.showFirmwarePage()` / `syncFirmwareState()` | 全屏进度页与状态机 |

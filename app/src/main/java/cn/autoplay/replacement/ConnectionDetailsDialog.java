@@ -74,13 +74,13 @@ final class ConnectionDetailsDialog extends Dialog {
         window.setLayout(width, -2);
     }
 
-    void update(BoxProtocolSession session, String version, int boxState, int phoneState,
+    void update(BoxProtocolSession session, BoxModel model, String version, int boxState, int phoneState,
             boolean wifiLinked, boolean bluetoothLinked) {
         boolean ready = boxState == ConnectionStatus.STATE_OK;
         boolean connected = phoneState == ConnectionStatus.STATE_OK;
         boolean pairing = session != null && session.isBluetoothPairing();
         boolean hasVersion = ready && !TextUtils.isEmpty(version);
-        box.show(hasVersion ? BoxModel.fromFirmwareVersion(version).label : "—", boxState);
+        box.show(ready ? model.label : "—", boxState);
         firmware.setText(hasVersion ? "固件版本  " + version : "固件版本  —");
         String name = session == null ? "" : session.connectedPhoneName();
         phone.show(name.isEmpty() ? (connected ? "未获取名称" : "—") : name, phoneState);

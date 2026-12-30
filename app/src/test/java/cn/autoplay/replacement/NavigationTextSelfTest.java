@@ -137,7 +137,7 @@ public final class NavigationTextSelfTest {
         fallback.update(new JSONObject("{\"NaviTurnSide\":1}"), 2000);
         checkClusterTurn(fallbackBridge, fallback, 2000, 22);
 
-        BoxModel ccpa = BoxModel.fromFirmwareVersion("2026.07.31.1733OHY");
+        BoxModel ccpa = BoxModel.resolve("A15W", "2026.07.31.1733OHY");
         NavigationText ccpaTurn = new NavigationText();
         ClusterNaviBridge ccpaBridge = new ClusterNaviBridge(new ClusterNavi());
         ccpaTurn.update(new JSONObject("{\"NaviRemainDistance\":100,\"NaviOrderTypeNew\":2}"), 1000);
@@ -150,7 +150,7 @@ public final class NavigationTextSelfTest {
         checkClusterTurn(ccpaBridge, ccpaTurn, ccpa, 4000, 22);
         check(ClusterNaviBridge.iconIdFor(fallback, ccpa) == 22, "CCPA right turn from turn side");
 
-        BoxModel ccpw = BoxModel.fromFirmwareVersion("2025.04.17.1054CMP");
+        BoxModel ccpw = BoxModel.resolve("Auto_Box", "2025.04.17.1054CMP");
         check(ccpw == BoxModel.CCPW, "Firmware from the CCPW navigation log");
         NavigationText ccpwTurn = new NavigationText();
         ClusterNaviBridge ccpwBridge = new ClusterNaviBridge(new ClusterNavi());

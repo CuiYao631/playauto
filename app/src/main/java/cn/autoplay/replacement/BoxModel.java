@@ -13,7 +13,16 @@ enum BoxModel {
         this.label = label;
     }
 
-    static BoxModel fromFirmwareVersion(String firmwareVersion) {
+    /** 优先使用 CMD 25 的产品型号。仅在未上报型号时兼容旧固件的 CMD 204 版本表。 */
+    static BoxModel resolve(String productType, String firmwareVersion) {
+        String type = productType == null ? "" : productType.trim();
+        if (type.isEmpty()) return fromFirmwareVersion(firmwareVersion);
+        if ("A15W".equalsIgnoreCase(type)) return CCPA;
+        if ("Auto_Box".equalsIgnoreCase(type)) return CCPW;
+        return UNKNOWN;
+    }
+
+    private static BoxModel fromFirmwareVersion(String firmwareVersion) {
         if (firmwareVersion == null) return UNKNOWN;
         String version = firmwareVersion.trim();
         if (version.length() < VERSION_LENGTH) return UNKNOWN;

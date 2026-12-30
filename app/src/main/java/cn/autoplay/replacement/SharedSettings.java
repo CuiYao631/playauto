@@ -31,6 +31,56 @@ abstract class SharedSettings {
 
     LinearLayout list;
     AdvancedSettings advanced;
+    private TextView[] boxValues;
+
+    final void addBoxInfoRows(int columns) {
+        section("盒子信息");
+        BoxDetails.Field[] fields = BoxDetails.Field.values();
+        boxValues = new TextView[2 + fields.length];
+        for (int start = 0; start < boxValues.length; start += columns) {
+            LinearLayout row = baseRow(false);
+            row.setMinimumHeight(dp(56));
+            row.setPadding(dp(10), dp(5), dp(10), dp(5));
+            for (int i = start; i < start + columns && i < boxValues.length; i++) {
+                String label = i == 0 ? "盒子型号" : i == 1 ? "盒子版本" : fields[i - 2].label;
+                LinearLayout cell = new LinearLayout(host);
+                cell.setOrientation(LinearLayout.VERTICAL);
+                cell.setPadding(dp(8), 0, dp(8), 0);
+                TextView caption = Ui.text(host, label, 14, Ui.TEXT_SECONDARY, false);
+                caption.setIncludeFontPadding(false);
+                cell.addView(caption);
+                boxValues[i] = Ui.text(host, "", 16, Ui.TEXT, false);
+                boxValues[i].setIncludeFontPadding(false);
+                cell.addView(boxValues[i]);
+                row.addView(cell, grow());
+            }
+            addRow(row);
+        }
+        updateBoxFirmwareInfo();
+    }
+
+    final void releaseBoxInfo() {
+        boxValues = null;
+    }
+
+    final void updateBoxFirmwareInfo() {
+        if (boxValues == null) return;
+        BoxModel model = host.boxModel();
+        String version = host.boxVersion();
+        boolean hasVersion = version != null && !version.trim().isEmpty();
+        boolean hasInfo = model != BoxModel.UNKNOWN || hasVersion;
+        setBoxValue(0, hasInfo ? model.label : "—");
+        setBoxValue(1, hasVersion ? version : (hasInfo ? "—" : "未连接"));
+        ConnectionService service = host.connectionService;
+        for (BoxDetails.Field field : BoxDetails.Field.values()) {
+            setBoxValue(2 + field.ordinal(), service == null ? "未上报" : service.boxDetails.display(field));
+        }
+    }
+
+    private void setBoxValue(int index, String text) {
+        TextView value = boxValues[index];
+        if (!text.contentEquals(value.getText())) value.setText(text);
+    }
 
     Switch addSwitch(LinearLayout row, String label) {
         Switch toggle = new Switch(host);

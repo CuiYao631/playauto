@@ -14,7 +14,7 @@ import android.widget.ProgressBar;
 import android.widget.TextView;
 
 /**
- * 两个版本的软件更新页和标准版的盒子固件升级页。
+ * 标准版的盒子固件升级页。
  *
  * <p>布局自上而下：标题 → 警告提示 → 百分比 → 进度条 → 状态文字 → 补充说明 → 退出按钮。
  * 退出按钮默认隐藏，仅在允许离开的阶段显示。
@@ -64,12 +64,12 @@ final class UpgradeProgressPage implements CarPlayActivity.FirmwarePage {
         card.addView(percentView, wrapParams(0, landscape ? 12 : 18));
 
         bar = new ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal);
+        bar.setIndeterminate(false);
         bar.setMax(100);
         bar.setProgress(0);
         if (Build.VERSION.SDK_INT >= 21) {
             bar.setProgressTintList(ColorStateList.valueOf(Ui.ACCENT));
             bar.setProgressBackgroundTintList(ColorStateList.valueOf(Ui.DIVIDER));
-            bar.setIndeterminateTintList(ColorStateList.valueOf(Ui.ACCENT));
         }
         LinearLayout.LayoutParams barParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(10));
@@ -88,7 +88,7 @@ final class UpgradeProgressPage implements CarPlayActivity.FirmwarePage {
         hintView.setVisibility(View.GONE);
         card.addView(hintView, wrapParams(0, 16));
 
-        exitButton = Ui.button(context, "退出", false);
+        exitButton = Ui.button(context, "退出升级页", false);
         exitButton.setVisibility(View.GONE);
         LinearLayout.LayoutParams exitParams =
                 new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(48));
@@ -107,18 +107,6 @@ final class UpgradeProgressPage implements CarPlayActivity.FirmwarePage {
         percentView.setText(value + "%");
     }
 
-    /**
-     * 显示不确定进度（例如等待安装器响应）。此时百分比文字保留最后数值，
-     * 但进度条切换为循环动画。
-     */
-    void setIndeterminate(boolean indeterminate) {
-        bar.setIndeterminate(indeterminate);
-    }
-
-    void setPercentText(CharSequence text) {
-        percentView.setText(text);
-    }
-
     @Override public void setStatus(CharSequence text, int color) {
         statusView.setText(text);
         statusView.setTextColor(color);
@@ -129,16 +117,8 @@ final class UpgradeProgressPage implements CarPlayActivity.FirmwarePage {
         hintView.setVisibility(text == null || text.length() == 0 ? View.GONE : View.VISIBLE);
     }
 
-    void setHintColor(int color) {
-        hintView.setTextColor(color);
-    }
-
     @Override public void setExitVisible(boolean visible) {
         exitButton.setVisibility(visible ? View.VISIBLE : View.GONE);
-    }
-
-    void setExitText(CharSequence text) {
-        exitButton.setText(text);
     }
 
     void setOnExit(Runnable action) {

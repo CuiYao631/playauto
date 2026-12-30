@@ -19,7 +19,6 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.INTERNET" />
-    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
     <!-- Optional legacy system-app deployment; runtime checks the actual grant. -->
@@ -40,6 +39,7 @@
         android:networkSecurityConfig="@xml/navigation_network_security"
         android:label="Apple CarPlay"
         android:theme="@style/AppThemeDark">
+        <!-- Older clients check this marker before accepting a same-edition APK. -->
         <meta-data android:name="cn.autoplay.replacement.update_variant" android:value="${updateVariant}" />
         <!-- connectedDevice uses the per-device USB grant checked by
              ConnectionService.connectAttached(). Lint only checks manifest grants.
@@ -79,11 +79,6 @@
                 android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"
                 android:resource="@xml/device_filter" />
         </activity>
-        <provider
-            android:name=".UpdateFileProvider"
-            android:authorities="cn.autoplay.replacement.update"
-            android:exported="false"
-            android:grantUriPermissions="true" />
         <!-- 导出诊断日志：只读，且仅限应用私有目录内的日志文件 -->
         <provider
             android:name=".LogShareProvider"

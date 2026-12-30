@@ -22,8 +22,6 @@ final class SettingsScreens extends SharedSettings {
     private TextView overlayPermissionStatus;
     private TextView boxBluetoothName;
     private TextView boxWifiName;
-    private TextView boxModelValue;
-    private TextView boxVersionValue;
     private ImageView carLogoPreview;
     private Widgets.LinkIcon bluetoothStatusIcon;
     private Widgets.LinkIcon wifiStatusIcon;
@@ -131,7 +129,6 @@ final class SettingsScreens extends SharedSettings {
         version.addView(Ui.text(host, host.appVersion(), 15, Ui.TEXT_SECONDARY, false));
         version.setOnClickListener(view -> host.onVersionTapped());
         addRow(version);
-        navigationRow("检查更新", host::showUpdateCheck);
         navigationRow("赞助一下", () -> new SponsorDialog().show(host.getFragmentManager(), "sponsor"));
 
         section("特别鸣谢");
@@ -168,13 +165,15 @@ final class SettingsScreens extends SharedSettings {
         page.setFocusableInTouchMode(true);
         page.requestFocus();
 
-        section("盒子信息");
-        boxModelValue = Ui.text(host, "", 15, Ui.TEXT_SECONDARY, false);
-        boxVersionValue = Ui.text(host, "", 15, Ui.TEXT_SECONDARY, false);
-        infoRow("盒子型号", boxModelValue);
-        infoRow("盒子版本", boxVersionValue);
-        updateBoxFirmwareInfo();
+        int width = host.getResources().getConfiguration().screenWidthDp;
+        addBoxInfoRows(width >= 1520 ? 4 : width >= 420 ? 2 : 1);
+        navigationRow("固件更新", "选择本地 .img", host::chooseBoxFirmware);
+        section("连接管理");
+        navigationRow("指定回连手机", host::showAutoConnectDevicePicker);
+        navigationRow("断开当前连接的手机", host::onManualDisconnectTapped);
+        navigationRow("删除已配对手机", host::showPairedDeviceRemoval);
 
+        useSecondColumn();
         section("盒子配置（部分设置需重连手机）");
         boxBluetoothName = boxNameRow("蓝牙名称", true);
         boxWifiName = boxNameRow("Wi-Fi 名称", false);
@@ -184,12 +183,6 @@ final class SettingsScreens extends SharedSettings {
         toggleRow("升级成功后重启盒子", "reboot_after_upgrade", true,
                 value -> host.onBoxSettingsChanged(), host::showRebootAfterUpgradeHelp);
         navigationRow("立即重启盒子", host::onRebootBoxTapped);
-
-        useSecondColumn();
-        section("连接管理");
-        navigationRow("指定回连手机", host::showAutoConnectDevicePicker);
-        navigationRow("断开当前连接的手机", host::onManualDisconnectTapped);
-        navigationRow("删除已配对手机", host::showPairedDeviceRemoval);
 
         return page;
     }
@@ -359,14 +352,6 @@ final class SettingsScreens extends SharedSettings {
         boolean allowed = AndroidCompat.canDrawOverlays(host);
         overlayPermissionStatus.setText(allowed ? "已允许" : "未允许");
         overlayPermissionStatus.setTextColor(allowed ? Ui.ACCENT : Ui.TEXT_SECONDARY);
-    }
-
-    void updateBoxFirmwareInfo() {
-        if (boxModelValue == null || boxVersionValue == null) return;
-        String version = host.boxVersion();
-        boolean hasVersion = version != null && !version.trim().isEmpty();
-        boxVersionValue.setText(hasVersion ? version : "未连接");
-        boxModelValue.setText(hasVersion ? BoxModel.fromFirmwareVersion(version).label : "—");
     }
 
     @Override void section(String title) {
@@ -727,7 +712,7 @@ final class SettingsScreens extends SharedSettings {
         steeringLog = null;
         steeringLogCard = null;
         boxBluetoothName = boxWifiName = null;
-        boxModelValue = boxVersionValue = null;
+        releaseBoxInfo();
         java.util.Arrays.fill(steeringBindings, null);
         bluetoothStatusIcon = wifiStatusIcon = null;
     }

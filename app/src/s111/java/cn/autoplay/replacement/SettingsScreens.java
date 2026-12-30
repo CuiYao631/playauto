@@ -22,8 +22,6 @@ final class SettingsScreens extends SharedSettings {
     private TextView overlayPermissionStatus;
     private TextView boxBluetoothName;
     private TextView boxWifiName;
-    private TextView boxModelValue;
-    private TextView boxVersionValue;
     private TextView environmentTab;
     SettingsScreens(MainActivity host) {
         super(host);
@@ -227,37 +225,32 @@ final class SettingsScreens extends SharedSettings {
         version.setOnClickListener(view -> host.onVersionTapped());
         list.addView(version, new LinearLayout.LayoutParams(-2, -2));
 
-        LinearLayout actions = new LinearLayout(host);
-        actions.setMinimumWidth(dp(464));
-        Button update = Ui.button(host, "检查更新", false);
-        update.setOnClickListener(view -> host.showUpdateCheck());
-        actions.addView(update, new LinearLayout.LayoutParams(0, dp(58), 1));
         Button sponsor = Ui.button(host, "赞助一下", false);
         sponsor.setOnClickListener(view -> new SponsorDialog().show(host.getFragmentManager(), "sponsor"));
-        LinearLayout.LayoutParams sponsorParams = new LinearLayout.LayoutParams(0, dp(58), 1);
-        sponsorParams.leftMargin = dp(16);
-        actions.addView(sponsor, sponsorParams);
-        LinearLayout.LayoutParams actionParams = new LinearLayout.LayoutParams(-2, -2);
-        actionParams.topMargin = dp(24);
-        list.addView(actions, actionParams);
+        LinearLayout.LayoutParams sponsorParams = new LinearLayout.LayoutParams(dp(224), dp(58));
+        sponsorParams.topMargin = dp(24);
+        list.addView(sponsor, sponsorParams);
     }
 
     private void addBoxInfo() {
-        // 1920 × 720 下左栏七行均可见，避免重启入口落到底栏下方。
+        // 连接管理和盒子配置分栏，避免重启入口落到底栏下方。
         int rowHeight = dp(56);
-        section("盒子信息");
-        boxModelValue = Ui.text(host, "", 15, Ui.TEXT_SECONDARY, false);
-        boxVersionValue = Ui.text(host, "", 15, Ui.TEXT_SECONDARY, false);
-        infoRow("盒子型号", boxModelValue).setMinimumHeight(rowHeight);
-        infoRow("盒子版本", boxVersionValue).setMinimumHeight(rowHeight);
-        navigationRow("连接详情", host::showConnectionDetails).setMinimumHeight(rowHeight);
-        updateBoxFirmwareInfo();
+        int width = host.getResources().getConfiguration().screenWidthDp;
+        addBoxInfoRows(width >= 1800 ? 4 : width >= 800 ? 2 : 1);
+        LinearLayout tools = new LinearLayout(host);
+        tools.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout details = navigationItem("连接详情", host::showConnectionDetails);
+        LinearLayout firmware = navigationItem("固件更新", host::chooseBoxFirmware);
+        details.setMinimumHeight(rowHeight);
+        firmware.setMinimumHeight(rowHeight);
+        tools.addView(details, grow());
+        tools.addView(firmware, grow());
+        addRow(tools);
 
         section("连接管理");
         navigationRow("断开当前连接的手机", host::onManualDisconnectTapped).setMinimumHeight(rowHeight);
         navigationRow("指定回连手机", host::showAutoConnectDevicePicker).setMinimumHeight(rowHeight);
         navigationRow("删除已配对手机", host::showPairedDeviceRemoval).setMinimumHeight(rowHeight);
-        navigationRow("立即重启盒子", host::onRebootBoxTapped).setMinimumHeight(rowHeight);
 
         useSecondColumn();
         section("盒子配置（部分设置需重连手机）");
@@ -266,6 +259,7 @@ final class SettingsScreens extends SharedSettings {
         segmentedRow("Wi-Fi 频段", new String[]{"2.4 GHz", "5 GHz"}, "wifi_band", 1, host::onBoxSettingsChanged);
         segmentedRow("Dock 栏位置", new String[]{"默认", "底部", "驾驶侧"},
                 "dock_position", 0, host::onBoxSettingsChanged);
+        navigationRow("立即重启盒子", host::onRebootBoxTapped).setMinimumHeight(rowHeight);
     }
 
     private void addMoreSettings() {
@@ -339,7 +333,7 @@ final class SettingsScreens extends SharedSettings {
         steeringLog = null;
         steeringLogCard = null;
         boxBluetoothName = boxWifiName = null;
-        boxModelValue = boxVersionValue = null;
+        releaseBoxInfo();
         java.util.Arrays.fill(steeringBindings, null);
         environmentTab = null;
     }
@@ -570,14 +564,6 @@ final class SettingsScreens extends SharedSettings {
         boolean allowed = AndroidCompat.canDrawOverlays(host);
         overlayPermissionStatus.setText(allowed ? "已允许" : "未允许");
         overlayPermissionStatus.setTextColor(allowed ? Ui.ACCENT : Ui.TEXT_SECONDARY);
-    }
-
-    void updateBoxFirmwareInfo() {
-        if (boxModelValue == null || boxVersionValue == null) return;
-        String version = host.boxVersion();
-        boolean hasVersion = version != null && !version.trim().isEmpty();
-        boxVersionValue.setText(hasVersion ? version : "未连接");
-        boxModelValue.setText(hasVersion ? BoxModel.fromFirmwareVersion(version).label : "—");
     }
 
     @Override void section(String title) {
@@ -924,11 +910,16 @@ final class SettingsScreens extends SharedSettings {
     }
 
     private LinearLayout navigationRow(String title, Runnable action) {
+        LinearLayout row = navigationItem(title, action);
+        addRow(row);
+        return row;
+    }
+
+    private LinearLayout navigationItem(String title, Runnable action) {
         LinearLayout row = baseRow(true);
         row.addView(title(title), grow());
         row.addView(chevron());
         row.setOnClickListener(view -> action.run());
-        addRow(row);
         return row;
     }
 

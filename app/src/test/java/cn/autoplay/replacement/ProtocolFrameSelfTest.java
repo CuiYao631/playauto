@@ -66,7 +66,6 @@ public final class ProtocolFrameSelfTest {
         testSteeringKeyCodeParsing();
         testFrameRateNormalization();
         testNightModeSelection();
-        testUpdateComparison();
         testDashboardTextFormatting();
         testClusterNaviProtocol();
         testNavCaptureSummary();
@@ -654,100 +653,6 @@ public final class ProtocolFrameSelfTest {
         check(media.lyricLine().isEmpty(), "fresh media has no lyric line");
     }
 
-    private static void testUpdateComparison() {
-        // 版本号格式识别：构建脚本产出的 YYYY.MM.DD.HHMM
-        check(UpdateChecker.isTimestampVersion("2026.11.16.1418"), "timestamp version recognized");
-        check(!UpdateChecker.isTimestampVersion("2026.11.16"), "short version rejected");
-        check(!UpdateChecker.isTimestampVersion("2026-11-16.1418"), "wrong separator rejected");
-        check(!UpdateChecker.isTimestampVersion("2026.11.16.14a8"), "non-digit rejected");
-        check(!UpdateChecker.isTimestampVersion(null), "null version rejected");
-        check(!UpdateChecker.isTimestampVersion(""), "empty version rejected");
-
-        // 回归：本地 2026.11.16 被误判为需要升级到 2026.11.13（远程 versionCode 更大）
-        check(!UpdateChecker.isNewer("2026.11.13.1700", 2, "2026.11.16.1418", 1),
-                "older remote version must not trigger update even with larger versionCode");
-        // 正常升级
-        check(UpdateChecker.isNewer("2026.11.17.0900", 3, "2026.11.16.1418", 1),
-                "newer remote version triggers update");
-        // 完全相同
-        check(!UpdateChecker.isNewer("2026.11.16.1418", 2, "2026.11.16.1418", 2),
-                "identical versions report no update");
-        // 同一天不同分钟
-        check(UpdateChecker.isNewer("2026.11.16.1430", 2, "2026.11.16.1418", 2),
-                "later minute same day triggers update");
-        check(!UpdateChecker.isNewer("2026.11.16.1400", 2, "2026.11.16.1418", 2),
-                "earlier minute same day reports no update");
-        // 跨年
-        check(UpdateChecker.isNewer("2027.01.01.0000", 1, "2026.12.31.2359", 1),
-                "year rollover compares correctly");
-        // 版本号格式异常时退回 versionCode 比较
-        check(UpdateChecker.isNewer("1.2.3", 5, "2026.11.16.1418", 4),
-                "falls back to versionCode when remote format is unknown");
-        check(!UpdateChecker.isNewer("1.2.3", 3, "2026.11.16.1418", 4),
-                "fallback respects lower versionCode");
-        check(!UpdateChecker.isNewer("2026.11.17.0900", 1, "custom-build", 4),
-                "falls back to versionCode when current format is unknown");
-
-        // 更新弹窗正文：使用 update.json 的真实更新说明，并做整理与兜底
-        check(UpdateChecker.formatNotes("- 修复 A\n- 优化 B").equals("- 修复 A\n- 优化 B"),
-                "notes preserved");
-        check(UpdateChecker.formatNotes("- 修复 A\\n- 优化 B").equals("- 修复 A\n- 优化 B"),
-                "escaped newlines restored");
-        check(UpdateChecker.formatNotes("  \n\n - 修复 A \n\n\n- 优化 B \n ").equals("- 修复 A\n- 优化 B"),
-                "blank lines and padding trimmed");
-        check(UpdateChecker.formatNotes("").equals(UpdateChecker.DEFAULT_NOTES),
-                "empty notes fall back to default");
-        check(UpdateChecker.formatNotes("   \n  ").equals(UpdateChecker.DEFAULT_NOTES),
-                "whitespace-only notes fall back to default");
-        check(UpdateChecker.formatNotes(null).equals(UpdateChecker.DEFAULT_NOTES),
-                "null notes fall back to default");
-
-        // Release 描述与提交信息一致，弹窗正文不得改动 Markdown 等原有内容
-        check(UpdateChecker.formatNotes("## 更新内容\n- 修复 A").equals("## 更新内容\n- 修复 A"),
-                "markdown headings preserved");
-        check(UpdateChecker.formatNotes("- 修复 A\n\n---\n\n- 优化 B").equals("- 修复 A\n---\n- 优化 B"),
-                "horizontal rule preserved, blank lines collapsed");
-        check(UpdateChecker.formatNotes("修复：\n\n1. A\n2. B").equals("修复：\n1. A\n2. B"),
-                "multi-line commit body preserved");
-
-        // tag 去前缀
-        check(UpdateChecker.normalizeTag("v2026.11.16.1444").equals("2026.11.16.1444"),
-                "v prefix stripped");
-        check(UpdateChecker.normalizeTag("2026.11.16.1444").equals("2026.11.16.1444"),
-                "plain tag preserved");
-        check(UpdateChecker.normalizeTag(" version ").equals("version"),
-                "non-numeric prefix kept");
-        check(UpdateChecker.normalizeTag(null).isEmpty(), "null tag becomes empty");
-
-        // Release 资产挑选（android.jar 的 org.json 是桩实现，故测试纯函数版本）
-        UpdateChecker.Variant standard = UpdateChecker.Variant.STANDARD;
-        UpdateChecker.Variant s111 = UpdateChecker.Variant.S111;
-        String[] assets = {"AutoPlayReplacement-debug.apk", "AppleCarplay-S111.apk", "AppleCarplay-Release.apk"};
-        String[] links = {"legacy", "s111", "standard"};
-        check(UpdateChecker.pickApkUrl(assets, links, standard).equals("standard"),
-                "standard selects its own new APK over the legacy name");
-        check(UpdateChecker.pickApkUrl(assets, links, s111).equals("s111"),
-                "S111 selects its own APK");
-        check(UpdateChecker.pickApkUrl(
-                new String[]{"notes.txt", "AutoPlayReplacement-debug.apk"},
-                new String[]{"u1", "u2"}, standard).equals("u2"), "standard accepts the old asset name");
-        check(UpdateChecker.pickApkUrl(
-                new String[]{"AutoPlayReplacement-debug.apk", "AppleCarplay-Release.apk"},
-                new String[]{"legacy", "standard"}, s111).isEmpty(),
-                "S111 cannot fall back to a standard APK");
-        check(UpdateChecker.pickApkUrl(
-                new String[]{"AppleCarplay-S111.apk", "other.apk"},
-                new String[]{"s111", "other"}, standard).isEmpty(),
-                "standard cannot fall back to a different APK");
-        check(UpdateChecker.pickApkUrl(new String[]{}, new String[]{}, standard).isEmpty(),
-                "no assets yields empty url");
-        check(UpdateChecker.pickApkUrl(null, null, standard).isEmpty(),
-                "missing assets yields empty url");
-        check(UpdateChecker.pickApkUrl(
-                new String[]{"AppleCarplay-S111.apk"}, new String[]{""}, s111).isEmpty(),
-                "asset without url skipped");
-    }
-
     private static void testFrameRateNormalization() {
         // 设置页只提供 30 / 60，历史九档取值必须收敛，否则选项下标查找会抛异常。
         check(java.util.Arrays.equals(VideoOptions.SELECTABLE_FRAME_RATES, new int[]{60, 30}),
@@ -1098,23 +1003,6 @@ public final class ProtocolFrameSelfTest {
         check(reboot.getInt(8) == 206, "reboot frame command is CMD_BOX_REBOOT");
         check(reboot.getInt(12) == ~206, "reboot frame check is ~cmd");
 
-        // checkBox 表单：version 字典序比较即时间序
-        check(BoxFirmwareChecker.compareVersion("2025.03.20.1130", "2024.07.08.0000") > 0,
-                "newer box version sorts after older");
-        check(BoxFirmwareChecker.compareVersion("2024.07.08.0000", "2024.07.08.0000") == 0,
-                "equal versions compare equal");
-
-        java.util.Map<String, String> form = new java.util.LinkedHashMap<>();
-        form.put("code", "36");
-        form.put("ver", "2024.07.08.0000");
-        form.put("mfd", "manstep");
-        String encoded = BoxFirmwareChecker.buildForm(form);
-        check(encoded.equals("code=36&ver=2024.07.08.0000&mfd=manstep"),
-                "checkBox form encodes in insertion order without escaping dots");
-        form.clear();
-        form.put("model", "A B");
-        check(BoxFirmwareChecker.buildForm(form).equals("model=A+B"),
-                "form encodes spaces as plus");
     }
 
     private enum LightStatus { LIGHT_OPEN, LIGHT_CLOSE, LIGHT_INVALID }

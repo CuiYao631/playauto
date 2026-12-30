@@ -5,7 +5,11 @@ import android.util.Log;
 
 
 
+import java.io.ByteArrayInputStream;
+import java.io.DataInputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.SequenceInputStream;
 import java.net.SocketTimeoutException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -225,13 +229,16 @@ public final class BoxProtocolSession implements AutoCloseable {
         }
 
         /**
-         * 盒子信息上报（CMD_BOX_INFO 25），用于固件检查请求里的 uuid / mfd / model / fwn。
+         * 盒子信息上报（CMD_BOX_INFO 25），用于识别当前盒子。
          *
          * @param firmwareName 盒子建议的固件文件名，已按 productType 推导
          */
         default void onBoxInfo(String uuid, String manufacturer, String productType,
                                String firmwareName) {
         }
+
+        /** 只读的 CMD 25 分包，包括没有盒子身份字段的手机链路报告。 */
+        default void onBoxReport(org.json.JSONObject report) { }
 
         default void onProtocolReady() {
         }
@@ -1298,14 +1305,7 @@ public final class BoxProtocolSession implements AutoCloseable {
     }
 
     private void uploadFile(String boxPath, byte[] data) throws IOException {
-        byte[] path = boxPath.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        byte[] payload = ByteBuffer.allocate(8 + path.length + data.length)
-                .order(ByteOrder.LITTLE_ENDIAN)
-                .putInt(path.length)
-                .put(path)
-                .putInt(data.length)
-                .put(data)
-                .array();
+        byte[] payload = createBoxFilePayload(boxPath, data);
         writeFrame(ProtocolFrame.encode(CMD_UPLOAD_FILE, payload, cryptEnabled, nonce));
     }
 
@@ -1367,6 +1367,7 @@ public final class BoxProtocolSession implements AutoCloseable {
             if (nul >= 0) text = text.substring(0, nul);
             org.json.JSONObject json = new org.json.JSONObject(text);
             Log.i(TAG, "CMD_BOX_INFO：" + text);
+            if (listener != null) listener.onBoxReport(json);
             if (json.has("MDLinkType")) {
                 updatePhoneName(json);
                 // 手机链路报告通常单独发送，不能覆盖此前收到的盒子身份。
@@ -1376,10 +1377,13 @@ public final class BoxProtocolSession implements AutoCloseable {
                 }
             }
 
-            String uuid = json.optString("uuid", "");
-            String manufacturer = json.optString("MFD", "");
-            String productType = json.optString("productType", "");
-            String firmwareName = json.optString("fileName", "");
+            // CMD 25 可能分包上报，缺失的字段沿用本次 USB 会话中同一台盒子的信息。
+            String uuid = boxInfoField(json, "uuid", boxUuid);
+            boolean sameBox = boxUuid.isEmpty() || boxUuid.equals(uuid);
+            String manufacturer = boxInfoField(json, "MFD", sameBox ? boxManufacturer : "");
+            String productType = boxInfoField(json, "productType", sameBox ? boxProductType : "");
+            String firmwareName = boxInfoField(json, "fileName",
+                    sameBox && productType.equals(boxProductType) ? boxFirmwareName : "");
             if (firmwareName.isEmpty()) {
                 if ("Auto_Box".equals(productType)) {
                     firmwareName = "Auto_Box_Update.img";
@@ -1405,6 +1409,11 @@ public final class BoxProtocolSession implements AutoCloseable {
         } catch (org.json.JSONException exception) {
             Log.w("BoxProtocolSession", "CMD_BOX_INFO 解析失败", exception);
         }
+    }
+
+    private static String boxInfoField(org.json.JSONObject report, String name, String previous) {
+        String value = report.isNull(name) ? "" : report.optString(name).trim();
+        return value.isEmpty() ? previous : value;
     }
 
     private void updatePhoneName(org.json.JSONObject report) {
@@ -1455,30 +1464,43 @@ public final class BoxProtocolSession implements AutoCloseable {
         return protocolReady && !closed;
     }
 
+    interface FirmwareProgress {
+        void sent(int percent);
+    }
+
     /**
-     * 把固件镜像写入盒子 {@code /tmp/Auto_Box_Update.img}，随后盒子会自行开始升级，
-     * 并通过 177/187 两条命令回报进度与结果。
-     *
-     * @param image 固件镜像原始字节（{@code Auto_Box_Update.img}）
-     * @return 是否成功下发
+     * 和原厂应用一样，两种盒子均使用固定的 USB 暂存路径。文件名只用于本机筛选。
+     * 一张镜像是一帧 CMD 153，整个负载共用同一加密流和写锁，避免大数组和心跳插帧。
      */
-    public boolean sendFirmwareImage(byte[] image) {
-        if (closed || !protocolReady || image == null || image.length == 0) {
-            publish("固件下发被拒绝：协议未就绪或镜像为空");
-            return false;
+    synchronized void sendFirmwareImage(LocalFirmware image, FirmwareProgress progress) throws IOException {
+        if (!isProtocolReady() || image.target.session != this || image.size <= 0
+                || image.size > MAX_FIRMWARE_SIZE) throw new IOException("设备已变化或固件大小异常");
+        byte[] path = FIRMWARE_BOX_PATH.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        byte[] prefix = ByteBuffer.allocate(8 + path.length).order(ByteOrder.LITTLE_ENDIAN)
+                .putInt(path.length).put(path).putInt(image.size).array();
+        int length = prefix.length + image.size;
+        boolean encrypt = cryptEnabled;
+        byte[] header = ProtocolFrame.streamHeader(CMD_UPLOAD_FILE, length, encrypt);
+        InputStream stream = new SequenceInputStream(new ByteArrayInputStream(prefix), image.input);
+        if (encrypt) {
+            stream = new javax.crypto.CipherInputStream(stream,
+                    ProtocolFrame.payloadCipher(javax.crypto.Cipher.ENCRYPT_MODE, nonce));
         }
-        if (image.length > MAX_FIRMWARE_SIZE) {
-            publish("固件包过大：" + image.length + " 字节（上限 50MB）");
-            return false;
-        }
-        try {
-            uploadFile(FIRMWARE_BOX_PATH, image);
-            publish("固件已下发到盒子，等待盒子回报升级进度");
-            return true;
-        } catch (IOException exception) {
-            publishDiagnostic("固件下发失败：" + exception.getMessage());
-            if (listener != null) listener.onError("固件下发失败", exception);
-            return false;
+        try (DataInputStream input = new DataInputStream(stream)) {
+            byte[] buffer = new byte[USB_WRITE_CHUNK_SIZE];
+            writeSegment(header, 0, header.length);
+            int lastPercent = 0;
+            for (int offset = 0; offset < length;) {
+                if (closed) throw new IOException("传输时盒子已断开");
+                int chunk = Math.min(buffer.length, length - offset);
+                input.readFully(buffer, 0, chunk);
+                writeSegment(buffer, 0, chunk);
+                if (closed) throw new IOException("传输时盒子已断开");
+                offset += chunk;
+                int percent = (int) (100L * offset / length);
+                if (percent > lastPercent && percent < 100) progress.sent(percent);
+                lastPercent = percent;
+            }
         }
     }
 
@@ -2619,8 +2641,6 @@ public final class BoxProtocolSession implements AutoCloseable {
                 return "HiCar";
             case 7:
                 return "Carlink";
-            case 8:
-                return "CarLife+";
             default:
                 return type == -2 ? "手机" : "未知手机类型 " + type;
         }

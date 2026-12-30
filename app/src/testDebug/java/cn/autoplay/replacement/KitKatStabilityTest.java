@@ -99,10 +99,7 @@ public class KitKatStabilityTest {
             }
             activity.finish();
             controller.pause().stop().destroy();
-            ReflectionHelpers.callInstanceMethod(activity, "showUpdateDialog",
-                    from(UpdateChecker.UpdateInfo.class, null));
-            ReflectionHelpers.callInstanceMethod(activity, "showBoxFirmwareDialog",
-                    from(BoxFirmwareChecker.Info.class, null), from(String.class, ""));
+            activity.chooseBoxFirmware();
         } finally {
             service.destroy();
         }

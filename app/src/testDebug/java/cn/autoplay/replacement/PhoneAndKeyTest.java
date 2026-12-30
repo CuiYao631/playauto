@@ -89,7 +89,7 @@ public class PhoneAndKeyTest {
             main.showSettings();
             var info = main.getPackageManager().getApplicationInfo(main.getPackageName(),
                     android.content.pm.PackageManager.GET_META_DATA);
-            assertEquals(BuildConfig.FLAVOR, UpdateChecker.Variant.fromPackage(info).marker);
+            assertEquals(BuildConfig.FLAVOR, info.metaData.getString("cn.autoplay.replacement.update_variant"));
             if (!S111) {
                 assertTrue(find(main, "关于软件").isShown());
                 ((View) find(main, "关于盒子").getParent()).performClick();
@@ -110,11 +110,34 @@ public class PhoneAndKeyTest {
                     "升级成功后重启盒子", View.FIND_VIEWS_WITH_TEXT);
             assertTrue(switches.isEmpty());
             assertTrue(find(main, "立即重启盒子").isShown());
-            software.performClick();
-            assertTrue(find(main, "检查更新").isShown());
         } finally {
             activity.pause().stop().destroy();
         }
+    }
+
+    @Test public void aboutShowsVersionWithoutOnlineUpdate() {
+        var activity = startActivity();
+        try {
+            MainActivity main = activity.get();
+            main.showSettings();
+            View about = find(main, "关于软件");
+            (S111 ? about : (View) about.getParent()).performClick();
+            assertTrue(find(main, "软件版本").isShown());
+            assertTrue(find(main, "赞助一下").isShown());
+            ArrayList<String> labels = new ArrayList<>();
+            collectLabels(main.findViewById(android.R.id.content), labels);
+            assertFalse(labels.contains("检查更新"));
+        } finally {
+            activity.pause().stop().destroy();
+        }
+    }
+
+    @Test public void manifestKeepsLogSharingWithoutApkInstaller() throws Exception {
+        var pm = service.getPackageManager();
+        var info = pm.getPackageInfo(service.getPackageName(), android.content.pm.PackageManager.GET_PERMISSIONS);
+        assertFalse(Arrays.asList(info.requestedPermissions).contains("android.permission.REQUEST_INSTALL_PACKAGES"));
+        assertNull(pm.resolveContentProvider("cn.autoplay.replacement.update", 0));
+        assertNotNull(pm.resolveContentProvider(LogShareProvider.AUTHORITY, 0));
     }
 
     @Test public void nightModeDefaultsByEditionAndKeepsManualChoices() {
@@ -217,6 +240,259 @@ public class PhoneAndKeyTest {
         assertTrue(config.contains("oemIconVisible = 1\n"));
         assertTrue(config.contains("oemIconLabel = " + (S111 ? "长安" : "奥迪") + "\n"));
         assertEquals("CarLogo/Audi.png", prefs.getString("CarPlayOEMIconPath", ""));
+    }
+
+    private void attachFirmwareBox() {
+        setField(service, "session", session);
+        service.boxProductType = "A15W";
+        service.boxUuid = "test-box";
+        service.boxVersion = "2024.09.03.1028OHY";
+    }
+
+    private void drainFirmwareWork() throws Exception {
+        shadowOf(Looper.getMainLooper()).idle();
+        CountDownLatch done = new CountDownLatch(1);
+        AsyncTask.execute(done::countDown);
+        assertTrue(done.await(4, TimeUnit.SECONDS));
+        shadowOf(Looper.getMainLooper()).idle();
+    }
+
+    private static byte[] firmwareBytes() {
+        byte[] bytes = new byte[3 * 16384 + 79];
+        new java.util.Random(21).nextBytes(bytes);
+        return bytes;
+    }
+
+    private android.net.Uri firmwareUri() throws Exception {
+        java.io.File file = new java.io.File(service.getCacheDir(), "A15W_Update_2025.02.25.1521.img");
+        java.nio.file.Files.write(file.toPath(), firmwareBytes());
+        return android.net.Uri.fromFile(file);
+    }
+
+    private AlertDialog selectFirmware(MainActivity main) throws Exception {
+        assertTrue(((View) find(main, "固件更新").getParent()).performClick());
+        var picker = shadowOf(main).getNextStartedActivityForResult();
+        assertEquals(Intent.ACTION_GET_CONTENT, picker.intent.getAction());
+        assertEquals(CarPlayActivity.ROOT_EXPLORER_PACKAGE, picker.intent.getPackage());
+        assertTrue(picker.intent.getBooleanExtra(Intent.EXTRA_LOCAL_ONLY, false));
+        main.onActivityResult(picker.requestCode, android.app.Activity.RESULT_OK, new Intent().setData(firmwareUri()));
+        drainFirmwareWork();
+        AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
+        assertTrue(dialog.isShowing());
+        assertTrue(dialogText(dialog).toString().contains("2025.02.25.1521"));
+        assertTrue(writes.isEmpty());
+        return dialog;
+    }
+
+    @Test public void localFirmwareDocumentPickerIgnoresLateCancellationFromMissingRe() throws Exception {
+        var activity = startActivity();
+        var app = shadowOf(RuntimeEnvironment.getApplication());
+        try {
+            MainActivity main = activity.get();
+            attachFirmwareBox();
+            main.chooseBoxFirmware();
+            int reRequest = shadowOf(main).getNextStartedActivityForResult().requestCode;
+            main.onActivityResult(reRequest, android.app.Activity.RESULT_CANCELED, null);
+
+            Intent open = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                    .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+            var resolver = new android.content.pm.ResolveInfo();
+            resolver.activityInfo = new android.content.pm.ActivityInfo();
+            resolver.activityInfo.packageName = "com.android.documentsui";
+            resolver.activityInfo.name = "DocumentsActivity";
+            shadowOf(main.getPackageManager()).addResolveInfoForIntent(open, resolver);
+            app.checkActivities(true);
+            main.chooseBoxFirmware();
+            var docs = shadowOf(main).getNextStartedActivityForResult();
+            assertEquals(Intent.ACTION_OPEN_DOCUMENT, docs.intent.getAction());
+            assertNotEquals(reRequest, docs.requestCode);
+            main.onActivityResult(reRequest, android.app.Activity.RESULT_CANCELED, null);
+            main.onActivityResult(docs.requestCode, android.app.Activity.RESULT_OK,
+                    new Intent().setData(firmwareUri()));
+            drainFirmwareWork();
+            AlertDialog confirm = ShadowAlertDialog.getLatestAlertDialog();
+            assertTrue(confirm.isShowing());
+            assertTrue(dialogText(confirm).toString().contains("2025.02.25.1521"));
+            confirm.getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
+            drainFirmwareWork();
+            assertNull(getField(main, "selectedFirmware"));
+            assertTrue(writes.isEmpty());
+        } finally {
+            app.checkActivities(false);
+            activity.pause().stop().destroy();
+        }
+    }
+
+    @Test public void localFirmwareCancelAndBoxChangeNeverSendData() throws Exception {
+        var activity = startActivity();
+        try {
+            MainActivity main = activity.get();
+            attachFirmwareBox();
+            main.showSettings();
+            if (S111) find(main, "盒子配置").performClick();
+            else ((View) find(main, "关于盒子").getParent()).performClick();
+            selectFirmware(main).getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
+            drainFirmwareWork();
+            assertNull(getField(main, "selectedFirmware"));
+            AlertDialog confirm = selectFirmware(main);
+            service.boxUuid = "replacement";
+            confirm.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            drainFirmwareWork();
+            assertFalse(service.firmwareBusy());
+            assertTrue(writes.isEmpty());
+        } finally {
+            activity.pause().stop().destroy();
+        }
+    }
+
+    @Test public void localFirmwareConfirmationStartsExactlyOneTransferAndWaitsForBox() throws Exception {
+        var activity = startActivity();
+        try {
+            MainActivity main = activity.get();
+            attachFirmwareBox();
+            main.showSettings();
+            if (S111) find(main, "盒子配置").performClick();
+            else ((View) find(main, "关于盒子").getParent()).performClick();
+            AlertDialog confirm = selectFirmware(main);
+            confirm.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            drainFirmwareWork();
+            assertTrue(service.firmwareBusy());
+            assertFalse(service.rebootBox());
+            assertEquals(100, service.firmwareTransfer);
+            assertEquals(-1, service.firmwareProgress);
+            assertTrue(find(main, "固件已发送，等待盒子确认").isShown());
+            assertWrite(153, BoxProtocolSession.createBoxFilePayload(
+                    BoxProtocolSession.FIRMWARE_BOX_PATH, firmwareBytes()));
+            BoxProtocolSession.Listener listener = getField(session, "listener");
+            listener.onFirmwareStatus(1);
+            listener.onFirmwareProgress(37);
+            shadowOf(Looper.getMainLooper()).idle();
+            assertEquals(-1, service.firmwareTransfer);
+            assertTrue(find(main, "37%").isShown());
+            listener.onFirmwareStatus(2);
+            shadowOf(Looper.getMainLooper()).idle();
+            assertTrue(find(main, "升级成功，正在重启盒子…").isShown());
+        } finally {
+            activity.pause().stop().destroy();
+        }
+    }
+
+    @Test public void localFirmwareStreamsEncryptedFrameWithoutReopeningSource() throws Exception {
+        attachFirmwareBox();
+        var uri = firmwareUri();
+        try (var image = LocalFirmware.open(service, uri, new LocalFirmware.Target(service))) {
+            java.nio.file.Files.write(new java.io.File(uri.getPath()).toPath(), new byte[]{0});
+            setField(session, "cryptEnabled", true);
+            setField(session, "nonce", 173);
+            session.sendFirmwareImage(image, percent -> {});
+        }
+        byte[] expected = ProtocolFrame.encode(153, BoxProtocolSession.createBoxFilePayload(
+                BoxProtocolSession.FIRMWARE_BOX_PATH, firmwareBytes()), true, 173);
+        assertArrayEquals(Arrays.copyOf(expected, 16), writes.remove());
+        for (int i = 16; i < expected.length; i += 16384) {
+            assertArrayEquals(Arrays.copyOfRange(expected, i, Math.min(i + 16384, expected.length)), writes.remove());
+        }
+        assertTrue(writes.isEmpty());
+    }
+
+    @Test public void localFirmwareContentUriUsesReportedNameAndUnknownLength() throws Exception {
+        attachFirmwareBox();
+        service.boxProductType = "Auto_Box";
+        var uri = android.net.Uri.parse("content://local.firmware/123");
+        var provider = new android.content.ContentProvider() {
+            public boolean onCreate() { return true; }
+            public String getType(android.net.Uri u) { return "application/octet-stream"; }
+            public android.net.Uri insert(android.net.Uri u, android.content.ContentValues values) { return null; }
+            public int update(android.net.Uri u, android.content.ContentValues values, String s, String[] args) { return 0; }
+            public int delete(android.net.Uri u, String s, String[] args) { return 0; }
+            public android.database.Cursor query(android.net.Uri u, String[] projection, String s,
+                    String[] args, String order) {
+                var cursor = new android.database.MatrixCursor(projection);
+                cursor.addRow(new Object[]{"Auto_Box_Update.img", null});
+                return cursor;
+            }
+        };
+        org.robolectric.shadows.ShadowContentResolver.registerProviderInternal("local.firmware", provider);
+        shadowOf(service.getContentResolver()).registerInputStream(uri, new java.io.ByteArrayInputStream(firmwareBytes()));
+        try (LocalFirmware image = LocalFirmware.open(service, uri, new LocalFirmware.Target(service))) {
+            assertEquals("Auto_Box_Update.img", image.name);
+            assertEquals(firmwareBytes().length, image.size);
+            assertEquals(BoxModel.CCPW, image.target.model);
+        }
+        assertTrue(writes.isEmpty());
+    }
+
+    @Test public void localFirmwareMissingAckNeverClaimsSuccessOrResends() throws Exception {
+        attachFirmwareBox();
+        LocalFirmware image = LocalFirmware.open(service, firmwareUri(), new LocalFirmware.Target(service));
+        assertTrue(service.startFirmwareUpdate(image));
+        assertFalse(service.startFirmwareUpdate(image));
+        drainFirmwareWork();
+        assertWrite(153, BoxProtocolSession.createBoxFilePayload(
+                BoxProtocolSession.FIRMWARE_BOX_PATH, firmwareBytes()));
+        shadowOf(Looper.getMainLooper()).idleFor(61, TimeUnit.SECONDS);
+        assertNotNull(service.firmwareError);
+        assertEquals(-1, service.firmwareTransfer);
+        assertEquals(0, service.firmwareStatus);
+        assertFalse(service.rebootBox());
+        assertTrue(writes.isEmpty());
+        BoxProtocolSession.Listener listener = getField(session, "listener");
+        listener.onFirmwareStatus(5);
+        shadowOf(Looper.getMainLooper()).idle();
+        assertNull(service.firmwareError);
+        assertTrue(service.firmwareBusy());
+    }
+
+    @Test public void localFirmwareBrokenUsbClosesIncompleteFrameWithoutRetrying() throws Exception {
+        UsbTransport failing = new UsbTransport() {
+            public String name() { return "fault"; }
+            public int bulkRead(byte[] b, int off, int n, int timeout) { return -1; }
+            public int bulkWrite(byte[] b, int off, int n, int timeout) throws IOException {
+                if (n != ProtocolFrame.HEADER_SIZE) throw new IOException("unplugged");
+                writes.add(Arrays.copyOfRange(b, off, off + n));
+                return n;
+            }
+            public void close() {}
+        };
+        session.close();
+        session = new BoxProtocolSession(failing, 1920, 720, 30, callInstanceMethod(service, "createProtocolListener"));
+        setField(session, "protocolReady", true);
+        attachFirmwareBox();
+        assertTrue(service.startFirmwareUpdate(LocalFirmware.open(service, firmwareUri(), new LocalFirmware.Target(service))));
+        drainFirmwareWork();
+        assertNull(service.getSession());
+        assertFalse(service.firmwareBusy());
+        assertEquals(1, writes.size());
+        assertEquals(153, ProtocolFrame.decodeHeader(writes.remove(), 0, 1024 * 1024).getCommand());
+    }
+
+    @Test public void localFirmwareValidationRejectsWrongModelAndBadData() throws Exception {
+        assertNull(LocalFirmware.checkName("Auto_Box_Update.img", BoxModel.CCPW));
+        assertEquals("2025.04.17.1054", LocalFirmware.checkName("Auto_Box_Update_2025.04.17.1054.img", BoxModel.CCPW));
+        for (String name : new String[]{"A15W_Update.img", "Auto_Box_Update_2025.02.25.1521.img",
+                "other.img", "Auto_Box_Update.img.zip", "../Auto_Box_Update.img"}) {
+            assertThrows(IOException.class, () -> LocalFirmware.checkName(name, BoxModel.CCPW));
+        }
+        java.io.OutputStream sink = new java.io.ByteArrayOutputStream();
+        for (byte[] bytes : new byte[][]{new byte[0], new byte[2], new byte[4096],
+                new byte[]{0x50, 0x4b, 3, 4}}) {
+            assertThrows(IOException.class, () -> LocalFirmware.copy(new java.io.ByteArrayInputStream(bytes), sink, -1));
+        }
+        assertThrows(IOException.class, () -> LocalFirmware.copy(
+                new java.io.ByteArrayInputStream(firmwareBytes()), sink, firmwareBytes().length + 1));
+        java.io.InputStream oversized = new java.io.InputStream() {
+            int left = BoxProtocolSession.MAX_FIRMWARE_SIZE + 1;
+            public int read() { throw new AssertionError("expected block read"); }
+            public int read(byte[] b, int offset, int length) {
+                if (left == 0) return -1;
+                int n = Math.min(length, left);
+                b[offset] = (byte) 0xa1;
+                left -= n;
+                return n;
+            }
+        };
+        assertThrows(IOException.class, () -> LocalFirmware.copy(oversized, java.io.OutputStream.nullOutputStream(), -1));
+        assertTrue(writes.isEmpty());
     }
 
     @Test public void firmwareProgressBlocksExitAndWaitsForRebootOnBothEditions() {
@@ -1452,6 +1728,108 @@ public class PhoneAndKeyTest {
         } else if (view instanceof ViewGroup) {
             ViewGroup group = (ViewGroup) view;
             for (int i = 0; i < group.getChildCount(); ++i) collectLabels(group.getChildAt(i), labels);
+        }
+    }
+
+    @Test public void productTypeTakesPriorityOverFirmwareVersion() {
+        assertEquals(BoxModel.CCPA, BoxModel.resolve(" A15W ", "2025.04.17.1054CAY"));
+        assertEquals(BoxModel.CCPW, BoxModel.resolve("Auto_Box", "2026.07.31.1733OAY"));
+        assertEquals(BoxModel.CCPW, BoxModel.resolve("auto_box", "2099.01.01.0000"));
+        assertEquals(BoxModel.UNKNOWN, BoxModel.resolve("Other", "2026.07.31.1733OAY"));
+        assertEquals(BoxModel.CCPA, BoxModel.resolve(null, "2026.07.31.1733OAY"));
+        assertEquals(BoxModel.CCPW, BoxModel.resolve(" ", "2025.04.17.1054CAY"));
+        assertEquals(BoxModel.UNKNOWN, BoxModel.resolve(null, null));
+    }
+
+    private void boxInfo(String json) {
+        callInstanceMethod(session, "handleBoxInfo",
+                ClassParameter.from(byte[].class, json.getBytes(StandardCharsets.UTF_8)));
+        shadowOf(Looper.getMainLooper()).idle();
+    }
+
+    @Test public void boxDetailsRefreshInSettingsAndDiagnosticExportWithoutUsbWrites() {
+        var activity = startActivity();
+        try {
+            MainActivity main = activity.get();
+            setField(service, "session", session);
+            service.boxVersion = "2026.07.31.1733OAY";
+            boxInfo("{\"uuid\":\"first\",\"productType\":\"A15W\","
+                    + "\"hwVersion\":\"YMA0-WN16-0003\",\"WiFiChannel\":36}");
+            main.showSettings();
+            if (S111) find(main, "盒子配置").performClick();
+            else ((View) find(main, "关于盒子").getParent()).performClick();
+            boxInfo("{\"MDLinkType\":\"CarPlay\",\"cpuTemp\":64,\"MDModel\":\"\"}");
+            assertTrue(find(main, "64 °C").isShown());
+            boxInfo("{\"MDLinkType\":\"CarPlay\",\"MDModel\":\"iPhone18,3\","
+                    + "\"MDOSVersion\":\"24D5036h\",\"MDLinkVersion\":\"1025.2.1\",\"cpuTemp\":63}");
+            boxInfo("{\"MDLinkType\":\"CarPlay\",\"MDOSVersion\":null,\"MDModel\":\" \",\"cpuTemp\":\"\"}");
+            String report = callInstanceMethod(main, "diagnosticReport");
+            for (String line : new String[]{"硬件版本：YMA0-WN16-0003", "CPU 温度：63 °C",
+                    "Wi-Fi 信道：36", "手机型号：iPhone18,3", "手机系统版本：24D5036h",
+                    "CarPlay 协议版本：1025.2.1"}) {
+                assertTrue(line, report.contains(line));
+                for (String part : line.split("：")) assertTrue(find(main, part).isShown());
+            }
+            shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS);
+            for (String label : new String[]{service.boxVersion, "YMA0-WN16-0003", "CarPlay 协议版本",
+                    "1025.2.1", "固件更新", "删除已配对手机", "立即重启盒子"}) {
+                View value = find(main, label);
+                android.graphics.Rect visible = new android.graphics.Rect();
+                assertTrue(label, value.getGlobalVisibleRect(visible));
+                assertEquals(label, value.getHeight(), visible.height());
+                assertEquals(label, value.getWidth(), visible.width());
+            }
+            assertTrue(writes.isEmpty());
+
+            BoxProtocolSession.Listener listener = getField(session, "listener");
+            listener.onPhoneDisconnected();
+            shadowOf(Looper.getMainLooper()).idle();
+            var labels = new ArrayList<String>();
+            collectLabels(main.findViewById(android.R.id.content), labels);
+            assertFalse(labels.contains("iPhone18,3"));
+            assertFalse(labels.contains("24D5036h"));
+            assertFalse(labels.contains("1025.2.1"));
+            assertTrue(labels.contains("63 °C"));
+            assertTrue(service.usbDiagnostics().contains("手机系统版本：未上报"));
+            boxInfo("{\"uuid\":\"second\",\"productType\":\"Auto_Box\",\"hwVersion\":\"YMA0-WR2C-0001\"}");
+            assertTrue(find(main, "YMA0-WR2C-0001").isShown());
+            assertTrue(service.usbDiagnostics().contains("Wi-Fi 信道：未上报"));
+            assertTrue(service.usbDiagnostics().contains("CPU 温度：未上报"));
+            callInstanceMethod(service, "closeConnection");
+            assertTrue(service.usbDiagnostics().contains("硬件版本：未上报"));
+        } finally {
+            activity.pause().stop().destroy();
+        }
+    }
+
+    @Test public void productTypeSurvivesPartialReportsAndClearsOnDisconnect() {
+        var activity = startActivity();
+        try {
+            MainActivity main = activity.get();
+            setField(service, "session", session);
+            boxInfo("{\"uuid\":\"first\",\"productType\":\"Auto_Box\"}");
+            assertEquals(BoxModel.CCPW, service.boxModel());
+            assertNull(service.boxVersion);
+            main.showSettings();
+            if (S111) find(main, "盒子配置").performClick();
+            else ((View) find(main, "关于盒子").getParent()).performClick();
+            assertTrue(find(main, "CPC200-CCPW").isShown());
+            main.showConnectionDetails();
+            var dialog = ShadowDialog.getLatestDialog();
+            assertTrue(dialogText(dialog).contains("CPC200-CCPW"));
+
+            service.boxVersion = "2026.07.31.1733OAY";
+            boxInfo("{\"MFD\":\"20231011\"}");
+            boxInfo("{\"productType\":null}");
+            assertEquals(BoxModel.CCPW, main.boxModel());
+            assertEquals("first", service.boxUuid);
+            assertEquals("Auto_Box_Update.img", service.boxFirmwareName);
+            assertTrue(dialogText(dialog).contains("CPC200-CCPW"));
+            callInstanceMethod(service, "closeConnection");
+            assertEquals(BoxModel.UNKNOWN, main.boxModel());
+            assertFalse(dialogText(dialog).contains("CPC200-CCPW"));
+        } finally {
+            activity.pause().stop().destroy();
         }
     }
 

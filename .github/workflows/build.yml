@@ -91,7 +91,7 @@ jobs:
           set -eu
           NOTES="$RUNNER_TEMP/notes.txt"
 
-          # Release 描述与应用内更新弹窗都以本次提交信息为准
+          # Release 描述取自本次提交信息
           if [ -n "${COMMIT_MESSAGE:-}" ]; then
               printf '%s\n' "$COMMIT_MESSAGE" > "$NOTES.raw"
           else
@@ -129,14 +129,14 @@ jobs:
           git tag -a "$TAG" -m "PlayAuto $VERSION"
           git push origin "$TAG"
 
-          # 描述内容就是提交信息本身，应用内更新弹窗会原样展示
           gh release create "$TAG" \
               "build/manual/AppleCarplay-Release.apk" \
               "build/s111/AppleCarplay-S111.apk" \
               --title "PlayAuto $VERSION" \
               --notes-file "$RUNNER_TEMP/notes.txt"
 
-      - name: Sync update.json
+      # 仅供仍带有更新功能的旧版客户端使用。
+      - name: Sync legacy update.json
         if: github.ref == 'refs/heads/main'
         env:
           VERSION: ${{ steps.version.outputs.version }}

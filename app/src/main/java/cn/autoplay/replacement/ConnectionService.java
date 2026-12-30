@@ -64,6 +64,8 @@ public final class ConnectionService extends Service {
         default void onVideoFocusChanged(boolean requested) { }
         default void onHeadlightStatusChanged() { }
         default void onGpsStatusChanged() { }
+        default void onBoxDetailsChanged() { }
+        default void onFirmwareTransferProgress() { }
         default void onCarPlayActivityChanged() { }
         void onConnectionState();
         void onVideoFrame(VideoFrame frame);
@@ -110,7 +112,8 @@ public final class ConnectionService extends Service {
     String boxStatus = "盒子：未连接";
     String phoneStatus = "手机：未连接";
     String boxVersion;
-    /** 盒子固件检查所需的身份信息，来自 CMD_BOX_INFO(25)。 */
+    final BoxDetails boxDetails = new BoxDetails();
+    /** 当前 USB 会话的盒子身份信息，来自 CMD_BOX_INFO(25)。 */
     String boxUuid;
     String boxManufacturer;
     String boxProductType;
@@ -119,6 +122,16 @@ public final class ConnectionService extends Service {
     volatile int firmwareProgress = -1;
     /** 盒子固件升级状态，0 表示空闲；1 开始、2 成功、3 失败、5/6/7 OTA。 */
     volatile int firmwareStatus = 0;
+    // 本地文件的 USB 传输进度与盒子实际写入进度分开。100 仅代表主机发送完成。
+    int firmwareTransfer = -1;
+    String firmwareError;
+    private final Runnable firmwareAckTimeout = () -> {
+        if (firmwareTransfer != 100) return;
+        firmwareTransfer = -1;
+        firmwareError = "未收到盒子升级确认。请保持供电，待盒子稳定后核对版本，勿重复刷写。";
+        recordDiagnostic(firmwareError);
+        notifyClient();
+    };
     String boxBluetoothName;
     String boxWifiName;
     boolean phonePlugged;
@@ -698,6 +711,10 @@ public final class ConnectionService extends Service {
             text.append("\n大灯联动：").append(mcuReadingValid()
                     ? "MCU " + mcuRawStatus() : "MCU 暂不可用，" + mcuError());
         }
+        text.append("\n\n盒子信息")
+                .append("\n盒子型号：").append(boxModel().label)
+                .append("\n盒子版本：").append(boxVersion == null || boxVersion.isEmpty() ? "未上报" : boxVersion);
+        boxDetails.appendDiagnostics(text);
         if (!diagnosticLog.isEmpty()) {
             text.append("\n\n最近诊断记录：");
             for (String line : diagnosticLog) text.append("\n  ").append(line);
@@ -883,7 +900,11 @@ public final class ConnectionService extends Service {
             }
             @Override public void onPhoneDisconnected() {
                 if (generation == epoch) sessionPlayback.stopAll();
-                dispatch(epoch, () -> stopNavCapture("手机已断开"));
+                dispatch(epoch, () -> {
+                    boxDetails.clearPhone();
+                    stopNavCapture("手机已断开");
+                    if (client != null) client.onBoxDetailsChanged();
+                });
             }
             @Override public void onFirstCarPlayFrame() {
                 dispatch(epoch, ConnectionService.this::syncBoxVolumes);
@@ -968,12 +989,17 @@ public final class ConnectionService extends Service {
             }
             @Override public void onFirmwareProgress(int percent) {
                 dispatch(epoch, () -> {
+                    if (firmwareStatus == 2 || firmwareStatus == 6
+                            || firmwareStatus == 3 || firmwareStatus == 7) return;
+                    clearFirmwareTransfer();
                     firmwareProgress = percent;
                     setBoxStatus("盒子：固件升级中 " + percent + "%");
                 });
             }
             @Override public void onFirmwareStatus(int status) {
                 dispatch(epoch, () -> {
+                    if (status < 1 || status > 7 || status == 4) return;
+                    clearFirmwareTransfer();
                     firmwareStatus = status;
                     if (status == 1 || status == 5) {
                         firmwareProgress = 0;
@@ -983,6 +1009,13 @@ public final class ConnectionService extends Service {
                         firmwareProgress = -1;
                     }
                     setBoxStatus("盒子：固件" + BoxProtocolSession.describeFirmwareStatus(status));
+                });
+            }
+            @Override public void onBoxReport(org.json.JSONObject report) {
+                dispatch(epoch, () -> {
+                    if (boxDetails.update(report, boxUuid, boxProductType) && client != null) {
+                        client.onBoxDetailsChanged();
+                    }
                 });
             }
             @Override public void onBoxInfo(String uuid, String manufacturer, String productType,
@@ -1099,20 +1132,54 @@ public final class ConnectionService extends Service {
         };
     }
 
-    /**
-     * 把固件镜像下发给盒子。盒子随后通过 177/187 回报进度与结果，
-     * 进度会经 {@link #firmwareProgress} / {@link #firmwareStatus} 暴露给界面。
-     */
-    boolean sendFirmwareImage(byte[] image) {
+    private void clearFirmwareTransfer() {
+        handler.removeCallbacks(firmwareAckTimeout);
+        firmwareTransfer = -1;
+        firmwareError = null;
+    }
+
+    boolean firmwareBusy() {
+        return firmwareTransfer >= 0 || (firmwareProgress >= 0 && firmwareStatus == 0)
+                || firmwareStatus == 1 || firmwareStatus == 5;
+    }
+
+    /** 仅在用户确认后由主线程调用。任务由服务持有，页面重建不影响写入。 */
+    boolean startFirmwareUpdate(LocalFirmware image) {
+        if (destroyed || !image.target.matches(this) || firmwareBusy()
+                || firmwareStatus == 2 || firmwareStatus == 6 || firmwareError != null) return false;
+        int epoch = generation;
         BoxProtocolSession current = session;
-        if (current == null) {
-            setBoxStatus("盒子：未连接，无法下发固件");
-            return false;
-        }
-        firmwareProgress = 0;
         firmwareStatus = 0;
+        firmwareProgress = -1;
+        firmwareTransfer = 0;
+        recordDiagnostic("本地固件更新 " + image.name + "，大小 " + image.size + " 字节");
         notifyClient();
-        return current.sendFirmwareImage(image);
+        android.os.AsyncTask.execute(() -> {
+            try (LocalFirmware file = image) {
+                current.sendFirmwareImage(file, percent -> dispatch(epoch, () -> {
+                    if (firmwareTransfer < 0) return;
+                    firmwareTransfer = percent;
+                    if (client != null) client.onFirmwareTransferProgress();
+                }));
+                dispatch(epoch, () -> {
+                    // CMD 177/187 可能早于最后一段 USB 写入的回调。
+                    if (firmwareTransfer < 0) return;
+                    firmwareTransfer = 100;
+                    handler.postDelayed(firmwareAckTimeout, 60_000L);
+                    setBoxStatus("盒子：固件已发送，等待盒子确认");
+                });
+            } catch (IOException | RuntimeException failure) {
+                dispatch(epoch, () -> {
+                    if (firmwareTransfer < 0) return;
+                    recordDiagnostic("固件传输中断：" + failure.getMessage());
+                    // 不在可能只收到半帧的 USB 通道上继续发送指令。
+                    closeConnection();
+                    setBoxStatus("盒子：固件传输中断，请保持供电并核对版本");
+                    scheduleUsbCheck();
+                });
+            }
+        });
+        return true;
     }
 
     /**
@@ -1128,7 +1195,7 @@ public final class ConnectionService extends Service {
             return false;
         }
         // 升级过程中（187=1/5）重启盒子会损坏固件，必须拦住。
-        if (firmwareStatus == 1 || firmwareStatus == 5) {
+        if (firmwareBusy() || firmwareError != null) {
             setBoxStatus("盒子：固件升级中，不能重启");
             return false;
         }
@@ -1607,8 +1674,8 @@ public final class ConnectionService extends Service {
         return navigationText.debugLine();
     }
 
-    private BoxModel boxModel() {
-        return BoxModel.fromFirmwareVersion(boxVersion);
+    BoxModel boxModel() {
+        return BoxModel.resolve(boxProductType, boxVersion);
     }
 
     /** 导航对照日志文本（最新在前）；开始导航后才有内容。 */
@@ -1888,10 +1955,12 @@ public final class ConnectionService extends Service {
         phonePlugged = bluetoothLinked = wifiLinked = false;
         if (wasPlugged) publishS111Music();
         boxVersion = null;
+        boxDetails.clear();
         boxUuid = null;
         boxManufacturer = null;
         boxProductType = null;
         boxFirmwareName = null;
+        clearFirmwareTransfer();
         firmwareProgress = -1;
         firmwareStatus = 0;
         boxBluetoothName = boxWifiName = null;

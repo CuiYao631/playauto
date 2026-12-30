@@ -36,6 +36,14 @@ public final class ProtocolFrame {
     }
 
     private static byte[] transform(int mode, byte[] payload, int nonce) throws IOException {
+        try {
+            return payloadCipher(mode, nonce).doFinal(payload);
+        } catch (GeneralSecurityException exception) {
+            throw new IOException("USB 协议加解密失败", exception);
+        }
+    }
+
+    static Cipher payloadCipher(int mode, int nonce) throws IOException {
         byte[] key = new byte[16];
         for (int i = 0; i < key.length; i++) {
             key[i] = (byte) "SkBRDy3gmrw1ieH0".charAt((nonce + i) & 15);
@@ -48,7 +56,7 @@ public final class ProtocolFrame {
         try {
             Cipher cipher = Cipher.getInstance("AES/CFB/NoPadding");
             cipher.init(mode, new SecretKeySpec(key, "AES"), new IvParameterSpec(iv));
-            return cipher.doFinal(payload);
+            return cipher;
         } catch (GeneralSecurityException exception) {
             throw new IOException("USB 协议加解密失败", exception);
         }
@@ -59,12 +67,19 @@ public final class ProtocolFrame {
             throw new IllegalArgumentException("payload must not be null");
         }
         ByteBuffer frame = ByteBuffer.allocate(HEADER_SIZE + payload.length).order(ByteOrder.LITTLE_ENDIAN);
-        frame.putInt(magic);
-        frame.putInt(payload.length);
-        frame.putInt(command);
-        frame.putInt(~command);
+        putHeader(frame, magic, payload.length, command);
         frame.put(payload);
         return frame.array();
+    }
+
+    static byte[] streamHeader(int command, int length, boolean encrypted) {
+        ByteBuffer header = ByteBuffer.allocate(HEADER_SIZE).order(ByteOrder.LITTLE_ENDIAN);
+        putHeader(header, encrypted ? CRYPT_MAGIC : LEGACY_MAGIC, length, command);
+        return header.array();
+    }
+
+    private static void putHeader(ByteBuffer frame, int magic, int length, int command) {
+        frame.putInt(magic).putInt(length).putInt(command).putInt(~command);
     }
 
     public static Header decodeHeader(byte[] bytes, int offset, int maximumPayloadLength) throws IOException {

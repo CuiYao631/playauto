@@ -26,7 +26,7 @@
 | [设置预览](docs/screenshots/settings.png) · [方控学习](docs/screenshots/steering.png) | [设置预览](docs/screenshots/s111-settings.png) · [方控学习](docs/screenshots/s111-steering.png) |
 | **[下载标准版 APK](https://github.com/CuiYao631/playauto/releases/latest/download/AppleCarplay-Release.apk)** | **[下载 S111 版 APK](https://github.com/CuiYao631/playauto/releases/latest/download/AppleCarplay-S111.apk)** |
 
-两版可互相覆盖安装，同一台车机只能保留一个版本。进入「设置 → 关于软件 → 检查更新」，即可获取对应版本的更新。
+升级或切换版本时，从上表下载对应的 APK，在车机上直接覆盖安装即可。同一台车机只能保留一个版本。
 
 ## 首次连接
 
@@ -51,6 +51,7 @@
 | 独立音量 | 更多设置 → 音频 → 独立音量。两版识别到 S111 原车系统后，媒体、导航、Siri 和通话分别跟随原车多媒体、导航、语音提示和电话音量，铃声可单独设置。其他系统仍可手动调整五路。同步效果取决于盒子固件 |
 | 定位 | 导航设置 → 车机 GPS 定位共享 |
 | 封面 | 导航设置 → 歌曲封面显示，配合 S111 科技桌面使用 |
+| 盒子固件 | 标准版进入「关于盒子 → 固件更新」，S111 版进入「盒子配置 → 固件更新」。选择与盒子型号匹配的本地 `.img` 文件，确认后开始更新 |
 
 两版默认向兼容的仪表发送转向、剩余距离和时间。导航数据悬浮窗可单独开关。若手机已开始导航但仪表没有提示，可从导航日志查看盒子是否上报了路线数据。
 

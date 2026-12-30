@@ -292,6 +292,28 @@ public class BoxDiagnosticsTest {
         assertEquals(0, sent.size());
     }
 
+    @Test public void passiveBoxReportsMergeWithoutRequestingConnectionOrWritingUsb() throws Exception {
+        ByteArrayOutputStream stream = new ByteArrayOutputStream();
+        for (String json : new String[]{
+                "{\"productType\":\"Auto_Box\",\"hwVersion\":\"YMA0-WR2C-0001\",\"WiFiChannel\":\"36\"}",
+                "{\"MDLinkType\":\"CarPlay\",\"MDModel\":\"iPhone18,3\",\"MDOSVersion\":\"24C65\"}",
+                "{\"MDLinkVersion\":\"1015.8.1\",\"cpuTemp\":\"55\"}\0",
+                "{\"MDLinkType\":\"CarPlay\",\"cpuTemp\":false,\"WiFiChannel\":0}"}) {
+            stream.write(ProtocolFrame.encodeLegacy(25, json.getBytes(StandardCharsets.UTF_8)));
+        }
+        input = new ByteArrayInputStream(stream.toByteArray());
+        callInstanceMethod(session, "runSession");
+        shadowOf(Looper.getMainLooper()).idle();
+        String report = service.usbDiagnostics();
+        for (String value : new String[]{"硬件版本：YMA0-WR2C-0001", "CPU 温度：55 °C",
+                "Wi-Fi 信道：36", "手机型号：iPhone18,3", "手机系统版本：24C65",
+                "CarPlay 协议版本：1015.8.1"}) {
+            assertTrue(value, report.contains(value));
+        }
+        assertEquals(0, sent.size());
+        assertFalse((boolean) getField(session, "autoConnectRequested"));
+    }
+
     @Test public void receiveLoopReportsStateWithoutSendingCommands() throws Exception {
         ByteArrayOutputStream stream = new ByteArrayOutputStream();
         for (int phase : new int[]{10, 1003, 1004}) stream.write(ProtocolFrame.encodeLegacy(3, ints(phase)));

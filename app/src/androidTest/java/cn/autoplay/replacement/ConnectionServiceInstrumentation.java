@@ -362,7 +362,7 @@ public final class ConnectionServiceInstrumentation extends Instrumentation {
             Context context = getTargetContext();
             android.content.pm.ApplicationInfo app = context.getPackageManager().getApplicationInfo(
                     context.getPackageName(), android.content.pm.PackageManager.GET_META_DATA);
-            boolean s111 = UpdateChecker.Variant.fromPackage(app) == UpdateChecker.Variant.S111;
+            boolean s111 = "s111".equals(app.metaData.getString("cn.autoplay.replacement.update_variant"));
             require(HeadlightNightMode.isEnabled(prefs) == s111,
                     "Only S111 should follow headlights by default");
             require((Integer) setting.invoke(observed) == -1,

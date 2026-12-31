@@ -251,13 +251,6 @@ public abstract class CarPlayActivity extends Activity {
                 }
             }
         }
-        @Override public void onHeadlightStatusChanged() {
-            if (settingsVisible && screens != null) screens.refreshMcuCheck();
-        }
-
-        @Override public void onGpsStatusChanged() {
-            if (settingsVisible && screens != null) screens.refreshGpsCheck();
-        }
 
         @Override public void onBoxDetailsChanged() {
             if (settingsVisible && screens != null) screens.updateBoxFirmwareInfo();
@@ -273,10 +266,7 @@ public abstract class CarPlayActivity extends Activity {
         }
 
         @Override public void onConnectionState() {
-            if (settingsVisible && screens != null) {
-                screens.syncNavigationOverlayToggle();
-                screens.refreshMicrophoneChecks();
-            }
+            if (settingsVisible && screens != null) screens.syncNavigationOverlayToggle();
             screens.updateBoxNames();
             screens.updateAdvancedUsb();
             ConnectionService service = connectionService;
@@ -334,23 +324,16 @@ public abstract class CarPlayActivity extends Activity {
             connectionService = ((ConnectionService.LocalBinder) binder).getService();
             int[] size = getRequestedVideoSize();
             connectionService.attach(connectionClient, size[0], size[1]);
-            if (settingsVisible) screens.refreshMcuCheck();
             connectionService.setClientVisible(activityVisible);
             restoreVisibleProjection();
-            if (settingsVisible) screens.refreshGpsCheck();
             videoDisplayUpdate.schedule();
         }
 
         @Override public void onServiceDisconnected(ComponentName name) {
             connectionService = null;
             clearProjectionPreview();
-            if (settingsVisible) {
-                screens.updateAdvancedUsb();
-                screens.refreshGpsCheck();
-                screens.refreshMicrophoneChecks();
-            }
+            if (settingsVisible) screens.updateAdvancedUsb();
             protocolSession = null;
-            if (settingsVisible) screens.refreshMcuCheck();
             screens.updateBoxFirmwareInfo();
             screens.updateBoxNames();
             phonePlugged = bluetoothLinked = wifiLinked = false;
@@ -419,13 +402,8 @@ public abstract class CarPlayActivity extends Activity {
             if (screens != null) screens.syncNavigationOverlayToggle();
         }
         if (screens != null) screens.updateAdvancedStatus();
-        if (settingsVisible && screens != null) screens.refreshMcuCheck();
         if (connectionService != null) connectionService.setClientVisible(true);
         restoreVisibleProjection();
-        if (settingsVisible && screens != null) {
-            screens.refreshGpsCheck();
-            screens.refreshMicrophoneChecks();
-        }
         videoDisplayUpdate.schedule();
     }
 
@@ -1143,16 +1121,9 @@ public abstract class CarPlayActivity extends Activity {
                 .setTitle("车机 GPS 定位共享")
                 .setMessage("连接 CarPlay 后，应用会通过 USB 设备向 iPhone 提供车机的定位、速度和行驶方向。"
                         + "切到后台也会继续共享，关闭开关、定位失效或断开连接后停止。"
-                        + "\n\n请开启车机 GPS 并授予精确定位权限。可在「环境检测」查看定位状态和卫星数。"
+                        + "\n\n请开启车机 GPS 并授予精确定位权限。"
                         + "部分设备需要重新连接 CarPlay 才能使用，是否采用车机定位由 iPhone 决定。")
                 .setPositiveButton("知道了", null).show();
-    }
-
-    SettingsScreens.CheckResult checkGps() {
-        if (connectionService != null) return connectionService.gpsStatus();
-        return new SettingsScreens.CheckResult(false,
-                getPreferences(MODE_PRIVATE).getBoolean(CarGps.PREF_ENABLED, false)
-                        ? "等待连接服务" : "未开启共享");
     }
 
     void showNavigationOverlayHelp() {
@@ -2256,41 +2227,6 @@ public abstract class CarPlayActivity extends Activity {
             }
         }
         return new SettingsScreens.CheckResult(false, "未连接", "请连接 USB 设备");
-    }
-
-    /**
-     * 环境检测：原车仪表投射组件（只判安装/启用，不代表服务在运行）。
-     *
-     * <p>只查 {@code tsetservices}：实测没有 {@code com.chinatsp.dual.service}
-     * 也能操控仪表导航，检测它只会误报不可用。
-     */
-    SettingsScreens.CheckResult checkClusterComponents() {
-        String[] packages = VehicleComponents.CLUSTER_PACKAGES;
-        VehicleComponents.Presence[] states = new VehicleComponents.Presence[packages.length];
-        for (int index = 0; index < packages.length; index++) {
-            states[index] = VehicleComponents.presence(this, packages[index]);
-            android.util.Log.i("AutoPlayClusterNavi",
-                    packages[index] + " → " + VehicleComponents.describe(states[index]));
-        }
-        return VehicleComponents.cluster(packages, states);
-    }
-
-    /** 环境检测取最新的 MCU 采集状态。 */
-    SettingsScreens.CheckResult checkMcu() {
-        boolean classPresent = HeadlightNightMode.managerClassPresent();
-        VehicleComponents.Presence servicePackage =
-                VehicleComponents.presence(this, VehicleComponents.MCU_SERVICE_PACKAGE);
-        ConnectionService service = connectionService;
-        if (classPresent && !HeadlightNightMode.isEnabled(getPreferences(MODE_PRIVATE))) {
-            return new SettingsScreens.CheckResult(false, "未开启", "夜间模式当前跟随手机");
-        }
-        SettingsScreens.CheckResult result = VehicleComponents.mcu(classPresent,
-                servicePackage, service != null && service.mcuReadingValid(),
-                service == null ? "连接服务尚未就绪" : service.mcuError(),
-                service == null ? "未读取" : service.mcuRawStatus());
-        android.util.Log.i("AutoPlayHeadlights", "环境检测 MCU：" + result.text);
-        return classPresent ? result
-                : new SettingsScreens.CheckResult(false, "不支持", "未检测到原车灯光接口");
     }
 
     private int[] getRequestedVideoSize() {

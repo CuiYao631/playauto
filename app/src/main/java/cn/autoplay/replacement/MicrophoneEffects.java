@@ -32,7 +32,11 @@ final class MicrophoneEffects {
             return mode == ON || mode == OFF ? mode : SYSTEM;
         }
 
-        Status idleStatus() {
+        boolean isSupported() {
+            return idleStatus() == Status.IDLE;
+        }
+
+        private Status idleStatus() {
             try {
                 boolean supported;
                 switch (this) {
@@ -58,13 +62,7 @@ final class MicrophoneEffects {
         }
     }
 
-    enum Status {
-        IDLE("支持 · 等待录音"), ENABLED("支持 · 已启用"), DISABLED("支持 · 未启用"),
-        UNAVAILABLE("支持 · 状态未知"), UNSUPPORTED("系统不支持"), UNKNOWN("支持情况未知");
-
-        final String text;
-        Status(String text) { this.text = text; }
-    }
+    enum Status { IDLE, ENABLED, DISABLED, UNAVAILABLE, UNSUPPORTED, UNKNOWN }
 
     private static final class Slot {
         final Feature feature;

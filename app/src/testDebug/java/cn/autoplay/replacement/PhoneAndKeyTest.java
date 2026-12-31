@@ -152,13 +152,13 @@ public class PhoneAndKeyTest {
 
             find(main, "跟随手机").performClick();
             assertEquals(2, prefs.getInt("night_mode", -1));
-            assertTrue(main.checkMcu().text.contains("当前跟随手机"));
+            assertFalse(HeadlightNightMode.isEnabled(prefs));
             main.showSettings();
             assertTrue(find(main, "跟随手机").isSelected());
 
             find(main, "大灯联动").performClick();
             assertEquals(3, prefs.getInt("night_mode", -1));
-            assertFalse(main.checkMcu().text.contains("当前跟随手机"));
+            assertTrue(HeadlightNightMode.isEnabled(prefs));
             main.showSettings();
             assertTrue(find(main, "大灯联动").isSelected());
         } finally {
@@ -1140,7 +1140,7 @@ public class PhoneAndKeyTest {
         assertConnectedBanner(second);
     }
 
-    private static View environmentLabel(MainActivity main, String label) {
+    private static View visibleEnvironmentLabel(MainActivity main, String label) {
         ArrayList<View> matches = new ArrayList<>();
         main.findViewById(android.R.id.content).findViewsWithText(matches, label, View.FIND_VIEWS_WITH_TEXT);
         View match = null;
@@ -1151,8 +1151,19 @@ public class PhoneAndKeyTest {
                 match = view;
             }
         }
+        return match;
+    }
+
+    private static View environmentLabel(MainActivity main, String label) {
+        View match = visibleEnvironmentLabel(main, label);
         assertNotNull(label, match);
         return match;
+    }
+
+    private static void assertNoVehicleChecks(MainActivity main) {
+        for (String label : new String[]{"原车组件", "仪表导航", "大灯联动", "车机 GPS", "可选功能", "麦克风处理"}) {
+            assertNull(label, visibleEnvironmentLabel(main, label));
+        }
     }
 
     @Test public void environmentGroupsFitWideScreenAndRetryDoesNotDuplicateRows() {
@@ -1167,18 +1178,28 @@ public class PhoneAndKeyTest {
             environmentLabel(main, "麦克风").getLocationInWindow(mic);
             environmentLabel(main, "USB 连接").getLocationInWindow(usb);
             environmentLabel(main, "视频解码").getLocationInWindow(video);
-            assertTrue(mic[0] < usb[0] && usb[0] < video[0]);
+            assertTrue(mic[0] < usb[0]);
+            assertEquals(usb[0], video[0]);
             assertEquals(mic[1], usb[1]);
-            assertEquals(mic[1], video[1]);
+            assertTrue(usb[1] < video[1]);
 
-            int[] optional = new int[2], car = new int[2], audio = new int[2];
-            environmentLabel(main, "可选功能").getLocationInWindow(optional);
-            environmentLabel(main, "原车组件").getLocationInWindow(car);
-            environmentLabel(main, "麦克风处理").getLocationInWindow(audio);
-            assertTrue(video[1] < optional[1] && optional[1] < car[1]);
-            assertTrue(car[0] < audio[0]);
-            assertEquals(car[1], audio[1]);
-            for (String label : new String[]{"视频解码", "车机 GPS", "自动增益"}) {
+            int previous = -1;
+            for (MicrophoneEffects.Feature feature : MicrophoneEffects.Feature.values()) {
+                View name = environmentLabel(main, feature.title);
+                int[] position = new int[2];
+                name.getLocationInWindow(position);
+                assertTrue(feature.title, position[1] > mic[1]);
+                assertTrue(feature.title, Math.abs(position[1] - video[1]) < 30);
+                assertTrue(feature.title, position[0] + name.getWidth() / 2 > mic[0] && position[0] > previous);
+                ViewGroup cell = (ViewGroup) name.getParent();
+                View state = cell.getChildAt(1);
+                assertEquals(feature.title, cell.getWidth() / 2, name.getLeft() + name.getWidth() / 2, 1);
+                assertEquals(feature.title, cell.getWidth() / 2, state.getLeft() + state.getWidth() / 2, 1);
+                assertTrue(feature.title, position[0] + name.getWidth() < usb[0]);
+                previous = position[0];
+            }
+            assertNoVehicleChecks(main);
+            for (String label : new String[]{"视频解码", "麦克风降噪", "回声消除", "自动增益"}) {
                 View last = environmentLabel(main, label);
                 android.graphics.Rect visible = new android.graphics.Rect();
                 assertTrue(label, last.getGlobalVisibleRect(visible));
@@ -1190,6 +1211,7 @@ public class PhoneAndKeyTest {
             shadowOf(Looper.getMainLooper()).idleFor(1, TimeUnit.SECONDS);
             assertTrue(retry.isEnabled());
             assertSame(basic, environmentLabel(main, "基础功能"));
+            assertNoVehicleChecks(main);
             assertTrue(retry.performClick());
             main.showMain();
             shadowOf(Looper.getMainLooper()).idleFor(1, TimeUnit.SECONDS);
@@ -1210,14 +1232,15 @@ public class PhoneAndKeyTest {
             EnvironmentPanel panel = getField(main.screens, "environment");
             var ok = new SharedSettings.CheckResult(true, "检测通过");
             panel.showBasicResults(ok, ok, ok);
-            main.screens.refreshMcuCheck();
-            main.screens.refreshGpsCheck();
-            main.screens.refreshMicrophoneChecks();
+            assertNoVehicleChecks(main);
+            for (MicrophoneEffects.Feature feature : MicrophoneEffects.Feature.values()) {
+                panel.showMicrophoneSupport(feature, false);
+            }
             shadowOf(Looper.getMainLooper()).idle();
             assertTrue(environmentLabel(main, "全部通过").isShown());
             assertTrue(environmentLabel(main, "3/3").isShown());
             int previous = -1;
-            for (String label : new String[]{"麦克风", "USB 连接", "视频解码", "可选功能"}) {
+            for (String label : new String[]{"麦克风", "麦克风降噪", "USB 连接", "视频解码"}) {
                 View item = environmentLabel(main, label);
                 int[] location = new int[2];
                 item.getLocationInWindow(location);

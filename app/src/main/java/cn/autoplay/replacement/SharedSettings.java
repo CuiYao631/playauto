@@ -153,10 +153,6 @@ abstract class SharedSettings {
     }
 
     private final Handler checkHandler = new Handler(Looper.getMainLooper());
-    private final EnvironmentPanel.Row[] microphoneChecks =
-            new EnvironmentPanel.Row[MicrophoneEffects.Feature.values().length];
-    private EnvironmentPanel.Row mcuRow;
-    private EnvironmentPanel.Row gpsRow;
     private Runnable refreshChecks;
     private EnvironmentPanel environment;
 
@@ -165,26 +161,12 @@ abstract class SharedSettings {
             host.requestEnvironmentMicrophone();
             refreshEnvironmentCheck();
         });
-        LinearLayout vehicle = environment.optionalGroup(EnvironmentPanel.Icon.CAR, "原车组件");
-        EnvironmentPanel.Row cluster = environment.optionalRow(vehicle, "仪表导航");
-        mcuRow = environment.optionalRow(vehicle, "大灯联动");
-        gpsRow = environment.optionalRow(vehicle, "车机 GPS");
-
-        LinearLayout audio = environment.optionalGroup(EnvironmentPanel.Icon.AUDIO, "麦克风处理");
-        for (MicrophoneEffects.Feature feature : MicrophoneEffects.Feature.values()) {
-            microphoneChecks[feature.ordinal()] = environment.optionalRow(audio, feature.title);
-        }
-
         refreshChecks = () -> {
             if (!environment.isShown() || host.isFinishing() || host.isDestroyed()) return;
             environment.showBasicResults(host.checkMicrophone(), host.checkUsb(), checkDecoder());
-
-            CheckResult component = host.checkClusterComponents();
-            cluster.show(component.ok ? "已启用" : "不可用", component.ok ? Ui.SUCCESS : Ui.TEXT_SECONDARY,
-                    component.ok ? "仪表服务组件已安装并启用" : "仪表服务未安装或已停用");
-            refreshMcuCheck();
-            refreshGpsCheck();
-            refreshMicrophoneChecks();
+            for (MicrophoneEffects.Feature feature : MicrophoneEffects.Feature.values()) {
+                environment.showMicrophoneSupport(feature, feature.isSupported());
+            }
         };
     }
 
@@ -195,43 +177,10 @@ abstract class SharedSettings {
         checkHandler.postDelayed(refreshChecks, 200);
     }
 
-    final void refreshGpsCheck() {
-        if (gpsRow == null || !gpsRow.badge.isShown()) return;
-        if (!prefs().getBoolean(CarGps.PREF_ENABLED, false)) {
-            gpsRow.show("未开启", Ui.TEXT_SECONDARY, "可在导航设置中开启定位共享");
-            return;
-        }
-        CheckResult result = host.checkGps();
-        gpsRow.show(result.ok ? "已定位" : "未定位", result.ok ? Ui.SUCCESS : Ui.TEXT_SECONDARY,
-                result.text.replace("已定位 · ", ""));
-    }
-
-    final void refreshMcuCheck() {
-        if (mcuRow == null || !mcuRow.badge.isShown()) return;
-        CheckResult result = host.checkMcu();
-        mcuRow.show(result.label, result.ok ? Ui.SUCCESS : Ui.TEXT_SECONDARY,
-                result.text.replace("不可用：", ""));
-    }
-
-    final void refreshMicrophoneChecks() {
-        if (microphoneChecks[0] == null || !microphoneChecks[0].badge.isShown()) return;
-        for (MicrophoneEffects.Feature feature : MicrophoneEffects.Feature.values()) {
-            MicrophoneEffects.Status status = host.connectionService == null
-                    ? feature.idleStatus() : host.connectionService.microphoneEffectStatus(feature);
-            int mode = feature.configuredMode(prefs());
-            String setting = "应用设置 · " + (mode == MicrophoneEffects.SYSTEM ? "跟随系统"
-                    : mode == MicrophoneEffects.ON ? "开启" : "关闭");
-            microphoneChecks[feature.ordinal()].show(status.text,
-                    status == MicrophoneEffects.Status.ENABLED ? Ui.SUCCESS : Ui.TEXT_SECONDARY, setting);
-        }
-    }
-
     final void releaseEnvironmentCheck() {
         if (refreshChecks != null) checkHandler.removeCallbacks(refreshChecks);
         refreshChecks = null;
         environment = null;
-        mcuRow = gpsRow = null;
-        java.util.Arrays.fill(microphoneChecks, null);
     }
 
     static final class CheckResult {

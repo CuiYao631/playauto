@@ -125,7 +125,7 @@ public final class AudioCapture implements AutoCloseable {
                 release(active);
             }
         }
-        // 环境检测在错误回调后刷新，此时必须已经释放本次录音的音效。
+        // 错误回调前先释放本次录音的音效。
         if (error != null && listener != null) listener.onCaptureError(error);
     }
 

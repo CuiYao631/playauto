@@ -62,8 +62,6 @@ public final class ConnectionService extends Service {
         default void onHostUiRequested() { }
         default boolean acceptsVideoFocus() { return false; }
         default void onVideoFocusChanged(boolean requested) { }
-        default void onHeadlightStatusChanged() { }
-        default void onGpsStatusChanged() { }
         default void onBoxDetailsChanged() { }
         default void onFirmwareTransferProgress() { }
         default void onCarPlayActivityChanged() { }
@@ -78,7 +76,7 @@ public final class ConnectionService extends Service {
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final HeadlightNightMode headlightNightMode =
-            new HeadlightNightMode(this, handler, this::onHeadlightChanged, this::onHeadlightEvent);
+            new HeadlightNightMode(this, handler, this::onHeadlightChanged, this::recordDiagnostic);
     private final LocalBinder binder = new LocalBinder();
     private UsbManager usbManager;
     private UsbTransport connection;
@@ -1335,16 +1333,12 @@ public final class ConnectionService extends Service {
         current.setBoxSettings(settings);
     }
 
-    private final CarGps carGps = new CarGps(this, handler, this::onGpsStatusChanged);
+    private final CarGps carGps = new CarGps(this, handler);
     private final BroadcastReceiver gpsProviderReceiver = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
             if (prefs().getBoolean(CarGps.PREF_ENABLED, false)) refreshGpsSharing();
         }
     };
-
-    private void onGpsStatusChanged() {
-        if (client != null && clientVisible) client.onGpsStatusChanged();
-    }
 
     SettingsScreens.CheckResult gpsStatus() {
         return new SettingsScreens.CheckResult(carGps.fixed(), carGps.status());
@@ -1377,11 +1371,6 @@ public final class ConnectionService extends Service {
 
     private int currentNightSetting() {
         return HeadlightNightMode.isEnabled(prefs()) ? headlightNightMode.currentSetting() : -1;
-    }
-
-    private void onHeadlightEvent(String message) {
-        recordDiagnostic(message);
-        if (client != null && clientVisible) client.onHeadlightStatusChanged();
     }
 
     private void onHeadlightChanged() {
@@ -1512,7 +1501,7 @@ public final class ConnectionService extends Service {
         return headlightNightMode.bindError();
     }
 
-    /** 最近一次读到的灯光原始值，供环境检测显示。 */
+    /** 最近一次读到的灯光原始值，供诊断日志使用。 */
     String mcuRawStatus() {
         return headlightNightMode.lastRawStatus();
     }

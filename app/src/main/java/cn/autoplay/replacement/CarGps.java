@@ -19,15 +19,13 @@ final class CarGps {
     static final String PREF_ENABLED = "car_gps_sharing";
     private final Context context;
     private final Handler handler;
-    private final Runnable changed;
     private Receiver receiver;
     private boolean fixed;
     private String status = "未开启共享";
 
-    CarGps(Context context, Handler handler, Runnable changed) {
+    CarGps(Context context, Handler handler) {
         this.context = context;
         this.handler = handler;
-        this.changed = changed;
     }
 
     static boolean permitted(Context context) {
@@ -48,10 +46,8 @@ final class CarGps {
     String status() { return status; }
 
     private void report(boolean valid, String message) {
-        if (fixed == valid && message.equals(status)) return;
         fixed = valid;
         status = message;
-        changed.run();
     }
 
     void stop(String reason) {

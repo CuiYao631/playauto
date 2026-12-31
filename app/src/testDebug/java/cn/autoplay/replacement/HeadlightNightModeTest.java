@@ -1,13 +1,9 @@
 package cn.autoplay.replacement;
 
 import android.app.Application;
-import android.content.ComponentName;
-import android.content.Intent;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
-import android.view.View;
-import android.widget.TextView;
 
 import com.chinatsp.mcumanager.McuDataChangedListener;
 import com.chinatsp.mcumanager.McuManager;
@@ -143,47 +139,37 @@ public class HeadlightNightModeTest {
         assertEquals(0, lights.currentSetting());
     }
 
-    @Test public void environmentRowUpdatesWithoutReopeningSettings() {
-        Application app = RuntimeEnvironment.getApplication();
-        var prefs = app.getSharedPreferences("MainActivity", 0);
+    @Test public void serviceKeepsLastModeAcrossEmptyPollsAndAcceptsLightChanges() {
+        var prefs = RuntimeEnvironment.getApplication().getSharedPreferences("MainActivity", 0);
         boolean s111 = "s111".equals(BuildConfig.FLAVOR);
         prefs.edit().remove("night_mode").commit();
         mcu.reading = LIGHT_CLOSE;
-        var service = Robolectric.buildService(ConnectionService.class).create();
-        Shadows.shadowOf(app).setComponentNameAndServiceForBindService(
-                new ComponentName(app, ConnectionService.class), service.get().onBind(new Intent()));
-        var controller = Robolectric.buildActivity(MainActivity.class).setup();
+        var controller = Robolectric.buildService(ConnectionService.class).create();
+        ConnectionService service = controller.get();
         try {
-            MainActivity activity = controller.get();
             advance(1);
-            assertEquals(s111, service.get().mcuReadingValid());
+            assertEquals(s111, service.mcuReadingValid());
             assertEquals(s111 ? 0 : -1, (int) ReflectionHelpers.callInstanceMethod(
-                    service.get(), "currentNightSetting"));
-            assertEquals(s111, activity.checkMcu().ok);
-            assertEquals(s111, service.get().usbDiagnostics().contains("大灯联动：MCU LIGHT_CLOSE"));
-            if (s111) {
-                activity.showSettings();
-                View tab = ReflectionHelpers.getField(activity.screens, "environmentTab");
-                tab.performClick();
-            } else {
+                    service, "currentNightSetting"));
+            assertEquals(s111, service.usbDiagnostics().contains("大灯联动：MCU LIGHT_CLOSE"));
+            if (!s111) {
                 prefs.edit().putInt("night_mode", 3).commit();
-                service.get().refreshSettings();
-                ReflectionHelpers.callInstanceMethod(activity, "showEnvironmentCheck");
+                service.refreshSettings();
             }
-            advance(1);
-            Object row = ReflectionHelpers.getField(activity.screens, "mcuRow");
-            TextView detail = ReflectionHelpers.getField(row, "detail");
-            assertTrue(detail.getText().toString(), detail.getText().toString().contains("LIGHT_CLOSE"));
+            assertTrue(service.mcuReadingValid());
             mcu.reading = null;
             advance(2);
-            assertFalse(detail.getText().toString().contains("LIGHT_CLOSE"));
-            mcu.reading = LIGHT_OPEN;
+            assertFalse(service.mcuReadingValid());
+            assertEquals(0, (int) ReflectionHelpers.callInstanceMethod(service, "currentNightSetting"));
+            mcu.listener.onWidthLightStatusChanged(LIGHT_OPEN);
+            advance(0);
+            assertTrue(service.mcuReadingValid());
+            assertEquals(1, (int) ReflectionHelpers.callInstanceMethod(service, "currentNightSetting"));
             advance(2);
-            assertTrue(detail.getText().toString(), detail.getText().toString().contains("LIGHT_OPEN"));
-            assertEquals(1, (int) ReflectionHelpers.callInstanceMethod(service.get(), "currentNightSetting"));
+            assertFalse(service.mcuReadingValid());
+            assertEquals(1, (int) ReflectionHelpers.callInstanceMethod(service, "currentNightSetting"));
         } finally {
-            controller.pause().stop().destroy();
-            service.destroy();
+            controller.destroy();
             prefs.edit().remove("night_mode").commit();
         }
     }

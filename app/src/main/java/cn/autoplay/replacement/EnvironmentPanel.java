@@ -2,9 +2,12 @@ package cn.autoplay.replacement;
 
 import android.content.Context;
 import android.graphics.Canvas;
+import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
+import android.graphics.drawable.ShapeDrawable;
+import android.graphics.drawable.shapes.PathShape;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
@@ -13,12 +16,13 @@ import android.widget.TextView;
 
 /** 环境检测的概览和结果分组。原车版保留透明面板，标准版跟随主题。 */
 final class EnvironmentPanel {
-    enum Icon { MIC, USB, VIDEO, CAR, AUDIO }
+    private enum Icon { MIC, USB, VIDEO }
 
     private final MainActivity host;
     private final boolean vehicle = Ui.USE_WALLPAPER;
     private final boolean wide;
-    private final LinearLayout extras;
+    private final int rowHeight;
+    private final TextView[] microphoneChecks = new TextView[MicrophoneEffects.Feature.values().length];
     private final TextView hint;
     private final Score score;
     private final Button retry;
@@ -26,56 +30,87 @@ final class EnvironmentPanel {
 
     EnvironmentPanel(MainActivity host, LinearLayout parent, Runnable onRetry) {
         this.host = host;
-        wide = host.getResources().getConfiguration().screenWidthDp >= (vehicle ? 1360 : 1120);
-        int margin = dp(vehicle ? 12 : 24);
+        android.content.res.Configuration screen = host.getResources().getConfiguration();
+        wide = screen.screenWidthDp >= (vehicle ? 1360 : 1120);
+        boolean spacious = wide && screen.screenHeightDp >= 600;
+        rowHeight = dp(spacious ? 144 : wide ? 106 : 80);
+        int margin = dp(wide ? (vehicle ? 20 : 32) : 16);
         LinearLayout basic = Ui.card(host);
-        basic.setPadding(margin, 0, margin, 0);
+        basic.setPadding(margin, 0, margin, dp(wide ? 12 : 6));
         parent.addView(basic, -1, -2);
 
         LinearLayout summary = new LinearLayout(host);
         summary.setGravity(Gravity.CENTER_VERTICAL);
-        summary.setMinimumHeight(dp(wide ? (vehicle ? 94 : 112) : 82));
-        int size = dp(wide ? 70 : 56);
+        summary.setMinimumHeight(dp(spacious ? 126 : wide ? 96 : 82));
+        int size = dp(wide ? 80 : 56);
         score = new Score(host);
+        score.setTextSize(wide ? 23 : 17);
         summary.addView(score, size, size);
         LinearLayout labels = new LinearLayout(host);
         labels.setOrientation(LinearLayout.VERTICAL);
         labels.setPadding(dp(wide ? 20 : 12), 0, dp(12), 0);
-        TextView title = Ui.text(host, "基础功能", wide ? (vehicle ? 30 : 26) : 21, Ui.TEXT, true);
-        labels.addView(title);
-        hint = Ui.text(host, "", wide ? (vehicle ? 19 : 17) : 15, Ui.TEXT_SECONDARY, false);
+        labels.addView(Ui.text(host, "基础功能", wide ? (vehicle ? 30 : 26) : 21, Ui.TEXT, true));
+        hint = Ui.text(host, "", wide ? (vehicle ? 20 : 17) : 15, Ui.TEXT_SECONDARY, false);
         hint.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        hint.setPadding(0, dp(3), 0, 0);
+        hint.setPadding(0, dp(4), 0, 0);
         labels.addView(hint);
         summary.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
         retry = Ui.button(host, "重新检测", false);
-        retry.setMinWidth(dp(wide ? 144 : 96));
-        retry.setMinHeight(dp(vehicle && wide ? 58 : 48));
+        retry.setTextSize(wide ? (vehicle ? 20 : 17) : 15);
+        retry.setMinHeight(dp(wide ? 60 : 48));
+        int buttonInset = dp(wide ? 30 : 14);
+        retry.setPadding(buttonInset, dp(8), buttonInset, dp(8));
+        retry.setCompoundDrawables(refreshIcon(), null, null, null);
+        retry.setCompoundDrawablePadding(dp(wide ? 10 : 6));
         retry.setOnClickListener(view -> onRetry.run());
         summary.addView(retry);
         basic.addView(summary, -1, -2);
         divider(basic);
 
-        LinearLayout essentials = new LinearLayout(host);
-        essentials.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
-        essentials.setGravity(Gravity.CENTER_VERTICAL);
-        basic.addView(essentials, -1, -2);
-        microphone = primary(essentials, "麦克风", Icon.MIC);
-        usb = primary(essentials, "USB 连接", Icon.USB);
-        video = primary(essentials, "视频解码", Icon.VIDEO);
+        // 麦克风和三项音效共用左栏。窄屏按阅读顺序排成一列。
+        LinearLayout left = basic;
+        LinearLayout right = basic;
+        if (wide) {
+            LinearLayout columns = new LinearLayout(host);
+            basic.addView(columns, -1, -2);
+            left = column(columns);
+            verticalRule(columns, dp(26));
+            right = column(columns);
+        }
+        microphone = primary(left, "麦克风", Icon.MIC);
+        left.addView(microphoneSupport(), -1, -2);
+        if (!wide) divider(basic);
+        usb = primary(right, "USB 连接", Icon.USB);
+        divider(right);
+        video = primary(right, "视频解码", Icon.VIDEO);
+    }
 
-        LinearLayout caption = new LinearLayout(host);
-        caption.setGravity(Gravity.CENTER_VERTICAL);
-        caption.setMinimumHeight(dp(wide && !vehicle ? 66 : 48));
-        caption.setPadding(dp(vehicle ? 12 : 4), 0, 0, 0);
-        TextView optional = Ui.text(host, "可选功能", vehicle && wide ? 19 : 16, Ui.TEXT_SECONDARY, true);
-        optional.setPadding(0, 0, dp(16), 0);
-        caption.addView(optional, -2, -2);
-        divider(caption);
-        parent.addView(caption, -1, -2);
-        extras = new LinearLayout(host);
-        extras.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
-        parent.addView(extras, -1, -2);
+    private LinearLayout column(LinearLayout parent) {
+        LinearLayout column = new LinearLayout(host);
+        column.setOrientation(LinearLayout.VERTICAL);
+        int gap = dp(vehicle ? 42 : 32);
+        boolean first = parent.getChildCount() == 0;
+        column.setPadding(first ? 0 : gap, 0, first ? gap : 0, 0);
+        parent.addView(column, new LinearLayout.LayoutParams(0, -2, 1));
+        return column;
+    }
+
+    private ShapeDrawable refreshIcon() {
+        Path arrow = new Path();
+        arrow.addArc(new RectF(3, 3, 21, 21), 10, 312);
+        arrow.moveTo(19.5f, 1.75f);
+        arrow.lineTo(19.5f, 7);
+        arrow.lineTo(14, 7);
+        ShapeDrawable icon = new ShapeDrawable(new PathShape(arrow, 24, 24));
+        Paint paint = icon.getPaint();
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(2);
+        paint.setStrokeJoin(Paint.Join.ROUND);
+        paint.setStrokeCap(Paint.Cap.ROUND);
+        paint.setColor(Ui.ACCENT);
+        int size = dp(wide ? 24 : 18);
+        icon.setBounds(0, 0, size, size);
+        return icon;
     }
 
     boolean isShown() { return score.isShown(); }
@@ -100,89 +135,51 @@ final class EnvironmentPanel {
     }
 
     private Row primary(LinearLayout parent, String label, Icon icon) {
-        boolean first = parent.getChildCount() == 0;
-        if (!first) {
-            if (wide) {
-                View rule = new View(host);
-                rule.setBackgroundColor(Ui.DIVIDER);
-                parent.addView(rule, dp(1), dp(62));
-            } else {
-                divider(parent);
-            }
-        }
         LinearLayout item = new LinearLayout(host);
         item.setGravity(Gravity.CENTER_VERTICAL);
-        item.setMinimumHeight(dp(wide ? (vehicle ? 116 : 134) : 78));
-        item.setPadding(!first && wide ? dp(24) : 0, dp(8), wide ? dp(12) : 0, dp(8));
-        int size = dp(wide ? 56 : 44);
-        CheckIcon glyph = new CheckIcon(host, icon);
-        glyph.setStatus(Ui.TEXT_SECONDARY);
+        item.setMinimumHeight(rowHeight);
+        item.setPadding(0, dp(10), 0, dp(10));
+        int size = dp(wide ? 68 : 46);
+        CheckIcon glyph = new CheckIcon(host, icon, size);
         item.addView(glyph, size, size);
         LinearLayout labels = new LinearLayout(host);
         labels.setOrientation(LinearLayout.VERTICAL);
-        labels.setPadding(dp(wide ? 16 : 12), 0, 0, 0);
+        labels.setPadding(dp(wide ? 20 : 12), 0, dp(8), 0);
         item.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
-        LinearLayout line = new LinearLayout(host);
-        line.setGravity(Gravity.CENTER_VERTICAL);
-        TextView name = Ui.text(host, label, wide ? (vehicle ? 24 : 21) : 18, Ui.TEXT, true);
-        name.setPadding(0, 0, dp(14), 0);
-        line.addView(name, -2, -2);
+        labels.addView(Ui.text(host, label, wide ? (vehicle ? 26 : 22) : 18, Ui.TEXT, true));
         Row row = new Row(glyph);
-        line.addView(row.badge, -2, -2);
-        labels.addView(line, -1, -2);
-        row.detail.setPadding(0, dp(6), 0, 0);
+        row.detail.setPadding(0, dp(wide ? 8 : 4), 0, 0);
         labels.addView(row.detail, -1, -2);
-        parent.addView(item, wide ? new LinearLayout.LayoutParams(0, -2, 1)
-                : new LinearLayout.LayoutParams(-1, -2));
+        item.addView(row.badge, -2, -2);
+        parent.addView(item, -1, -2);
         return row;
     }
 
-    LinearLayout optionalGroup(Icon icon, String name) {
-        LinearLayout group = Ui.card(host);
-        int margin = dp(vehicle ? 12 : 22);
-        group.setPadding(margin, 0, margin, 0);
-        LinearLayout.LayoutParams params = wide
-                ? new LinearLayout.LayoutParams(0, -2, 1)
-                : new LinearLayout.LayoutParams(-1, -2);
-        if (extras.getChildCount() > 0) {
-            if (wide) params.leftMargin = dp(24);
-            else params.topMargin = dp(12);
+    private LinearLayout microphoneSupport() {
+        LinearLayout strip = new LinearLayout(host);
+        strip.setGravity(Gravity.CENTER_VERTICAL);
+        strip.setMinimumHeight(wide ? rowHeight : dp(72));
+        strip.setPadding(0, 0, 0, wide ? 0 : dp(10));
+        int size = wide ? (vehicle ? 19 : 17) : 14;
+        for (MicrophoneEffects.Feature feature : MicrophoneEffects.Feature.values()) {
+            if (strip.getChildCount() > 0) verticalRule(strip, wide ? rowHeight / 4 : dp(10));
+            LinearLayout cell = new LinearLayout(host);
+            cell.setOrientation(LinearLayout.VERTICAL);
+            cell.setGravity(Gravity.CENTER_HORIZONTAL);
+            cell.addView(Ui.text(host, feature.title, size, Ui.TEXT, false), -2, -2);
+            TextView state = Ui.text(host, "", size, Ui.TEXT_SECONDARY, false);
+            state.setPadding(0, dp(wide ? 8 : 3), 0, 0);
+            cell.addView(state, -2, -2);
+            strip.addView(cell, new LinearLayout.LayoutParams(0, -2, 1));
+            microphoneChecks[feature.ordinal()] = state;
         }
-        extras.addView(group, params);
-        LinearLayout header = new LinearLayout(host);
-        header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setMinimumHeight(dp(vehicle ? 48 : 58));
-        int size = dp(vehicle && wide ? 23 : 21);
-        header.addView(new CheckIcon(host, icon), size, size);
-        TextView heading = Ui.text(host, name, vehicle && wide ? 20 : 17, Ui.TEXT, true);
-        heading.setPadding(dp(10), 0, 0, 0);
-        header.addView(heading);
-        group.addView(header, -1, -2);
-        return group;
+        return strip;
     }
 
-    Row optionalRow(LinearLayout group, String label) {
-        divider(group);
-        LinearLayout line = new LinearLayout(host);
-        line.setGravity(Gravity.CENTER_VERTICAL);
-        line.setMinimumHeight(dp(vehicle ? 54 : 62));
-        line.setPadding(0, dp(7), 0, dp(7));
-        TextView name = Ui.text(host, label, vehicle && wide ? 18 : 16, Ui.TEXT, false);
-        Row row = new Row(null);
-        if (wide) {
-            line.addView(name, dp(vehicle ? 142 : 126), -2);
-            row.detail.setPadding(0, 0, dp(10), 0);
-            line.addView(row.detail, new LinearLayout.LayoutParams(0, -2, 1));
-        } else {
-            LinearLayout labels = new LinearLayout(host);
-            labels.setOrientation(LinearLayout.VERTICAL);
-            labels.addView(name);
-            labels.addView(row.detail);
-            line.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
-        }
-        line.addView(row.badge, -2, -2);
-        group.addView(line, -1, -2);
-        return row;
+    void showMicrophoneSupport(MicrophoneEffects.Feature feature, boolean supported) {
+        TextView state = microphoneChecks[feature.ordinal()];
+        state.setText(supported ? "支持" : "不支持");
+        state.setTextColor(supported ? Ui.SUCCESS : Ui.TEXT_SECONDARY);
     }
 
     private int dp(int value) { return Ui.dp(host, value); }
@@ -193,30 +190,38 @@ final class EnvironmentPanel {
         parent.addView(rule, -1, Math.max(1, dp(1)));
     }
 
-    final class Row {
+    private void verticalRule(LinearLayout parent, int inset) {
+        View rule = new View(host);
+        rule.setBackgroundColor(Ui.DIVIDER);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(1), -1);
+        params.topMargin = params.bottomMargin = inset;
+        parent.addView(rule, params);
+    }
+
+    private final class Row {
         final TextView badge;
         final TextView detail;
         private final CheckIcon glyph;
 
         private Row(CheckIcon glyph) {
             this.glyph = glyph;
-            boolean primary = glyph != null;
-            int size = vehicle && wide ? 17 : 15;
-            badge = Ui.text(host, "检测中", primary ? size + 2 : size, Ui.TEXT_SECONDARY, primary);
-            detail = Ui.text(host, "", primary ? size + 1 : size, Ui.TEXT_SECONDARY, false);
+            int size = wide ? (vehicle ? 20 : 17) : 15;
+            badge = Ui.text(host, "", size + 1, Ui.TEXT_SECONDARY, true);
+            badge.setCompoundDrawablePadding(dp(9));
+            detail = Ui.text(host, "", size, Ui.TEXT_SECONDARY, false);
+            status("检测中", Ui.TEXT_SECONDARY);
+        }
+
+        private void status(String state, int color) {
+            badge.setText(state);
+            badge.setTextColor(color);
+            badge.setCompoundDrawablesWithIntrinsicBounds(Ui.oval(color, dp(8)), null, null, null);
+            glyph.setStatus(color);
         }
 
         private void show(SharedSettings.CheckResult result) {
-            show(result.label, result.ok ? Ui.SUCCESS : Ui.WARNING, result.text);
-        }
-
-        void show(String state, int color, String description) {
-            if (!state.contentEquals(badge.getText()) || badge.getCurrentTextColor() != color) {
-                badge.setText(state);
-                badge.setTextColor(color);
-                if (glyph != null) glyph.setStatus(color);
-            }
-            if (!description.contentEquals(detail.getText())) detail.setText(description);
+            status(result.label, result.ok ? Ui.SUCCESS : Ui.WARNING);
+            detail.setText(result.text);
         }
     }
 
@@ -229,8 +234,8 @@ final class EnvironmentPanel {
         Score(Context context) {
             super(context);
             setGravity(Gravity.CENTER);
-            setTextSize(17);
             setTextColor(Ui.TEXT);
+            setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
             setIncludeFontPadding(false);
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeCap(Paint.Cap.ROUND);
@@ -259,10 +264,9 @@ final class EnvironmentPanel {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Path path = new Path();
 
-        CheckIcon(Context context, Icon icon) {
+        CheckIcon(Context context, Icon icon, int size) {
             super(context);
             paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(1.8f);
             paint.setStrokeJoin(Paint.Join.ROUND);
             paint.setStrokeCap(Paint.Cap.ROUND);
             paint.setColor(Ui.TEXT_SECONDARY);
@@ -288,37 +292,25 @@ final class EnvironmentPanel {
                     path.moveTo(8, 21); path.lineTo(16, 21);
                     path.moveTo(10, 7); path.lineTo(15, 10.5f); path.lineTo(10, 14); path.close();
                     break;
-                case CAR:
-                    path.moveTo(3, 11); path.lineTo(6, 5); path.lineTo(18, 5); path.lineTo(21, 11);
-                    path.addRoundRect(new RectF(2, 11, 22, 18), 2, 2, Path.Direction.CW);
-                    path.moveTo(5, 18); path.lineTo(5, 20);
-                    path.moveTo(19, 18); path.lineTo(19, 20);
-                    path.moveTo(6, 14.5f); path.lineTo(8, 14.5f);
-                    path.moveTo(16, 14.5f); path.lineTo(18, 14.5f);
-                    break;
-                case AUDIO:
-                    int[] heights = {3, 7, 4, 10, 6, 3};
-                    for (int i = 0; i < heights.length; i++) {
-                        path.moveTo(2 + i * 4, 12 - heights[i]);
-                        path.lineTo(2 + i * 4, 12 + heights[i]);
-                    }
-                    break;
             }
+            // 旧版 Android 放大画布会模糊路径，直接按目标像素绘制。
+            float inset = size * 0.21f;
+            float scale = (size - 2 * inset) / 24f;
+            Matrix transform = new Matrix();
+            transform.setScale(scale, scale);
+            transform.postTranslate(inset, inset);
+            path.transform(transform);
+            paint.setStrokeWidth(1.65f * scale);
         }
 
         void setStatus(int color) {
             paint.setColor(color);
-            setBackground(Ui.rounded((color & 0x00FFFFFF) | 0x20000000, Ui.dp(getContext(), 32)));
+            setBackground(Ui.rounded((color & 0x00FFFFFF) | 0x20000000, Ui.dp(getContext(), 36)));
             invalidate();
         }
 
         @Override protected void onDraw(Canvas canvas) {
-            canvas.save();
-            float inset = getBackground() == null ? 0 : getWidth() * 0.21f;
-            canvas.translate(inset, inset);
-            canvas.scale((getWidth() - inset * 2) / 24f, (getHeight() - inset * 2) / 24f);
             canvas.drawPath(path, paint);
-            canvas.restore();
         }
     }
 }

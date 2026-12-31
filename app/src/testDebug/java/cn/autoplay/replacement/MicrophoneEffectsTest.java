@@ -9,6 +9,8 @@ import android.media.audiofx.AutomaticGainControl;
 import android.media.audiofx.NoiseSuppressor;
 import android.os.Looper;
 import android.view.View;
+import android.view.ViewGroup;
+import android.widget.TextView;
 import android.widget.Switch;
 
 import org.junit.After;
@@ -67,7 +69,16 @@ public class MicrophoneEffectsTest {
         throw new AssertionError("Missing switch " + description);
     }
 
-    @Test public void settingsAndChecksFollowTheActiveRecorderInBothEditions() throws Exception {
+    private static void assertSupportOnly(MainActivity main) {
+        for (MicrophoneEffects.Feature feature : MicrophoneEffects.Feature.values()) {
+            ViewGroup row = (ViewGroup) visible(main, feature.title).getParent();
+            assertEquals(feature.title, 2, row.getChildCount());
+            TextView badge = (TextView) row.getChildAt(1);
+            assertEquals(feature.title, feature == AEC ? "不支持" : "支持", badge.getText().toString());
+        }
+    }
+
+    @Test public void checksShowOnlySystemSupportRegardlessOfRecordingAndPreferences() throws Exception {
         support(AudioEffect.EFFECT_TYPE_NS);
         support(AudioEffect.EFFECT_TYPE_AGC);
         var service = Robolectric.buildService(ConnectionService.class).create();
@@ -94,20 +105,21 @@ public class MicrophoneEffectsTest {
             main.showSettings();
             assertTrue(visible(main, "环境检测").performClick());
             shadowOf(Looper.getMainLooper()).idleFor(1, TimeUnit.SECONDS);
-            assertTrue(visible(main, IDLE.text).isShown());
-            assertTrue(visible(main, UNSUPPORTED.text).isShown());
+            assertSupportOnly(main);
             assertTrue(ShadowAudioEffect.getAudioEffects().isEmpty());
 
             AudioCapture mic = getField(service.get(), "capture");
             mic.start(5, (format, data) -> Thread.yield());
             callInstanceMethod(service.get(), "notifyClient");
-            assertTrue(visible(main, ENABLED.text).isShown());
-            assertTrue(visible(main, DISABLED.text).isShown());
+            assertSupportOnly(main);
+            assertTrue(visible(main, "重新检测").performClick());
+            shadowOf(Looper.getMainLooper()).idleFor(1, TimeUnit.SECONDS);
+            assertSupportOnly(main);
             assertEquals(ENABLED, service.get().microphoneEffectStatus(AGC));
             assertEquals(DISABLED, service.get().microphoneEffectStatus(NS));
             mic.stop();
             callInstanceMethod(service.get(), "notifyClient");
-            assertTrue(visible(main, IDLE.text).isShown());
+            assertSupportOnly(main);
         } finally {
             activity.pause().stop().destroy();
             service.destroy();

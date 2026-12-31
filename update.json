@@ -1,7 +1,7 @@
 {
-  "version": "2026.12.30.1538",
-  "versionCode": 26123015,
-  "url": "https://github.com/CuiYao631/playauto/releases/download/v2026.12.30.1538/AppleCarplay-Release.apk",
-  "notes": "支持本地更新盒子固件，完善 CCPA 和 CCPW 信息显示\n\n标准版在「关于盒子」、S111 版在「盒子配置」中选择本地 .img 文件。更新前核对型号和连接状态，分别显示文件传输与盒子升级进度。修复旧版 Android 在切换文件选择器时误报连接变化的问题。\n\n优先按盒子上报的产品型号识别 CCPA 和 CCPW。盒子信息和诊断日志新增硬件版本、CPU 温度、Wi-Fi 信道、手机型号、手机系统版本及 CarPlay 协议版本。\n\n移除应用内在线更新。后续版本请从 GitHub Releases 下载对应的 APK 覆盖安装。\n",
-  "urlS111": "https://github.com/CuiYao631/playauto/releases/download/v2026.12.30.1538/AppleCarplay-S111.apk"
+  "version": "2026.12.31.1002",
+  "versionCode": 26123110,
+  "url": "https://github.com/CuiYao631/playauto/releases/download/v2026.12.31.1002/AppleCarplay-Release.apk",
+  "notes": "优化环境检测布局，合并麦克风音效支持状态并移除原车组件检测\n\n宽屏按左右两栏展示基础功能，窄屏纵向排列。降噪、回声消除和自动增益只显示系统支持情况，不计入评分。保留原车功能与诊断日志，同步更新测试和文档。\n",
+  "urlS111": "https://github.com/CuiYao631/playauto/releases/download/v2026.12.31.1002/AppleCarplay-S111.apk"
 }
